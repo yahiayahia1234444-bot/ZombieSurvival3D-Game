@@ -1,0 +1,836 @@
+package com.example.viewmodel
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.GameServerClient
+import com.example.data.OnlineRoomRepository
+import com.example.data.PlayerRepository
+import com.example.engine.GameSimulation
+import com.example.engine.HudSnapshot
+import com.example.engine.SimMatchSummary
+import com.example.engine.SoundEngine
+import com.example.game.model.AppLanguage
+import com.example.game.model.BackpackTier
+import com.example.game.model.CharacterPreset
+import com.example.game.model.ControlAndGraphicsSettings
+import com.example.game.model.CraftRecipeId
+import com.example.game.model.DeviceCapabilities
+import com.example.game.model.DeviceSettingsStore
+import com.example.game.model.GameCatalog
+import com.example.game.model.GraphicsQuality
+import com.example.game.model.GraphicsTier
+import com.example.game.model.HudButtonOffset
+import com.example.game.model.HudControlId
+import com.example.game.model.OnlineRoom
+import com.example.game.model.PlayerProfile
+import com.example.game.model.RoomPlayerState
+import com.example.game.model.SurvivorGender
+import com.example.game.model.TreasureId
+import com.example.game.model.UpgradeStat
+import com.example.game.model.WeaponId
+import com.example.game.model.ZoneId
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+class GameViewModel(
+    private val playerRepo: PlayerRepository,
+    private val roomRepo: OnlineRoomRepository,
+    private val deviceSettingsStore: DeviceSettingsStore,
+    val currentUserId: String,
+    initialDisplayName: String
+) : ViewModel() {
+
+    val deviceCapabilities: DeviceCapabilities = deviceSettingsStore.capabilities
+    private val _controlSettings = MutableStateFlow(deviceSettingsStore.load())
+    val controlSettings: StateFlow<ControlAndGraphicsSettings> = _controlSettings.asStateFlow()
+
+    val soundEngine = SoundEngine()
+    val simulation = GameSimulation(
+        soundEngine = soundEngine,
+        onSummaryReady = { summary -> handleMatchSummary(summary) }
+    ).apply {
+        applyDeviceSettings(_controlSettings.value)
+    }
+
+    private val _hudState = MutableStateFlow(HudSnapshot())
+    val hudState: StateFlow<HudSnapshot> = _hudState.asStateFlow()
+
+    private val _activeMatch = MutableStateFlow<ActiveMatchConfig?>(null)
+    val activeMatch: StateFlow<ActiveMatchConfig?> = _activeMatch.asStateFlow()
+
+    private val _toast = MutableStateFlow<GameFeedbackToast?>(null)
+    val toast: StateFlow<GameFeedbackToast?> = _toast.asStateFlow()
+
+    private val _onlineState = MutableStateFlow(OnlineLobbyState())
+    val onlineState: StateFlow<OnlineLobbyState> = _onlineState.asStateFlow()
+
+    val gameServerClient = GameServerClient(
+        onGiftReceived = { kind, amount ->
+            if (kind == "AMMO") simulation.applyIncomingAmmo(amount)
+            else simulation.applyIncomingHeal(amount)
+        },
+        onPvpDamage = { dmg -> simulation.applyIncomingPvpDamage(dmg) }
+    )
+
+    private var activeRoomJob: Job? = null
+    private var roomSyncJob: Job? = null
+    private var lastProcessedEventIds = mutableSetOf<String>()
+    private var latestProfile: PlayerProfile = PlayerProfile(userId = currentUserId, displayName = initialDisplayName)
+
+    val profileState: StateFlow<UiState<PlayerProfile>> = playerRepo.observeProfile(currentUserId)
+        .map<PlayerProfile?, UiState<PlayerProfile>> { prof ->
+            if (prof != null) {
+                latestProfile = prof
+                soundEngine.enabled = prof.soundEnabled
+                UiState.Success(prof)
+            } else {
+                UiState.Success(latestProfile)
+            }
+        }
+        .catch { error ->
+            val fsError = generateSequence(error) { it.cause }
+                .filterIsInstance<FirebaseFirestoreException>()
+                .firstOrNull()
+            if (fsError == null && error is CancellationException) throw error
+            Log.w(TAG, "Profile observe error", fsError ?: error)
+            emit(UiState.Error((fsError ?: error).message ?: "Failed to load cloud profile"))
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000L),
+            initialValue = UiState.Loading
+        )
+
+    init {
+        simulation.onPvpHit = { targetUid, damage ->
+            val room = _onlineState.value.activeRoom
+            if (room != null && room.mode == "PVP") {
+                viewModelScope.launch {
+                    roomRepo.sendRoomEvent(room, "PVP_HIT", targetUid, damage)
+                }
+            }
+        }
+        viewModelScope.launch {
+            val res = playerRepo.ensureProfile(currentUserId, initialDisplayName)
+            res.onSuccess { latestProfile = it }
+                .onFailure { emitToast("تعذر مزامنة الملف السحابي: ${it.localizedMessage}", isError = true) }
+        }
+        observeWaitingRooms()
+        viewModelScope.launch {
+            gameServerClient.state.collect { s ->
+                _onlineState.update { it.copy(serverState = s) }
+            }
+        }
+    }
+
+    private fun observeWaitingRooms() {
+        viewModelScope.launch {
+            roomRepo.observeWaitingRooms()
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    _onlineState.update {
+                        it.copy(
+                            connected = false,
+                            error = (fsError ?: error).localizedMessage ?: "Offline"
+                        )
+                    }
+                }
+                .collect { list ->
+                    _onlineState.update { it.copy(connected = true, waitingRooms = list, error = null) }
+                }
+        }
+    }
+
+    fun onHudTick(snap: HudSnapshot) {
+        _hudState.value = snap
+    }
+
+    fun dismissToast() {
+        _toast.value = null
+    }
+
+    private fun emitToast(msg: String, isError: Boolean = false) {
+        _toast.value = GameFeedbackToast(msg, isError, System.nanoTime())
+    }
+
+    private fun ar(): Boolean = latestProfile.languageEnum() == AppLanguage.AR
+
+    private fun persist(next: PlayerProfile, okMsgAr: String? = null, okMsgEn: String? = null) {
+        val prev = latestProfile
+        latestProfile = next
+        viewModelScope.launch {
+            playerRepo.updateProfile(next)
+                .onSuccess {
+                    val m = if (ar()) okMsgAr else okMsgEn
+                    if (!m.isNullOrBlank()) emitToast(m)
+                }
+                .onFailure {
+                    latestProfile = prev
+                    emitToast(
+                        if (ar()) "فشل الحفظ السحابي (تم التراجع): ${it.localizedMessage}" else "Cloud save failed (reverted): ${it.localizedMessage}",
+                        isError = true
+                    )
+                }
+        }
+    }
+
+    // --- Stage & Match Control ---
+    fun launchStage(stage: Int, roomId: String? = null) {
+        val p = latestProfile
+        if (!p.isStageUnlocked(stage) && roomId == null) {
+            emitToast(
+                if (ar()) "يجب هزيمة الزعيم أولاً لفتح هذه المرحلة" else "Defeat the Boss first to unlock this stage",
+                isError = true
+            )
+            return
+        }
+        val replay = p.isStageCleared(stage)
+        val room = if (roomId != null) _onlineState.value.activeRoom else null
+        val isPvp = room?.mode == "PVP"
+        val pvpFmt = room?.pvpFormat ?: "SOLO"
+        val idx = room?.memberUids?.indexOf(currentUserId)?.coerceAtLeast(0) ?: 0
+        val team = if (pvpFmt == "TEAM" && idx % 2 == 1) "B" else "A"
+        simulation.startSession(
+            p = p,
+            stage = stage,
+            replay = replay,
+            onlineRoom = room != null,
+            pvpMode = isPvp,
+            pvpFmt = pvpFmt,
+            team = team
+        )
+        _hudState.value = simulation.snapshot(60)
+        _activeMatch.value = ActiveMatchConfig(stage = stage, isReplay = replay, roomId = roomId)
+        if (roomId != null) startRoomSyncLoop()
+    }
+
+    fun exitMatch() {
+        simulation.paused = true
+        roomSyncJob?.cancel()
+        _activeMatch.value = null
+    }
+
+    fun togglePause() {
+        simulation.paused = !simulation.paused
+        _hudState.value = simulation.snapshot(_hudState.value.fps)
+    }
+
+    private fun handleMatchSummary(summary: SimMatchSummary) {
+        val p = latestProfile
+        val updatedAmmo = p.ammoReserve.toMutableMap()
+        summary.ammoRemaining.forEach { (k, v) -> updatedAmmo[k] = v.toLong().coerceAtLeast(0L) }
+
+        val updatedCleared = if (summary.victory) {
+            (p.clearedStages + summary.stage.toLong()).distinct().sorted()
+        } else p.clearedStages
+
+        val updatedBosses = if (summary.victory && summary.isBossStage && summary.bossDefeated) {
+            (p.bossDefeatedStages + summary.stage.toLong()).distinct().sorted()
+        } else p.bossDefeatedStages
+
+        val nextHighest = if (summary.victory && !summary.isReplay && summary.stage >= p.highestStage.toInt()) {
+            val canAdvance = !summary.isBossStage || summary.bossDefeated
+            if (canAdvance) (summary.stage + 1L).coerceAtMost(100L) else p.highestStage
+        } else p.highestStage
+
+        val updatedTreasures = p.treasures.toMutableMap()
+        if (!summary.isReplay) {
+            summary.treasuresFound.forEach { (k, v) ->
+                updatedTreasures[k] = (updatedTreasures[k] ?: 0L) + v.toLong()
+            }
+        }
+
+        val totalKills = p.totalKills + summary.kills.toLong()
+        val bossesDefeated = p.bossesDefeated + (if (summary.bossDefeated && !summary.isReplay) 1L else 0L)
+
+        val activeRoom = _onlineState.value.activeRoom
+        var pvpWinInc = 0L
+        var pvpScoreInc = 0L
+        var computedWinnerUid = ""
+        var computedSharedScore = summary.score.toLong()
+
+        if (activeRoom != null) {
+            val allStates = _onlineState.value.roomStates
+            val myIdx = activeRoom.memberUids.indexOf(currentUserId).coerceAtLeast(0)
+            val myTeam = if (activeRoom.pvpFormat == "TEAM" && myIdx % 2 == 1) "B" else "A"
+
+            if (activeRoom.mode == "PVP") {
+                pvpScoreInc = summary.score.toLong().coerceAtLeast(0L)
+                val opponents = allStates.filter { it.userId != currentUserId }
+                if (activeRoom.pvpFormat == "TEAM") {
+                    val myTeamScore = summary.score.toLong() + opponents.filter { it.team == myTeam }.sumOf { it.score }
+                    val enemyTeamScore = opponents.filter { it.team != myTeam }.sumOf { it.score }
+                    val myWon = myTeamScore >= enemyTeamScore && opponents.isNotEmpty()
+                    computedWinnerUid = if (myWon) currentUserId else (opponents.filter { it.team != myTeam }.maxByOrNull { it.score }?.userId ?: currentUserId)
+                    computedSharedScore = maxOf(myTeamScore, enemyTeamScore)
+                    if (myWon) pvpWinInc = 1L
+                } else {
+                    val bestOpponent = opponents.maxByOrNull { it.score }
+                    val myWon = bestOpponent != null && (summary.victory && (!bestOpponent.alive || summary.score.toLong() >= bestOpponent.score))
+                    computedWinnerUid = if (bestOpponent == null || myWon) currentUserId else bestOpponent.userId
+                    computedSharedScore = maxOf(summary.score.toLong(), bestOpponent?.score ?: 0L)
+                    if (myWon) pvpWinInc = 1L
+                }
+            } else {
+                computedSharedScore = summary.score.toLong() + allStates.filter { it.userId != currentUserId }.sumOf { it.score }
+                computedWinnerUid = if (summary.victory) currentUserId else (allStates.maxByOrNull { it.score }?.userId ?: "")
+            }
+        }
+
+        var next = p.copy(
+            cash = p.cash + (if (summary.isReplay) 0L else summary.cashEarned.toLong()),
+            gems = p.gems + (if (summary.isReplay) 0L else summary.gemsEarned.toLong()),
+            highestStage = nextHighest,
+            clearedStages = updatedCleared,
+            bossDefeatedStages = updatedBosses,
+            ammoReserve = updatedAmmo,
+            medkits = summary.medkitsRemaining.toLong().coerceAtLeast(0L),
+            grenades = summary.grenadesRemaining.toLong().coerceAtLeast(0L),
+            scrap = p.scrap + (if (summary.isReplay) 0L else summary.scrapEarned.toLong()),
+            gunpowder = p.gunpowder + (if (summary.isReplay) 0L else summary.gunpowderEarned.toLong()),
+            herbs = p.herbs + (if (summary.isReplay) 0L else summary.herbsEarned.toLong()),
+            electronics = p.electronics + (if (summary.isReplay) 0L else summary.electronicsEarned.toLong()),
+            rareParts = p.rareParts + (if (summary.isReplay) 0L else summary.rarePartsEarned.toLong()),
+            treasures = updatedTreasures,
+            totalKills = totalKills,
+            bossesDefeated = bossesDefeated,
+            pvpWins = p.pvpWins + pvpWinInc,
+            pvpScore = p.pvpScore + pvpScoreInc
+        )
+        next = checkAchievements(next)
+        persist(next)
+        activeRoom?.let { room ->
+            viewModelScope.launch {
+                roomRepo.finishRoomMatch(room.id, computedWinnerUid, computedSharedScore)
+            }
+        }
+    }
+
+    private fun checkAchievements(p: PlayerProfile): PlayerProfile {
+        val unlocked = p.achievements.toMutableSet()
+        var cash = p.cash
+        var gems = p.gems
+        fun unlock(id: String) {
+            if (unlocked.add(id)) {
+                val def = GameCatalog.achievements.firstOrNull { it.id == id }
+                if (def != null) {
+                    cash += def.rewardCash
+                    gems += def.rewardGems
+                }
+            }
+        }
+        if (p.totalKills >= 10) unlock("first_blood")
+        if (p.totalKills >= 50) unlock("slayer_50")
+        if (p.bossesDefeated >= 1) unlock("boss_1")
+        if (p.ownedWeapons.size >= 3) unlock("arsenal_3")
+        if (p.backpackTier >= 2) unlock("backpack_2")
+        if (p.pvpWins >= 1) unlock("pvp_win")
+        return p.copy(achievements = unlocked.toList(), cash = cash, gems = gems)
+    }
+
+    // --- Character & Settings ---
+    fun selectGender(gender: SurvivorGender) {
+        val preset = if (gender == SurvivorGender.GIRL) CharacterPreset.SALMA_SURVIVOR else CharacterPreset.FARES_TACTICAL
+        selectCharacter(preset)
+    }
+
+    fun selectCharacter(preset: CharacterPreset) {
+        persist(
+            latestProfile.copy(
+                selectedCharacter = preset.name,
+                selectedGender = preset.gender.name
+            ),
+            "تم اختيار ${preset.nameAr} (${preset.roleAr})",
+            "Selected ${preset.nameEn} (${preset.roleEn})"
+        )
+    }
+
+    fun updatePerformanceMode(enabled: Boolean) {
+        saveDeviceSettings(_controlSettings.value.copy(performanceMode = enabled))
+        emitToast(
+            if (ar()) {
+                if (enabled) "تم تفعيل وضع تحسين الأداء للأجهزة الضعيفة" else "تم إيقاف وضع تحسين الأداء"
+            } else {
+                if (enabled) "Performance Mode enabled" else "Performance Mode disabled"
+            }
+        )
+    }
+
+    fun updateGraphics(q: GraphicsQuality) {
+        val mapped = if (q == GraphicsQuality.LOW) GraphicsTier.SMOOTH else GraphicsTier.HIGH
+        updateGraphicsTier(mapped)
+    }
+
+    private fun saveDeviceSettings(next: ControlAndGraphicsSettings) {
+        _controlSettings.value = next
+        simulation.applyDeviceSettings(next)
+        deviceSettingsStore.save(next)
+    }
+
+    fun updateGraphicsTier(tier: GraphicsTier) {
+        saveDeviceSettings(_controlSettings.value.copy(graphicsTier = tier))
+        persist(
+            latestProfile.copy(graphicsQuality = tier.cloudFallback.name),
+            "تم تطبيق جودة الرسوم: ${tier.nameAr}",
+            "Graphics set to: ${tier.nameEn}"
+        )
+    }
+
+    fun updateTargetFps(fps: Int) {
+        val supported = deviceCapabilities.supportedFpsOptions.firstOrNull { it.fps == fps }?.fps ?: 60
+        saveDeviceSettings(_controlSettings.value.copy(targetFps = supported))
+        emitToast(if (ar()) "معدل الإطارات المستهدف: $supported FPS" else "Target FPS set to $supported")
+    }
+
+    fun applyRecommendedPreset() {
+        val next = _controlSettings.value.copy(
+            graphicsTier = deviceCapabilities.recommendedTier,
+            targetFps = deviceCapabilities.recommendedFps
+        )
+        saveDeviceSettings(next)
+        persist(
+            latestProfile.copy(graphicsQuality = next.graphicsTier.cloudFallback.name),
+            "تم تطبيق الإعداد المقترح: ${next.graphicsTier.nameAr} • ${next.targetFps} FPS",
+            "Applied recommended: ${next.graphicsTier.nameEn} • ${next.targetFps} FPS"
+        )
+    }
+
+    fun updateCameraSensitivity(sens: Float) {
+        saveDeviceSettings(_controlSettings.value.copy(cameraSensitivity = sens.coerceIn(0.4f, 2.2f)))
+    }
+
+    fun updateMoveSpeedScale(scale: Float) {
+        saveDeviceSettings(_controlSettings.value.copy(moveSpeedScale = scale.coerceIn(0.7f, 1.3f)))
+    }
+
+    fun updateButtonScale(scale: Float) {
+        saveDeviceSettings(_controlSettings.value.copy(buttonScale = scale.coerceIn(0.75f, 1.35f)))
+    }
+
+    fun updateHudButtonOffset(id: HudControlId, offset: HudButtonOffset) {
+        val map = _controlSettings.value.buttonOffsets.toMutableMap().apply {
+            put(id, HudButtonOffset(offset.xDp.coerceIn(-220f, 220f), offset.yDp.coerceIn(-160f, 160f)))
+        }
+        saveDeviceSettings(_controlSettings.value.copy(buttonOffsets = map))
+    }
+
+    fun resetHudLayout() {
+        saveDeviceSettings(_controlSettings.value.copy(buttonOffsets = emptyMap(), buttonScale = 1.0f))
+        emitToast(if (ar()) "تم إعادة تعيين أماكن الأزرار" else "HUD layout reset to default")
+    }
+
+    fun updateShadowQuality(level: Int) {
+        saveDeviceSettings(_controlSettings.value.copy(shadowQualityOverride = level.coerceIn(-1, 3)))
+    }
+
+    fun updateTextureQuality(level: Int) {
+        saveDeviceSettings(_controlSettings.value.copy(textureQualityOverride = level.coerceIn(-1, 3)))
+    }
+
+    fun updateDrawDistanceScale(scale: Float) {
+        saveDeviceSettings(_controlSettings.value.copy(drawDistanceScale = scale.coerceIn(0.6f, 1.35f)))
+    }
+
+    fun updateFxQualityScale(scale: Float) {
+        saveDeviceSettings(_controlSettings.value.copy(fxQualityScale = scale.coerceIn(0.25f, 1.5f)))
+    }
+
+    fun updateLightingQuality(level: Int) {
+        saveDeviceSettings(_controlSettings.value.copy(lightingQuality = level.coerceIn(-1, 2)))
+    }
+
+    fun toggleSound(enabled: Boolean) {
+        soundEngine.enabled = enabled
+        persist(latestProfile.copy(soundEnabled = enabled))
+    }
+
+    fun toggleVibration(enabled: Boolean) {
+        persist(latestProfile.copy(vibrationEnabled = enabled))
+    }
+
+    fun setLanguage(lang: AppLanguage) {
+        persist(latestProfile.copy(language = lang.name))
+    }
+
+    // --- Weapons, Upgrades, Shop & Backpacks ---
+    fun buyWeapon(weapon: WeaponId, specialOffer: Boolean = false) {
+        val p = latestProfile
+        if (p.ownsWeapon(weapon)) return
+        if (p.remainingBackpackSlots() < 2) {
+            emitToast(if (ar()) "الحقيبة ممتلئة! قم بترقيتها أولاً" else "Backpack full! Upgrade it first", true)
+            return
+        }
+        val price = if (specialOffer && weapon == GameCatalog.specialOfferWeapon) GameCatalog.SPECIAL_OFFER_DISCOUNT_PRICE else weapon.price
+        if (p.cash < price) {
+            emitToast(if (ar()) "رصيد النقود غير كافٍ" else "Insufficient cash", true)
+            return
+        }
+        val nextWeapons = (p.ownedWeapons + weapon.name).distinct()
+        val nextUpgrades = p.weaponUpgrades.toMutableMap().apply { put(weapon.name, PlayerProfile.defaultStatMap()) }
+        val nextAmmo = p.ammoReserve.toMutableMap().apply { put(weapon.name, weapon.startingReserve.toLong()) }
+        val next = checkAchievements(
+            p.copy(
+                cash = p.cash - price,
+                ownedWeapons = nextWeapons,
+                equippedWeapon = weapon.name,
+                weaponUpgrades = nextUpgrades,
+                ammoReserve = nextAmmo
+            )
+        )
+        persist(next, "تم شراء ${weapon.nameAr}!", "Purchased ${weapon.nameEn}!")
+    }
+
+    fun equipWeapon(weapon: WeaponId) {
+        val p = latestProfile
+        if (!p.ownsWeapon(weapon)) {
+            emitToast(if (ar()) "يجب شراء السلاح أولاً" else "Buy this weapon first", true)
+            return
+        }
+        persist(p.copy(equippedWeapon = weapon.name), "تم تجهيز ${weapon.nameAr}", "Equipped ${weapon.nameEn}")
+    }
+
+    fun upgradeWeaponStat(weapon: WeaponId, stat: UpgradeStat) {
+        val p = latestProfile
+        if (!p.ownsWeapon(weapon)) return
+        val lvl = p.upgradeLevel(weapon, stat)
+        if (lvl >= UpgradeStat.MAX_LEVEL) {
+            emitToast(if (ar()) "وصلت لأقصى مستوى" else "Max level reached", true)
+            return
+        }
+        val cost = weapon.upgradeCost(lvl)
+        if (p.cash < cost) {
+            emitToast(if (ar()) "تحتاج $cost$ للتطوير" else "Need $$cost to upgrade", true)
+            return
+        }
+        val wMap = (p.weaponUpgrades[weapon.name] ?: PlayerProfile.defaultStatMap()).toMutableMap()
+        wMap[stat.name] = (lvl + 1).toLong()
+        val all = p.weaponUpgrades.toMutableMap().apply { put(weapon.name, wMap) }
+        persist(
+            p.copy(cash = p.cash - cost, weaponUpgrades = all),
+            "تم تطوير ${stat.nameAr} للمستوى ${lvl + 1}",
+            "Upgraded ${stat.nameEn} to Lv.${lvl + 1}"
+        )
+    }
+
+    fun buyBackpack(tier: BackpackTier) {
+        val p = latestProfile
+        if (tier.tier <= p.backpackTier.toInt()) return
+        if (p.cash < tier.price) {
+            emitToast(if (ar()) "رصيد النقود غير كافٍ" else "Insufficient cash", true)
+            return
+        }
+        val next = checkAchievements(p.copy(cash = p.cash - tier.price, backpackTier = tier.tier.toLong()))
+        persist(next, "تم ترقية الحقيبة إلى ${tier.nameAr}", "Upgraded to ${tier.nameEn}")
+    }
+
+    fun buyMedkit() {
+        val p = latestProfile
+        if (p.remainingBackpackSlots() < 1) {
+            emitToast(if (ar()) "الحقيبة ممتلئة" else "Backpack is full", true); return
+        }
+        if (p.cash < GameCatalog.MEDKIT_PRICE) {
+            emitToast(if (ar()) "رصيد غير كافٍ" else "Not enough cash", true); return
+        }
+        persist(p.copy(cash = p.cash - GameCatalog.MEDKIT_PRICE, medkits = p.medkits + 1), "تم شراء علاج", "Bought medkit")
+    }
+
+    fun buyGrenade() {
+        val p = latestProfile
+        if (p.remainingBackpackSlots() < 1) {
+            emitToast(if (ar()) "الحقيبة ممتلئة" else "Backpack is full", true); return
+        }
+        if (p.cash < GameCatalog.GRENADE_PRICE) {
+            emitToast(if (ar()) "رصيد غير كافٍ" else "Not enough cash", true); return
+        }
+        persist(p.copy(cash = p.cash - GameCatalog.GRENADE_PRICE, grenades = p.grenades + 1), "تم شراء قنبلة", "Bought grenade")
+    }
+
+    fun buyAmmoBundle(weapon: WeaponId) {
+        val p = latestProfile
+        if (!p.ownsWeapon(weapon)) return
+        if (p.cash < GameCatalog.AMMO_BUNDLE_PRICE) {
+            emitToast(if (ar()) "رصيد غير كافٍ" else "Not enough cash", true); return
+        }
+        val add = if (weapon == WeaponId.BAZOOKA) 3 else 24
+        val nextAmmo = p.ammoReserve.toMutableMap().apply { put(weapon.name, (this[weapon.name] ?: 0L) + add) }
+        persist(p.copy(cash = p.cash - GameCatalog.AMMO_BUNDLE_PRICE, ammoReserve = nextAmmo), "تم شراء +$add ذخيرة", "Bought +$add ammo")
+    }
+
+    fun sellGem() {
+        val p = latestProfile
+        if (p.gems <= 0) {
+            emitToast(if (ar()) "لا تملك جواهر للبيع" else "No gems to sell", true); return
+        }
+        persist(p.copy(gems = p.gems - 1, cash = p.cash + GameCatalog.GEM_SELL_PRICE), "تم بيع جوهرة +${GameCatalog.GEM_SELL_PRICE}$", "Sold 1 gem +$${GameCatalog.GEM_SELL_PRICE}")
+    }
+
+    fun sellTreasure(t: TreasureId) {
+        val p = latestProfile
+        val cnt = p.treasureCount(t)
+        if (cnt <= 0) return
+        val nextT = p.treasures.toMutableMap().apply {
+            if (cnt - 1 <= 0) remove(t.name) else put(t.name, (cnt - 1).toLong())
+        }
+        persist(p.copy(cash = p.cash + t.sellPrice, treasures = nextT), "تم بيع ${t.nameAr} +${t.sellPrice}$", "Sold ${t.nameEn} +$${t.sellPrice}")
+    }
+
+    // --- Crafting (consumes real materials) ---
+    fun craft(recipe: CraftRecipeId) {
+        val p = latestProfile
+        if (p.scrap < recipe.scrapCost || p.gunpowder < recipe.gunpowderCost ||
+            p.herbs < recipe.herbCost || p.electronics < recipe.electronicsCost
+        ) {
+            emitToast(if (ar()) "مواد التصنيع غير كافية" else "Not enough crafting materials", true)
+            return
+        }
+        val base = p.copy(
+            scrap = p.scrap - recipe.scrapCost,
+            gunpowder = p.gunpowder - recipe.gunpowderCost,
+            herbs = p.herbs - recipe.herbCost,
+            electronics = p.electronics - recipe.electronicsCost
+        )
+        val next = when (recipe) {
+            CraftRecipeId.CRAFT_AMMO -> {
+                val w = p.weaponEnum()
+                val nextAmmo = base.ammoReserve.toMutableMap().apply { put(w.name, (this[w.name] ?: 0L) + 18L) }
+                base.copy(ammoReserve = nextAmmo)
+            }
+            CraftRecipeId.CRAFT_GRENADE -> base.copy(grenades = base.grenades + 1)
+            CraftRecipeId.CRAFT_MEDKIT -> base.copy(medkits = base.medkits + 1)
+        }
+        persist(next, "تم التصنيع بنجاح!", "Crafted successfully!")
+    }
+
+    // --- Daily Reward ---
+    fun canClaimDaily(): Boolean {
+        val today = System.currentTimeMillis() / 86_400_000L
+        return today > latestProfile.lastDailyClaimDay
+    }
+
+    fun claimDailyReward() {
+        val today = System.currentTimeMillis() / 86_400_000L
+        val p = latestProfile
+        if (today <= p.lastDailyClaimDay) {
+            emitToast(if (ar()) "تم استلام مكافأة اليوم بالفعل" else "Daily reward already claimed", true)
+            return
+        }
+        val streak = if (today == p.lastDailyClaimDay + 1L) p.dailyStreak + 1L else 1L
+        val cashBonus = 150L + (streak.coerceAtMost(7L) * 40L)
+        val gemBonus = if (streak % 3L == 0L) 3L else 1L
+        persist(
+            p.copy(
+                cash = p.cash + cashBonus,
+                gems = p.gems + gemBonus,
+                dailyStreak = streak,
+                lastDailyClaimDay = today,
+                scrap = p.scrap + 2
+            ),
+            "مكافأة اليوم #$streak: +$cashBonus$ و+$gemBonus جواهر",
+            "Day $streak Reward: +$$cashBonus & +$gemBonus gems"
+        )
+    }
+
+    // --- Online Co-op & PvP ---
+    fun createOnlineRoom(mode: String, pvpFormat: String, stage: Int) {
+        val zone = ZoneId.forStage(stage)
+        viewModelScope.launch {
+            roomRepo.createRoom(latestProfile.displayName, mode, pvpFormat, stage, zone, 4)
+                .onSuccess { roomId ->
+                    attachRoom(roomId)
+                    emitToast(if (ar()) "تم إنشاء الغرفة" else "Room created")
+                }
+                .onFailure {
+                    emitToast(if (ar()) "فشل إنشاء الغرفة: ${it.localizedMessage}" else "Create failed: ${it.localizedMessage}", true)
+                }
+        }
+    }
+
+    fun joinOnlineRoom(room: OnlineRoom) {
+        viewModelScope.launch {
+            roomRepo.joinRoom(room, latestProfile.displayName)
+                .onSuccess {
+                    attachRoom(room.id)
+                    emitToast(if (ar()) "تم الانضمام للغرفة" else "Joined room")
+                }
+                .onFailure {
+                    emitToast(if (ar()) "فشل الانضمام: ${it.localizedMessage}" else "Join failed: ${it.localizedMessage}", true)
+                }
+        }
+    }
+
+    fun leaveOnlineRoom() {
+        val room = _onlineState.value.activeRoom ?: return
+        activeRoomJob?.cancel()
+        roomSyncJob?.cancel()
+        viewModelScope.launch {
+            roomRepo.leaveRoom(room)
+            _onlineState.update { it.copy(activeRoom = null, roomStates = emptyList(), roomEvents = emptyList()) }
+        }
+    }
+
+    fun startOnlineRoom() {
+        val room = _onlineState.value.activeRoom ?: return
+        viewModelScope.launch {
+            roomRepo.startRoomMatch(room.id).onSuccess {
+                launchStage(room.stageNumber.toInt(), roomId = room.id)
+            }
+        }
+    }
+
+    fun sendAllyHealGift() {
+        val room = _onlineState.value.activeRoom ?: return
+        if (latestProfile.medkits <= 0) {
+            emitToast(if (ar()) "لا تملك علاجاً للإرسال" else "No medkits to gift", true); return
+        }
+        persist(latestProfile.copy(medkits = latestProfile.medkits - 1))
+        viewModelScope.launch {
+            roomRepo.sendRoomEvent(room, "HEAL_GIFT", "", 40)
+                .onSuccess { emitToast(if (ar()) "تم إرسال العلاج للفريق!" else "Heal sent to squad!") }
+        }
+    }
+
+    fun sendAllyAmmoGift() {
+        val room = _onlineState.value.activeRoom ?: return
+        val w = latestProfile.weaponEnum()
+        val curAmmo = latestProfile.ammoFor(w)
+        if (curAmmo < 12) {
+            emitToast(if (ar()) "تحتاج 12 طلقة على الأقل للإرسال" else "Need at least 12 ammo to gift", true); return
+        }
+        val nextAmmo = latestProfile.ammoReserve.toMutableMap().apply {
+            put(w.name, (curAmmo - 12).toLong().coerceAtLeast(0L))
+        }
+        persist(latestProfile.copy(ammoReserve = nextAmmo))
+        viewModelScope.launch {
+            roomRepo.sendRoomEvent(room, "AMMO_GIFT", "", 12)
+                .onSuccess { emitToast(if (ar()) "تم إرسال +12 ذخيرة للفريق!" else "Sent +12 ammo to squad!") }
+        }
+    }
+
+    // --- Optional Dedicated WebSocket Server ---
+    fun connectGameServer(url: String) {
+        gameServerClient.connect(url, currentUserId, latestProfile.selectedCharacter)
+    }
+
+    fun disconnectGameServer() {
+        gameServerClient.disconnect()
+    }
+
+    fun selectServerRegion(region: String) {
+        gameServerClient.selectRegion(region)
+    }
+
+    fun addFriendByCode(code: String) {
+        gameServerClient.addFriendByCode(code)
+    }
+
+    fun joinServerByInviteCode(code: String) {
+        gameServerClient.joinByInviteCode(code, latestProfile.equippedWeapon, latestProfile.displayName)
+    }
+
+    private fun attachRoom(roomId: String) {
+        activeRoomJob?.cancel()
+        lastProcessedEventIds.clear()
+        activeRoomJob = viewModelScope.launch {
+            launch {
+                roomRepo.observeRoom(roomId)
+                    .catch { Log.w(TAG, "room observe err", it) }
+                    .collect { r ->
+                        _onlineState.update { it.copy(activeRoom = r) }
+                        if (r != null && r.status == "PLAYING" && _activeMatch.value == null) {
+                            launchStage(r.stageNumber.toInt(), roomId = r.id)
+                        }
+                    }
+            }
+            launch {
+                roomRepo.observeRoomStates(roomId, currentUserId)
+                    .catch { Log.w(TAG, "room states err", it) }
+                    .collect { states ->
+                        _onlineState.update { it.copy(roomStates = states) }
+                        simulation.updateRemotePlayers(states, currentUserId)
+                    }
+            }
+            launch {
+                roomRepo.observeRoomEvents(roomId, currentUserId)
+                    .catch { Log.w(TAG, "room events err", it) }
+                    .collect { events ->
+                        _onlineState.update { it.copy(roomEvents = events) }
+                        events.forEach { ev ->
+                            if (ev.senderId != currentUserId && lastProcessedEventIds.add(ev.id)) {
+                                when (ev.kind) {
+                                    "HEAL_GIFT" -> simulation.applyIncomingHeal(ev.amount.toInt())
+                                    "AMMO_GIFT" -> simulation.applyIncomingAmmo(ev.amount.toInt())
+                                    "PVP_HIT" -> if (ev.targetId == currentUserId) {
+                                        simulation.applyIncomingPvpDamage(ev.amount.toInt())
+                                    }
+                                }
+                            }
+                        }
+                    }
+            }
+        }
+    }
+
+    private fun startRoomSyncLoop() {
+        roomSyncJob?.cancel()
+        roomSyncJob = viewModelScope.launch {
+            while (true) {
+                delay(700L)
+                val room = _onlineState.value.activeRoom ?: break
+                val snap = _hudState.value
+                val idx = room.memberUids.indexOf(currentUserId).coerceAtLeast(0)
+                val team = if (room.pvpFormat == "TEAM" && idx % 2 == 1) "B" else "A"
+                roomRepo.syncPlayerState(
+                    room,
+                    RoomPlayerState(
+                        userId = currentUserId,
+                        memberUids = room.memberUids,
+                        displayName = latestProfile.displayName,
+                        gender = latestProfile.selectedGender,
+                        equippedWeapon = snap.equippedWeapon.name,
+                        team = team,
+                        x = snap.playerX.toDouble(),
+                        y = 0.0,
+                        z = snap.playerZ.toDouble(),
+                        yaw = snap.playerYaw.toDouble(),
+                        hp = snap.hp.toLong(),
+                        maxHp = snap.maxHp.toLong(),
+                        score = snap.score.toLong(),
+                        kills = snap.kills.toLong(),
+                        alive = snap.hp > 0
+                    )
+                )
+                gameServerClient.syncPlayerState(
+                    x = snap.playerX, y = 0f, z = snap.playerZ,
+                    yaw = snap.playerYaw, hp = snap.hp, weaponId = snap.equippedWeapon.name
+                )
+            }
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        activeRoomJob?.cancel()
+        roomSyncJob?.cancel()
+        gameServerClient.release()
+        soundEngine.release()
+    }
+
+    companion object {
+        private const val TAG = "GameViewModel"
+    }
+}

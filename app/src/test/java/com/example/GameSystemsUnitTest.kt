@@ -1,0 +1,790 @@
+package com.example
+
+import com.example.engine.AabbObstacle
+import com.example.engine.CharacterMeshLibrary
+import com.example.engine.GameSimulation
+import com.example.engine.LootKind
+import com.example.engine.Math3D
+import com.example.engine.PrimitiveMeshes
+import com.example.engine.SimLoot
+import com.example.engine.SimMatchSummary
+import com.example.engine.SimZombie
+import com.example.engine.SoundEngine
+import com.example.engine.WeaponMeshLibrary
+import com.example.engine.ZombieAiState
+import com.example.engine.ZoneBiomeBuilders
+import com.example.game.model.BackpackTier
+import com.example.game.model.BossArchetype
+import com.example.game.model.CharacterPreset
+import com.example.game.model.ControlAndGraphicsSettings
+import com.example.game.model.GraphicsTier
+import com.example.game.model.PlayerProfile
+import com.example.game.model.RoomPlayerState
+import com.example.game.model.SurvivorGender
+import com.example.game.model.WeaponId
+import com.example.game.model.ZombieType
+import com.example.game.model.ZoneId
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class GameSystemsUnitTest {
+
+    @Test
+    fun bossGateBlocksStageSixUntilStageFiveBossDefeated() {
+        val blockedProfile = PlayerProfile(
+            highestStage = 6L,
+            clearedStages = listOf(1L, 2L, 3L, 4L, 5L),
+            bossDefeatedStages = emptyList()
+        )
+        assertTrue(blockedProfile.isStageBossBlocked(6))
+        assertFalse(blockedProfile.isStageUnlocked(6))
+
+        val unlockedProfile = blockedProfile.copy(bossDefeatedStages = listOf(5L))
+        assertFalse(unlockedProfile.isStageBossBlocked(6))
+        assertTrue(unlockedProfile.isStageUnlocked(6))
+    }
+
+    @Test
+    fun allThirtyOpenWorldZonesSixCharactersTenZombiesAndTenWeaponsConfigured() {
+        assertEquals(30, ZoneId.entries.size)
+        assertEquals(10, WeaponId.entries.size)
+        assertEquals(6, CharacterPreset.entries.size)
+        assertEquals(10, ZombieType.entries.size)
+        assertEquals(4, BackpackTier.entries.size)
+        assertEquals(6, BossArchetype.entries.size)
+    }
+
+    @Test
+    fun weaponUpgradeCostIncreasesAndStatsScale() {
+        val w = WeaponId.MAGNUM
+        val cost1 = w.upgradeCost(1)
+        val cost2 = w.upgradeCost(2)
+        assertTrue(cost2 > cost1)
+        assertTrue(w.effectiveDamage(3) > w.effectiveDamage(1))
+        assertTrue(w.effectiveFireRate(3) > w.effectiveFireRate(1))
+        assertTrue(w.effectiveMagSize(3) > w.effectiveMagSize(1))
+        assertTrue(w.effectiveReloadSec(3) < w.effectiveReloadSec(1))
+    }
+
+    @Test
+    fun backpackCapacityMatchesTierHierarchy() {
+        val p1 = PlayerProfile(backpackTier = 1L)
+        val p4 = PlayerProfile(backpackTier = 4L)
+        assertTrue(p4.backpack().capacity > p1.backpack().capacity)
+        assertEquals(35, p1.backpack().capacity)
+        assertEquals(180, p4.backpack().capacity)
+    }
+
+    @Test
+    fun replayModeAwardsZeroEconomicRewardsAndPreservesTotalAmmo() {
+        var captured: SimMatchSummary? = null
+        val sound = SoundEngine().apply { enabled = false }
+        val sim = GameSimulation(sound) { captured = it }
+        val profile = PlayerProfile(
+            cash = 500L,
+            gems = 5L,
+            ownedWeapons = listOf(WeaponId.RED9.name),
+            equippedWeapon = WeaponId.RED9.name,
+            ammoReserve = mapOf(WeaponId.RED9.name to 60L),
+            clearedStages = listOf(1L)
+        )
+        sim.startSession(profile, stage = 1, replay = true)
+
+        // Verify ammo was split without duplicating bullets (mag + reserve == 60)
+        val initTotal = (sim.magAmmo[WeaponId.RED9] ?: 0) + (sim.reserveAmmo[WeaponId.RED9] ?: 0)
+        assertEquals(60, initTotal)
+
+        // Force-win by clearing waves and checking summary
+        sim.wave = sim.totalWaves
+        sim.pendingSpawns = 0
+        sim.zombies.clear()
+        sim.cashEarned = 350
+        sim.gemsEarned = 4
+        sim.scrapEarned = 9
+        sim.treasuresFound["GOLD_WATCH"] = 1
+        sim.step(0.016f)
+
+        val summary = captured
+        assertNotNull(summary)
+        assertTrue(summary!!.victory)
+        assertTrue(summary.isReplay)
+        assertEquals(0, summary.cashEarned)
+        assertEquals(0, summary.gemsEarned)
+        assertEquals(0, summary.scrapEarned)
+        assertTrue(summary.treasuresFound.isEmpty())
+        assertEquals(60, summary.ammoRemaining[WeaponId.RED9.name])
+    }
+
+    @Test
+    fun pvpIncomingDamageAndAmmoGiftAndTeamHitCallbackWork() {
+        var pvpHitTarget: String? = null
+        var pvpHitDmg = 0
+        var captured: SimMatchSummary? = null
+        val sound = SoundEngine().apply { enabled = false }
+        val sim = GameSimulation(sound) { captured = it }
+        sim.onPvpHit = { uid, dmg ->
+            pvpHitTarget = uid
+            pvpHitDmg = dmg
+        }
+
+        val profile = PlayerProfile(
+            ownedWeapons = listOf(WeaponId.RED9.name),
+            equippedWeapon = WeaponId.RED9.name,
+            ammoReserve = mapOf(WeaponId.RED9.name to 40L)
+        )
+        sim.startSession(
+            p = profile,
+            stage = 1,
+            replay = false,
+            onlineRoom = true,
+            pvpMode = true,
+            pvpFmt = "TEAM",
+            team = "A"
+        )
+        // Put enemy player directly in front of local player (playerYaw = 180 -> forward is (0, -1))
+        sim.updateRemotePlayers(
+            listOf(
+                RoomPlayerState(
+                    userId = "enemy_1",
+                    displayName = "Rival",
+                    team = "B",
+                    x = sim.playerX.toDouble(),
+                    y = 0.0,
+                    z = (sim.playerZ - 10f).toDouble(),
+                    hp = 100L,
+                    maxHp = 100L,
+                    alive = true
+                )
+            ),
+            localUid = "local_1"
+        )
+
+        // Fire one shot directly ahead
+        sim.inputFiring = true
+        sim.step(0.016f)
+        sim.inputFiring = false
+
+        assertEquals("enemy_1", pvpHitTarget)
+        assertTrue(pvpHitDmg > 0)
+
+        // Apply incoming ammo gift & PvP damage
+        val beforeAmmo = sim.reserveAmmo[WeaponId.RED9] ?: 0
+        sim.applyIncomingAmmo(12)
+        assertEquals(beforeAmmo + 12, sim.reserveAmmo[WeaponId.RED9])
+
+        sim.applyIncomingPvpDamage(35)
+        assertEquals(65f, sim.playerHp, 0.01f)
+
+        // Lethal PvP damage finishes match as defeat
+        sim.applyIncomingPvpDamage(90)
+        assertNotNull(captured)
+        assertFalse(captured!!.victory)
+    }
+
+    @Test
+    fun backpackCapacityEnforcedDuringLootPickup() {
+        val sound = SoundEngine().apply { enabled = false }
+        val sim = GameSimulation(sound) {}
+        val fullProfile = PlayerProfile(
+            backpackTier = 1L, // capacity 35
+            ownedWeapons = listOf(WeaponId.RED9.name), // 2 slots
+            medkits = 10L,
+            grenades = 10L,
+            scrap = 13L // total = 2 + 10 + 10 + 13 = 35 (FULL)
+        )
+        sim.startSession(fullProfile, stage = 1, replay = false)
+        assertTrue(sim.currentBagUsedSlots() >= fullProfile.backpack().capacity)
+
+        sim.lootItems.clear()
+        sim.lootItems.add(SimLoot(id = 999, kind = LootKind.SCRAP, x = sim.playerX, z = sim.playerZ, amount = 1))
+        sim.step(0.016f)
+        assertEquals(0, sim.scrapEarned)
+    }
+
+    @Test
+    fun fourGraphicsTiersAreOrderedAndScaleRealEngineParameters() {
+        assertEquals(
+            listOf(GraphicsTier.ULTRA, GraphicsTier.SMOOTH, GraphicsTier.STANDARD, GraphicsTier.HIGH),
+            GraphicsTier.displayOrder
+        )
+        assertTrue(GraphicsTier.SMOOTH.renderScale < GraphicsTier.STANDARD.renderScale)
+        assertTrue(GraphicsTier.STANDARD.renderScale < GraphicsTier.HIGH.renderScale)
+        assertTrue(GraphicsTier.SMOOTH.textureSize < GraphicsTier.STANDARD.textureSize)
+        assertTrue(GraphicsTier.STANDARD.textureSize < GraphicsTier.HIGH.textureSize)
+        assertTrue(GraphicsTier.HIGH.textureSize < GraphicsTier.ULTRA.textureSize)
+        assertTrue(GraphicsTier.SMOOTH.drawDistance < GraphicsTier.ULTRA.drawDistance)
+        assertTrue(GraphicsTier.SMOOTH.vegetationDensity < GraphicsTier.ULTRA.vegetationDensity)
+        assertTrue(GraphicsTier.SMOOTH.maxActiveZombies < GraphicsTier.ULTRA.maxActiveZombies)
+        assertTrue(GraphicsTier.SMOOTH.shadowQuality < GraphicsTier.ULTRA.shadowQuality)
+        assertTrue(GraphicsTier.ULTRA.reflections)
+        assertFalse(GraphicsTier.SMOOTH.reflections)
+        assertEquals(
+            setOf(GraphicsTier.SMOOTH.cloudFallback, GraphicsTier.STANDARD.cloudFallback, GraphicsTier.HIGH.cloudFallback, GraphicsTier.ULTRA.cloudFallback).size,
+            2
+        )
+    }
+
+    @Test
+    fun applyDeviceSettingsUpdatesSimulationAndCameraSensitivity() {
+        val sound = SoundEngine().apply { enabled = false }
+        val sim = GameSimulation(sound) {}
+        sim.applyDeviceSettings(
+            ControlAndGraphicsSettings(
+                graphicsTier = GraphicsTier.ULTRA,
+                targetFps = 90,
+                cameraSensitivity = 2.0f,
+                moveSpeedScale = 1.25f
+            )
+        )
+        assertEquals(GraphicsTier.ULTRA, sim.graphicsTier)
+        assertEquals(90, sim.targetFps)
+        assertEquals(2.0f, sim.cameraSensitivity, 0.001f)
+        assertEquals(1.25f, sim.moveSpeedScale, 0.001f)
+
+        val yawBefore = sim.playerYaw
+        sim.rotateCamera(10f, 0f)
+        val deltaDouble = kotlin.math.abs(sim.playerYaw - yawBefore)
+
+        sim.applyDeviceSettings(
+            ControlAndGraphicsSettings(
+                graphicsTier = GraphicsTier.SMOOTH,
+                targetFps = 30,
+                cameraSensitivity = 1.0f,
+                moveSpeedScale = 0.8f
+            )
+        )
+        val yawBefore2 = sim.playerYaw
+        sim.rotateCamera(10f, 0f)
+        val deltaSingle = kotlin.math.abs(sim.playerYaw - yawBefore2)
+        assertEquals(deltaSingle * 2f, deltaDouble, 0.05f)
+    }
+
+    @Test
+    fun cycleWeaponCyclesAndWrapsOwnedWeapons() {
+        val sound = SoundEngine().apply { enabled = false }
+        val sim = GameSimulation(sound) {}
+        val profile = PlayerProfile(
+            ownedWeapons = listOf(WeaponId.RED9.name, WeaponId.SHOTGUN.name, WeaponId.MACHINE_GUN.name),
+            equippedWeapon = WeaponId.RED9.name
+        )
+        sim.startSession(profile, stage = 1, replay = false)
+        assertEquals(WeaponId.RED9, sim.equippedWeapon)
+        sim.cycleWeapon()
+        assertEquals(WeaponId.SHOTGUN, sim.equippedWeapon)
+        sim.cycleWeapon()
+        assertEquals(WeaponId.MACHINE_GUN, sim.equippedWeapon)
+        sim.cycleWeapon()
+        assertEquals(WeaponId.RED9, sim.equippedWeapon)
+    }
+
+    @Test
+    fun killingZombieCreatesFallenZombieForDeathCollapseAnimation() {
+        val sound = SoundEngine().apply { enabled = false }
+        val sim = GameSimulation(sound) {}
+        val profile = PlayerProfile(
+            ownedWeapons = listOf(WeaponId.MAGNUM.name),
+            equippedWeapon = WeaponId.MAGNUM.name,
+            ammoReserve = mapOf(WeaponId.MAGNUM.name to 24L)
+        )
+        sim.startSession(profile, stage = 1, replay = false)
+        sim.zombies.clear()
+        sim.fallenZombies.clear()
+        sim.pendingSpawns = 1
+        sim.zombies.add(
+            SimZombie(
+                id = 500,
+                type = ZombieType.NORMAL,
+                zone = sim.activeZone,
+                x = sim.playerX,
+                z = sim.playerZ - 6f,
+                hp = 1f,
+                maxHp = 50f,
+                speed = 2f,
+                damage = 5f,
+                radius = 0.6f,
+                scale = 1f,
+                aiState = ZombieAiState.CHASE
+            )
+        )
+        sim.inputFiring = true
+        sim.step(0.016f)
+        sim.inputFiring = false
+        assertTrue(sim.zombies.isEmpty())
+        assertEquals(1, sim.fallenZombies.size)
+        assertTrue(sim.fallenZombies.first().life > 0f)
+    }
+
+    @Test
+    fun sculptedReferenceModelsGenerateValidHighAndLowLodMeshes() {
+        val boyHigh = CharacterMeshLibrary.survivor(SurvivorGender.BOY, true)
+        val boyLow = CharacterMeshLibrary.survivor(SurvivorGender.BOY, false)
+        assertTrue(boyHigh.torso.vertexCount > boyLow.torso.vertexCount)
+        assertTrue(boyHigh.head.vertexCount > boyLow.head.vertexCount)
+        assertNotNull(boyHigh.torsoMetal)
+
+        val girlHigh = CharacterMeshLibrary.survivor(SurvivorGender.GIRL, true)
+        val girlLow = CharacterMeshLibrary.survivor(SurvivorGender.GIRL, false)
+        assertTrue(girlHigh.torso.vertexCount > girlLow.torso.vertexCount)
+        assertTrue(girlHigh.head.vertexCount > girlLow.head.vertexCount)
+        assertNotNull(girlHigh.torsoMetal)
+
+        val normalHigh = CharacterMeshLibrary.zombie(ZombieType.NORMAL, true)
+        val normalLow = CharacterMeshLibrary.zombie(ZombieType.NORMAL, false)
+        assertTrue(normalHigh.torso.vertexCount > normalLow.torso.vertexCount)
+        assertTrue(normalHigh.armLeft.vertexCount > normalLow.armLeft.vertexCount)
+
+        val bossHigh = CharacterMeshLibrary.zombie(ZombieType.BOSS, true)
+        val bossLow = CharacterMeshLibrary.zombie(ZombieType.BOSS, false)
+        assertTrue(bossHigh.torso.vertexCount > bossLow.torso.vertexCount)
+        assertNotNull(bossHigh.torsoMetal)
+        assertNotNull(bossHigh.armLeftMetal)
+        assertNotNull(bossHigh.armRightMetal)
+        assertTrue(bossHigh.armLeftMetal!!.vertexCount > 0)
+        assertTrue(bossHigh.armRightMetal!!.vertexCount > 0)
+        assertTrue(bossHigh.shoulderOffsetX > normalHigh.shoulderOffsetX)
+    }
+
+    @Test
+    fun rightHandedBasisSatisfiesForwardCrossUpEqualsRight() {
+        val yaws = listOf(0f, 90f, 180f, 270f)
+        for (yaw in yaws) {
+            val fx = Math3D.forwardX(yaw)
+            val fz = Math3D.forwardZ(yaw)
+            val rx = Math3D.rightX(yaw)
+            val rz = Math3D.rightZ(yaw)
+            // Forward × Up(0,1,0) = (-fz, 0, fx)
+            val crossX = -fz
+            val crossZ = fx
+            assertEquals("rightX mismatch at yaw=$yaw", crossX, rx, 0.001f)
+            assertEquals("rightZ mismatch at yaw=$yaw", crossZ, rz, 0.001f)
+            // Forward and Right must be strictly orthogonal unit vectors
+            assertEquals("dot mismatch at yaw=$yaw", 0f, fx * rx + fz * rz, 0.001f)
+            assertEquals("forward len at yaw=$yaw", 1f, kotlin.math.sqrt(fx * fx + fz * fz), 0.001f)
+            assertEquals("right len at yaw=$yaw", 1f, kotlin.math.sqrt(rx * rx + rz * rz), 0.001f)
+        }
+    }
+
+    @Test
+    fun simulationMovementMatchesAllFourDirectionsAcrossAllYawAngles() {
+        val sound = SoundEngine().apply { enabled = false }
+        val profile = PlayerProfile(
+            ownedWeapons = listOf(WeaponId.RED9.name),
+            equippedWeapon = WeaponId.RED9.name
+        )
+        val yaws = listOf(0f, 90f, 180f, 270f)
+        val cases = listOf(
+            Triple(1f, 0f, "RIGHT"),
+            Triple(-1f, 0f, "LEFT"),
+            Triple(0f, 1f, "FORWARD"),
+            Triple(0f, -1f, "BACKWARD")
+        )
+        for (yaw in yaws) {
+            for ((ix, iy, label) in cases) {
+                val sim = GameSimulation(sound) {}
+                sim.startSession(profile, stage = 1, replay = false)
+                sim.setZoneObstacles(sim.activeZone, emptyList())
+                sim.zombies.clear()
+                sim.pendingSpawns = 0
+                sim.playerYaw = yaw
+                sim.inputSprinting = false
+                sim.inputAiming = false
+                val startX = sim.playerX
+                val startZ = sim.playerZ
+                sim.inputMoveX = ix
+                sim.inputMoveY = iy
+                sim.step(0.05f)
+                val dx = sim.playerX - startX
+                val dz = sim.playerZ - startZ
+                val fx = Math3D.forwardX(yaw)
+                val fz = Math3D.forwardZ(yaw)
+                val rx = Math3D.rightX(yaw)
+                val rz = Math3D.rightZ(yaw)
+                val alongFwd = dx * fx + dz * fz
+                val alongRight = dx * rx + dz * rz
+                when (label) {
+                    "RIGHT" -> {
+                        assertTrue("Expected positive right move at yaw=$yaw got $alongRight", alongRight > 0.05f)
+                        assertEquals("Unexpected forward drift at yaw=$yaw", 0f, alongFwd, 0.01f)
+                    }
+                    "LEFT" -> {
+                        assertTrue("Expected negative right move at yaw=$yaw got $alongRight", alongRight < -0.05f)
+                        assertEquals("Unexpected forward drift at yaw=$yaw", 0f, alongFwd, 0.01f)
+                    }
+                    "FORWARD" -> {
+                        assertTrue("Expected positive forward move at yaw=$yaw got $alongFwd", alongFwd > 0.05f)
+                        assertEquals("Unexpected lateral drift at yaw=$yaw", 0f, alongRight, 0.01f)
+                    }
+                    "BACKWARD" -> {
+                        assertTrue("Expected negative forward move at yaw=$yaw got $alongFwd", alongFwd < -0.05f)
+                        assertEquals("Unexpected lateral drift at yaw=$yaw", 0f, alongRight, 0.01f)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun skyDomeAndPatrolHelicopterMeshesBuildCleanly() {
+        assertTrue(PrimitiveMeshes.skyDome.vertexCount > 0)
+        assertTrue(PrimitiveMeshes.heliBody.vertexCount > 0)
+        assertTrue(PrimitiveMeshes.heliRotor.vertexCount > 0)
+    }
+
+    @Test
+    fun allTenZoneBiomesBuildNonEmptyMeshesWithClearSpawnsAndDistinctPalettes() {
+        val uniqueFog = mutableSetOf<Triple<Int, Int, Int>>()
+        val uniqueSky = mutableSetOf<Triple<Int, Int, Int>>()
+        for (zone in ZoneId.entries) {
+            val (chunk, obstacles) = PrimitiveMeshes.buildZoneChunkMesh(zone, GraphicsTier.ULTRA)
+            assertTrue("${zone.name} ground empty", chunk.ground.vertexCount > 0)
+            assertTrue("${zone.name} concrete empty", chunk.concrete.vertexCount > 0)
+            assertTrue("${zone.name} metal empty", chunk.metal.vertexCount > 0)
+            assertTrue("${zone.name} emissive empty", chunk.emissive.vertexCount > 0)
+            assertTrue("${zone.name} obstacles empty", obstacles.isNotEmpty())
+
+            val spawnX = zone.centerX
+            val spawnZ = zone.centerZ + 4f
+            val blocked = obstacles.any { it.overlapsCircle(spawnX, spawnZ, 0.8f) }
+            assertFalse("${zone.name} spawn ($spawnX, $spawnZ) overlaps obstacle!", blocked)
+
+            uniqueFog.add(
+                Triple(
+                    (zone.fogColor[0] * 1000).toInt(),
+                    (zone.fogColor[1] * 1000).toInt(),
+                    (zone.fogColor[2] * 1000).toInt()
+                )
+            )
+            uniqueSky.add(
+                Triple(
+                    (zone.skyColor[0] * 1000).toInt(),
+                    (zone.skyColor[1] * 1000).toInt(),
+                    (zone.skyColor[2] * 1000).toInt()
+                )
+            )
+        }
+        assertTrue("Expected at least 25 distinct fog palettes across 30 zones, got ${uniqueFog.size}", uniqueFog.size >= 25)
+        assertTrue("Expected at least 25 distinct sky palettes across 30 zones, got ${uniqueSky.size}", uniqueSky.size >= 25)
+    }
+
+    @Test
+    fun zoneAnimatedLandmarkMeshesBuildCleanly() {
+        assertTrue(ZoneBiomeBuilders.dnaHelix.vertexCount > 0)
+        assertTrue(ZoneBiomeBuilders.windmillBlades.vertexCount > 0)
+        assertTrue(ZoneBiomeBuilders.moonDisc.vertexCount > 0)
+        assertTrue(ZoneBiomeBuilders.smokePuff.vertexCount > 0)
+    }
+
+    @Test
+    fun rayCylinder3DDetectsBodyHeadshotAndVerticalMisses() {
+        // Cylinder centered at (0, 0..2.0, -10) with radius 0.65
+        val bodyHit = Math3D.rayCylinderHit3D(
+            ox = 0f, oy = 1.0f, oz = 0f,
+            dx = 0f, dy = 0f, dz = -1f,
+            cx = 0f, baseY = 0f, cz = -10f,
+            radius = 0.65f, height = 2.0f, maxDist = 40f
+        )
+        assertNotNull(bodyHit)
+        assertFalse(bodyHit!!.isHeadshot)
+        assertEquals(9.35f, bodyHit.distance, 0.05f)
+
+        val headHit = Math3D.rayCylinderHit3D(
+            ox = 0f, oy = 1.75f, oz = 0f,
+            dx = 0f, dy = 0f, dz = -1f,
+            cx = 0f, baseY = 0f, cz = -10f,
+            radius = 0.65f, height = 2.0f, maxDist = 40f
+        )
+        assertNotNull(headHit)
+        assertTrue(headHit!!.isHeadshot)
+
+        // Aiming way above head should miss completely
+        val missHigh = Math3D.rayCylinderHit3D(
+            ox = 0f, oy = 1.6f, oz = 0f,
+            dx = Math3D.aimDirX(180f, 30f), dy = Math3D.aimDirY(30f), dz = Math3D.aimDirZ(180f, 30f),
+            cx = 0f, baseY = 0f, cz = -10f,
+            radius = 0.65f, height = 2.0f, maxDist = 40f
+        )
+        assertEquals(null, missHigh)
+
+        // Aiming steeply downward should hit ground before reaching target
+        val missLow = Math3D.rayCylinderHit3D(
+            ox = 0f, oy = 1.6f, oz = 0f,
+            dx = Math3D.aimDirX(180f, -25f), dy = Math3D.aimDirY(-25f), dz = Math3D.aimDirZ(180f, -25f),
+            cx = 0f, baseY = 0f, cz = -10f,
+            radius = 0.65f, height = 2.0f, maxDist = 40f
+        )
+        assertEquals(null, missLow)
+
+        // Top-cap headshot from above
+        val topCap = Math3D.rayCylinderHit3D(
+            ox = 0f, oy = 6f, oz = -10f,
+            dx = 0f, dy = -1f, dz = 0f,
+            cx = 0f, baseY = 0f, cz = -10f,
+            radius = 0.65f, height = 2.0f, maxDist = 40f
+        )
+        assertNotNull(topCap)
+        assertTrue(topCap!!.isHeadshot)
+        assertEquals(4.0f, topCap.distance, 0.05f)
+    }
+
+    @Test
+    fun rayAabb3DOccludesLowShotsAndLetsHighShotsClear() {
+        val wall = AabbObstacle(minX = -2f, maxX = 2f, minZ = -6f, maxZ = -5f, height = 2.2f)
+        val blocked = Math3D.rayAabbIntersectDistance3D(
+            ox = 0f, oy = 1.5f, oz = 0f,
+            dx = 0f, dy = 0f, dz = -1f,
+            box = wall, maxDist = 30f
+        )
+        assertNotNull(blocked)
+        assertEquals(5.0f, blocked!!, 0.05f)
+
+        val cleared = Math3D.rayAabbIntersectDistance3D(
+            ox = 0f, oy = 3.0f, oz = 0f,
+            dx = 0f, dy = 0f, dz = -1f,
+            box = wall, maxDist = 30f
+        )
+        assertEquals(null, cleared)
+    }
+
+    @Test
+    fun allTenWeaponMeshesBuildWithForwardMuzzleOffsets() {
+        for (weapon in WeaponId.entries) {
+            val mesh = WeaponMeshLibrary.forWeapon(weapon)
+            assertTrue("${weapon.name} body empty", mesh.body.vertexCount > 0)
+            assertTrue("${weapon.name} metal empty", mesh.metal.vertexCount > 0)
+            assertTrue("${weapon.name} muzzle offset must be positive", mesh.muzzleForwardZ > 0f)
+        }
+    }
+
+    @Test
+    fun granularGraphicsOverridesControlIndependentEngineSettings() {
+        val auto = ControlAndGraphicsSettings(graphicsTier = GraphicsTier.SMOOTH)
+        assertEquals(0, auto.effectiveShadowQuality())
+        assertEquals(128, auto.effectiveTextureSize())
+        assertEquals(GraphicsTier.SMOOTH.drawDistance, auto.effectiveDrawDistance(), 0.01f)
+        assertFalse(auto.effectiveSpecularAndRim())
+        assertFalse(auto.effectiveReflections())
+
+        val custom = ControlAndGraphicsSettings(
+            graphicsTier = GraphicsTier.SMOOTH,
+            shadowQualityOverride = 3,
+            textureQualityOverride = 2,
+            drawDistanceScale = 1.25f,
+            fxQualityScale = 1.5f,
+            lightingQuality = 2
+        )
+        assertEquals(3, custom.effectiveShadowQuality())
+        assertEquals(512, custom.effectiveTextureSize())
+        assertEquals(GraphicsTier.SMOOTH.drawDistance * 1.25f, custom.effectiveDrawDistance(), 0.1f)
+        assertEquals(GraphicsTier.SMOOTH.fxQuality * 1.5f, custom.effectiveFxQuality(), 0.01f)
+        assertTrue(custom.effectiveSpecularAndRim())
+        assertTrue(custom.effectiveReflections())
+
+        val lightBasic = ControlAndGraphicsSettings(graphicsTier = GraphicsTier.ULTRA, lightingQuality = 0)
+        assertFalse(lightBasic.effectiveSpecularAndRim())
+        assertFalse(lightBasic.effectiveReflections())
+    }
+
+    @Test
+    fun verticalAimingRecoilAndWallOcclusionWorkInSimulation() {
+        val sound = SoundEngine().apply { enabled = false }
+        val sim = GameSimulation(sound) {}
+        val profile = PlayerProfile(
+            ownedWeapons = listOf(WeaponId.MAGNUM.name),
+            equippedWeapon = WeaponId.MAGNUM.name,
+            ammoReserve = mapOf(WeaponId.MAGNUM.name to 24L)
+        )
+        sim.startSession(profile, stage = 1, replay = false)
+        sim.setZoneObstacles(sim.activeZone, emptyList())
+        sim.zombies.clear()
+        sim.pendingSpawns = 0
+
+        val zTarget = SimZombie(
+            id = 777,
+            type = ZombieType.NORMAL,
+            zone = sim.activeZone,
+            x = sim.playerX,
+            z = sim.playerZ - 6f,
+            hp = 500f,
+            maxHp = 500f,
+            speed = 0f,
+            damage = 0f,
+            radius = 0.65f,
+            scale = 1f,
+            aiState = ZombieAiState.CHASE
+        )
+        sim.zombies.add(zTarget)
+
+        // Aim far too high -> shot misses zombie vertically
+        sim.cameraPitch = 30f
+        val hpBeforeMiss = zTarget.hp
+        sim.inputFiring = true
+        sim.step(0.016f)
+        sim.inputFiring = false
+        assertEquals(hpBeforeMiss, zTarget.hp, 0.01f)
+
+        // Put a solid wall directly in front of the zombie -> wall occludes shot
+        sim.fireCooldown = 0f
+        sim.cameraPitch = -1.5f
+        sim.setZoneObstacles(
+            sim.activeZone,
+            listOf(
+                AabbObstacle(
+                    minX = sim.playerX - 2f,
+                    maxX = sim.playerX + 2f,
+                    minZ = sim.playerZ - 4f,
+                    maxZ = sim.playerZ - 3f,
+                    height = 3.0f
+                )
+            )
+        )
+        sim.inputFiring = true
+        sim.step(0.016f)
+        sim.inputFiring = false
+        assertEquals(hpBeforeMiss, zTarget.hp, 0.01f)
+
+        // Remove wall and aim at head height -> shot hits & applies headshot + recoil kick!
+        sim.setZoneObstacles(sim.activeZone, emptyList())
+        sim.fireCooldown = 0f
+        sim.cameraPitch = -0.5f
+        sim.recoilPitchOffset = 0f
+        sim.inputFiring = true
+        sim.step(0.016f)
+        sim.inputFiring = false
+        assertTrue("Expected damage to zombie on clear shot", zTarget.hp < hpBeforeMiss)
+        assertTrue("Expected positive recoil kick after shooting", sim.recoilPitchOffset > 0f)
+    }
+
+    @Test
+    fun allFiveCharacterPresetsAndHazardZombieBuildValidHighAndLowLodMeshes() {
+        for (preset in CharacterPreset.entries) {
+            val high = CharacterMeshLibrary.character(preset, true)
+            val low = CharacterMeshLibrary.character(preset, false)
+            assertTrue("${preset.name} high torso empty", high.torso.vertexCount > 0)
+            assertTrue("${preset.name} low torso empty", low.torso.vertexCount > 0)
+            assertTrue("${preset.name} high head empty", high.head.vertexCount > 0)
+            assertTrue("${preset.name} high should exceed low LOD", high.torso.vertexCount >= low.torso.vertexCount)
+        }
+
+        val hazardHigh = CharacterMeshLibrary.zombie(ZombieType.HAZARD, true)
+        val hazardLow = CharacterMeshLibrary.zombie(ZombieType.HAZARD, false)
+        assertTrue("HAZARD high torso empty", hazardHigh.torso.vertexCount > 0)
+        assertTrue("HAZARD low torso empty", hazardLow.torso.vertexCount > 0)
+        assertTrue("HAZARD high should exceed low LOD", hazardHigh.torso.vertexCount >= hazardLow.torso.vertexCount)
+    }
+
+    @Test
+    fun performanceModeScalesDownRenderCostAndDisablesHeavyLighting() {
+        val normal = ControlAndGraphicsSettings(graphicsTier = GraphicsTier.ULTRA, performanceMode = false)
+        val perf = normal.copy(performanceMode = true)
+        assertTrue(perf.effectiveRenderScale() < normal.effectiveRenderScale())
+        assertTrue(perf.effectiveMaxActiveZombies() < normal.effectiveMaxActiveZombies())
+        assertTrue(perf.effectiveDrawDistance() < normal.effectiveDrawDistance())
+        assertTrue(perf.effectiveFxQuality() < normal.effectiveFxQuality())
+        assertTrue(perf.effectiveShadowQuality() <= 1)
+        assertFalse(perf.effectiveSpecularAndRim())
+        assertFalse(perf.effectiveReflections())
+    }
+
+    @Test
+    fun legacyProfileFallsBackCharacterPresetFromGender() {
+        val girlLegacy = PlayerProfile(selectedCharacter = "", selectedGender = SurvivorGender.GIRL.name)
+        assertEquals(CharacterPreset.SALMA_SURVIVOR, girlLegacy.characterPreset())
+
+        val boyLegacy = PlayerProfile(selectedCharacter = "", selectedGender = SurvivorGender.BOY.name)
+        assertEquals(CharacterPreset.FARES_TACTICAL, boyLegacy.characterPreset())
+
+        val explicit = PlayerProfile(
+            selectedCharacter = CharacterPreset.NADA_RECON.name,
+            selectedGender = SurvivorGender.BOY.name
+        )
+        assertEquals(CharacterPreset.NADA_RECON, explicit.characterPreset())
+    }
+
+    @Test
+    fun cyberVanguardAndNewZombieTypesBuildValidHighAndLowLodMeshes() {
+        val cyberHigh = CharacterMeshLibrary.character(CharacterPreset.CYBER_VANGUARD, true)
+        val cyberLow = CharacterMeshLibrary.character(CharacterPreset.CYBER_VANGUARD, false)
+        assertTrue(cyberHigh.torso.vertexCount > 0)
+        assertTrue(cyberLow.torso.vertexCount > 0)
+        assertNotNull(cyberHigh.torsoMetal)
+
+        for (zt in listOf(ZombieType.ARMORED, ZombieType.MUTANT, ZombieType.RANGED)) {
+            val high = CharacterMeshLibrary.zombie(zt, true)
+            val low = CharacterMeshLibrary.zombie(zt, false)
+            assertTrue("${zt.name} high torso empty", high.torso.vertexCount > 0)
+            assertTrue("${zt.name} low torso empty", low.torso.vertexCount > 0)
+            assertTrue("${zt.name} high LOD should be >= low", high.torso.vertexCount >= low.torso.vertexCount)
+        }
+    }
+
+    @Test
+    fun armoredZombieReducesBodyDamageAndRangedSpawnsAcidProjectile() {
+        val sound = SoundEngine().apply { enabled = false }
+        val sim = GameSimulation(sound) {}
+        val profile = PlayerProfile(
+            ownedWeapons = listOf(WeaponId.RED9.name),
+            equippedWeapon = WeaponId.RED9.name,
+            ammoReserve = mapOf(WeaponId.RED9.name to 60L)
+        )
+        sim.startSession(profile, stage = 1, replay = false)
+        sim.setZoneObstacles(sim.activeZone, emptyList())
+        sim.zombies.clear()
+        sim.projectiles.clear()
+        sim.pendingSpawns = 0
+
+        val armored = SimZombie(
+            id = 801, type = ZombieType.ARMORED, zone = sim.activeZone,
+            x = sim.playerX, z = sim.playerZ - 6f,
+            hp = 500f, maxHp = 500f, speed = 0f, damage = 0f,
+            radius = 0.7f, scale = 1.32f
+        )
+        sim.zombies.add(armored)
+        sim.cameraPitch = -10f // body shot
+        sim.inputFiring = true
+        sim.step(0.016f)
+        sim.inputFiring = false
+        val bodyLoss = 500f - armored.hp
+        assertTrue("Expected armored zombie to take reduced body damage (< 26f), got $bodyLoss", bodyLoss in 1f..20f)
+
+        // RANGED zombie at 14m fires acid projectile
+        sim.zombies.clear()
+        sim.projectiles.clear()
+        val ranged = SimZombie(
+            id = 802, type = ZombieType.RANGED, zone = sim.activeZone,
+            x = sim.playerX, z = sim.playerZ - 14f,
+            hp = 100f, maxHp = 100f, speed = 3.7f, damage = 11f,
+            radius = 0.65f, scale = 1.04f, specialCooldown = 0.01f
+        )
+        sim.zombies.add(ranged)
+        sim.step(0.05f)
+        assertTrue("Expected RANGED zombie to spawn an enemy acid projectile", sim.projectiles.any { it.isEnemyAcid })
+    }
+
+    @Test
+    fun healAndAmmoEventsDoNotSpawnPlayerCenteredRings() {
+        val sound = SoundEngine().apply { enabled = false }
+        val sim = GameSimulation(sound) {}
+        val profile = PlayerProfile(medkits = 3, ammoReserve = mapOf(WeaponId.RED9.name to 24L))
+        sim.startSession(profile, stage = 1, replay = false)
+        sim.playerHp = 50f
+        sim.effects.clear()
+
+        sim.useMedkit()
+        sim.applyIncomingHeal(20)
+        sim.applyIncomingAmmo(12)
+
+        assertTrue("No distracting rings should spawn around the player on heal/ammo events", sim.effects.isEmpty())
+        assertTrue(sim.playerHp > 50f)
+    }
+
+    @Test
+    fun worldBoundsAllowExploringAllThirtyZones() {
+        for (zone in ZoneId.entries) {
+            assertTrue("${zone.name} X out of bounds", zone.centerX in -310f..430f)
+            assertTrue("${zone.name} Z out of bounds", zone.centerZ in -310f..310f)
+        }
+    }
+}

@@ -1,0 +1,140 @@
+{
+  "entities": {
+    "PlayerProfile": {
+      "title": "PlayerProfile",
+      "description": "Cloud-saved player survival progression, weapons, upgrades, backpack, inventory, and settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "displayName": { "type": "string", "description": "Survivor display name." },
+        "selectedGender": { "type": "string", "enum": ["BOY", "GIRL"] },
+        "cash": { "type": "integer", "description": "Player cash balance." },
+        "gems": { "type": "integer", "description": "Rare gems balance." },
+        "highestStage": { "type": "integer", "description": "Highest unlocked stage number." },
+        "clearedStages": { "type": "array", "description": "List of cleared stage numbers (bounded)." },
+        "bossDefeatedStages": { "type": "array", "description": "List of boss stages defeated (bounded)." },
+        "ownedWeapons": { "type": "array", "description": "Purchased weapon IDs." },
+        "equippedWeapon": { "type": "string", "enum": ["RED9", "MAGNUM", "SHOTGUN", "MACHINE_GUN", "SNIPER", "BAZOOKA"] },
+        "weaponUpgrades": { "type": "object", "description": "Nested map of weaponId to 4 upgrade stat levels." },
+        "backpackTier": { "type": "integer", "description": "Owned backpack tier (1..4)." },
+        "medkits": { "type": "integer" },
+        "grenades": { "type": "integer" },
+        "ammoReserve": { "type": "object", "description": "Reserve ammo per weapon ID." },
+        "scrap": { "type": "integer" },
+        "gunpowder": { "type": "integer" },
+        "herbs": { "type": "integer" },
+        "electronics": { "type": "integer" },
+        "rareParts": { "type": "integer" },
+        "treasures": { "type": "object", "description": "Map of treasureId to owned quantity." },
+        "achievements": { "type": "array", "description": "Unlocked achievement IDs." },
+        "dailyStreak": { "type": "integer" },
+        "lastDailyClaimDay": { "type": "integer" },
+        "totalKills": { "type": "integer" },
+        "bossesDefeated": { "type": "integer" },
+        "pvpWins": { "type": "integer" },
+        "pvpScore": { "type": "integer" },
+        "graphicsQuality": { "type": "string", "enum": ["LOW", "MEDIUM"] },
+        "soundEnabled": { "type": "boolean" },
+        "vibrationEnabled": { "type": "boolean" },
+        "language": { "type": "string", "enum": ["AR", "EN"] },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Must be written with FieldValue.serverTimestamp()." }
+      },
+      "required": [
+        "userId", "displayName", "selectedGender", "cash", "gems",
+        "highestStage", "ownedWeapons", "equippedWeapon", "backpackTier",
+        "medkits", "grenades", "scrap", "gunpowder", "herbs", "electronics",
+        "rareParts", "dailyStreak", "lastDailyClaimDay", "totalKills",
+        "bossesDefeated", "pvpWins", "pvpScore", "graphicsQuality",
+        "soundEnabled", "vibrationEnabled", "language", "createdAt", "updatedAt"
+      ]
+    },
+    "OnlineRoom": {
+      "title": "OnlineRoom",
+      "description": "Multiplayer Co-op or PvP match room synchronized via Firestore.",
+      "type": "object",
+      "properties": {
+        "hostId": { "type": "string" },
+        "hostName": { "type": "string" },
+        "mode": { "type": "string", "enum": ["COOP", "PVP"] },
+        "pvpFormat": { "type": "string", "enum": ["SOLO", "TEAM"] },
+        "stageNumber": { "type": "integer" },
+        "zoneId": { "type": "string" },
+        "status": { "type": "string", "enum": ["WAITING", "PLAYING", "FINISHED"] },
+        "memberUids": { "type": "array", "description": "Bounded list of <= 4 UIDs." },
+        "memberNames": { "type": "object" },
+        "maxPlayers": { "type": "integer" },
+        "waveNumber": { "type": "integer" },
+        "sharedScore": { "type": "integer" },
+        "winnerUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "hostId", "hostName", "mode", "pvpFormat", "stageNumber", "zoneId",
+        "status", "memberUids", "maxPlayers", "waveNumber", "sharedScore",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "RoomPlayerState": {
+      "title": "RoomPlayerState",
+      "description": "Real-time position, weapon, HP, and score state for one player inside a room.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "displayName": { "type": "string" },
+        "gender": { "type": "string", "enum": ["BOY", "GIRL"] },
+        "equippedWeapon": { "type": "string", "enum": ["RED9", "MAGNUM", "SHOTGUN", "MACHINE_GUN", "SNIPER", "BAZOOKA"] },
+        "team": { "type": "string", "enum": ["A", "B"] },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "z": { "type": "number" },
+        "yaw": { "type": "number" },
+        "hp": { "type": "integer" },
+        "maxHp": { "type": "integer" },
+        "score": { "type": "integer" },
+        "kills": { "type": "integer" },
+        "alive": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId", "memberUids", "displayName", "gender", "equippedWeapon",
+        "team", "x", "y", "z", "yaw", "hp", "maxHp", "score", "kills",
+        "alive", "updatedAt"
+      ]
+    },
+    "RoomEvent": {
+      "title": "RoomEvent",
+      "description": "In-match cooperative gift or combat event.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string" },
+        "memberUids": { "type": "array" },
+        "kind": { "type": "string", "enum": ["HEAL_GIFT", "AMMO_GIFT", "BOSS_HIT", "KILL_REPORT", "PING", "PVP_HIT"] },
+        "targetId": { "type": "string" },
+        "amount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "memberUids", "kind", "amount", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/players/{userId}": {
+      "schema": { "$ref": "PlayerProfile" },
+      "description": "Private player save data scoped strictly to owner userId."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "OnlineRoom" },
+      "description": "Online Co-op and PvP rooms; listable by signed-in users when waiting or when member."
+    },
+    "/rooms/{roomId}/states/{playerId}": {
+      "schema": { "$ref": "RoomPlayerState" },
+      "description": "Real-time player transform and combat telemetry scoped to room members."
+    },
+    "/rooms/{roomId}/events/{eventId}": {
+      "schema": { "$ref": "RoomEvent" },
+      "description": "Cooperative resource sharing and combat event feed scoped to room members."
+    }
+  }
+}

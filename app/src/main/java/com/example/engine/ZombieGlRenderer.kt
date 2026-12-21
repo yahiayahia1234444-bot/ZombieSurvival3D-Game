@@ -1,0 +1,1239 @@
+package com.example.engine
+
+import android.opengl.GLES20
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import com.example.game.model.CharacterPreset
+import com.example.game.model.GraphicsTier
+import com.example.game.model.SurvivorGender
+import com.example.game.model.WeaponId
+import com.example.game.model.ZombieType
+import com.example.game.model.ZoneId
+import com.example.game.model.ZoneWeather
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.FloatBuffer
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+/**
+ * Adaptive OpenGL ES 2.0 3D renderer supporting low-end through flagship Android devices.
+ * Features:
+ * - Dynamic internal render scale via offscreen FBO (keeps Compose HUD crisp at native resolution)
+ * - 4 real GraphicsTier presets (textures 64..512px, mipmaps, shadows, reflections, draw distance, vegetation, FX)
+ * - Independent FPS frame pacer (30 / 45 / 60 / 90 / 120)
+ * - Textured Blinn-Phong specular + Fresnel rim + hemisphere lighting + sky reflection sheen (Ultra)
+ * - Sculpted anatomical articulated survivors, zombies, bosses with High/Low LOD & death-fall animations
+ * - Projected directional contact shadows, camera obstacle pull-in, and 3D biome weather particles
+ */
+class ZombieGlRenderer(
+    private val sim: GameSimulation,
+    private val onHudTick: (HudSnapshot) -> Unit
+) : GLSurfaceView.Renderer {
+
+    private var sceneProgram = 0
+    private var aPos = 0
+    private var aNorm = 0
+    private var aUv = 0
+    private var aCol = 0
+    private var uMvp = 0
+    private var uModel = 0
+    private var uTint = 0
+    private var uFogColor = 0
+    private var uFogDensity = 0
+    private var uLightDir = 0
+    private var uLightColor = 0
+    private var uSkyHorizon = 0
+    private var uSkyZenith = 0
+    private var uCamPos = 0
+    private var uTex = 0
+    private var uSpecStrength = 0
+    private var uRimStrength = 0
+    private var uReflectStrength = 0
+    private var uEmissiveMode = 0
+    private var uIgnoreFog = 0
+    private var uAlpha = 0
+
+    // Fullscreen blit shader for dynamic internal render scale
+    private var blitProgram = 0
+    private var bPos = 0
+    private var bUv = 0
+    private var bTex = 0
+    private var fboId = 0
+    private var fboTex = 0
+    private var fboDepth = 0
+    private var fboW = 0
+    private var fboH = 0
+    private var screenW = 1280
+    private var screenH = 720
+
+    private val blitQuad: FloatBuffer by lazy {
+        val verts = floatArrayOf(
+            -1f, -1f, 0f, 0f,
+             1f, -1f, 1f, 0f,
+             1f,  1f, 1f, 1f,
+            -1f, -1f, 0f, 0f,
+             1f,  1f, 1f, 1f,
+            -1f,  1f, 0f, 1f
+        )
+        ByteBuffer.allocateDirect(verts.size * 4).order(ByteOrder.nativeOrder()).asFloatBuffer().apply {
+            put(verts)
+            position(0)
+        }
+    }
+
+    private val textures = ProceduralTextures()
+    private val projMatrix = FloatArray(16)
+    private val viewMatrix = FloatArray(16)
+    private val vpMatrix = FloatArray(16)
+    private val modelMatrix = FloatArray(16)
+    private val mvpMatrix = FloatArray(16)
+
+    private val loadedChunks = mutableMapOf<ZoneId, ZoneChunkMeshes>()
+    private val remoteWalkPhases = mutableMapOf<String, Float>()
+    private val remoteLastPos = mutableMapOf<String, Pair<Float, Float>>()
+
+    // Weather particles offset seeds
+    private val weatherSeeds = FloatArray(180) { i -> ((i * 73) % 997) / 997f }
+
+    private var currentFogR = 0.32f
+    private var currentFogG = 0.40f
+    private var currentFogB = 0.50f
+    private var currentSkyHR = 0.46f
+    private var currentSkyHG = 0.56f
+    private var currentSkyHB = 0.72f
+    private var currentSkyZR = 0.14f
+    private var currentSkyZG = 0.22f
+    private var currentSkyZB = 0.36f
+    private var currentLightR = 0.96f
+    private var currentLightG = 0.92f
+    private var currentLightB = 0.86f
+
+    private var lastFrameNs = System.nanoTime()
+    private var paceStartNs = System.nanoTime()
+    private var hudAccum = 0f
+    private var fpsCount = 0
+    private var fpsTimer = 0f
+    private var currentFps = 60
+    private var animTime = 0f
+    private var surfaceAspect = 16f / 9f
+    private var currentFov = 62f
+    private var activeTierApplied: GraphicsTier? = null
+    private var activeTexSizeApplied: Int = 0
+    private var activeDrawDistApplied: Float = 0f
+    private var activeRenderScaleApplied: Float = 1f
+
+    // Smoothed camera state for cinematic RE2/Free Fire feel
+    private var smoothCamX = 0f
+    private var smoothCamY = 3.2f
+    private var smoothCamZ = 10f
+    private var camInitialized = false
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        GLES20.glEnable(GLES20.GL_CULL_FACE)
+        GLES20.glCullFace(GLES20.GL_BACK)
+
+        val vertSrc = """
+            uniform mat4 uMvp;
+            uniform mat4 uModel;
+            attribute vec3 aPos;
+            attribute vec3 aNorm;
+            attribute vec2 aUv;
+            attribute vec3 aCol;
+            varying vec3 vWorldPos;
+            varying vec3 vNorm;
+            varying vec2 vUv;
+            varying vec3 vColor;
+            varying float vDist;
+            void main() {
+                vec4 worldPos = uModel * vec4(aPos, 1.0);
+                gl_Position = uMvp * vec4(aPos, 1.0);
+                vWorldPos = worldPos.xyz;
+                vNorm = mat3(uModel) * aNorm;
+                vUv = aUv;
+                vColor = aCol;
+                vDist = length(gl_Position.xyz);
+            }
+        """.trimIndent()
+
+        val fragSrc = """
+            precision mediump float;
+            uniform sampler2D uTex;
+            uniform vec3 uTint;
+            uniform vec3 uFogColor;
+            uniform float uFogDensity;
+            uniform vec3 uLightDir;
+            uniform vec3 uLightColor;
+            uniform vec3 uSkyHorizon;
+            uniform vec3 uSkyZenith;
+            uniform vec3 uCamPos;
+            uniform float uSpecStrength;
+            uniform float uRimStrength;
+            uniform float uReflectStrength;
+            uniform float uEmissiveMode;
+            uniform float uIgnoreFog;
+            uniform float uAlpha;
+            varying vec3 vWorldPos;
+            varying vec3 vNorm;
+            varying vec2 vUv;
+            varying vec3 vColor;
+            varying float vDist;
+            void main() {
+                vec4 texCol = texture2D(uTex, vUv);
+                vec3 base = vColor * uTint * texCol.rgb;
+                if (uIgnoreFog > 1.5) {
+                    gl_FragColor = vec4(base, texCol.a * uAlpha);
+                    return;
+                }
+                if (uIgnoreFog > 0.5) {
+                    vec3 skyGrad = mix(uSkyHorizon, uSkyZenith, clamp(pow(vColor.r, 0.78), 0.0, 1.0));
+                    gl_FragColor = vec4(skyGrad, 1.0);
+                    return;
+                }
+                if (uEmissiveMode > 0.5) {
+                    float fogE = clamp(exp(-pow(vDist * uFogDensity * 0.85, 1.7)), 0.0, 1.0);
+                    gl_FragColor = vec4(mix(uFogColor, base * 1.18, fogE), texCol.a * uAlpha);
+                    return;
+                }
+                vec3 n = normalize(vNorm);
+                vec3 l = normalize(uLightDir);
+                vec3 v = normalize(uCamPos - vWorldPos);
+                float ndl = max(dot(n, l), 0.0);
+                float wrap = max((dot(n, l) + 0.35) / 1.35, 0.0);
+                float hemi = 0.36 + 0.24 * n.y;
+                vec3 h = normalize(l + v);
+                float spec = pow(max(dot(n, h), 0.0), 28.0) * uSpecStrength * ndl;
+                float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * uRimStrength;
+                vec3 skyRefl = mix(uSkyHorizon * 0.75, uSkyZenith * 1.25 + vec3(0.10, 0.14, 0.18), clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+                float fresnel = pow(1.0 - max(dot(n, v), 0.0), 2.5) * uReflectStrength;
+
+                vec3 lit = base * (hemi + wrap * 0.76 * uLightColor) + uLightColor * spec + mix(uSkyHorizon, vec3(0.8, 0.9, 1.0), 0.4) * rim;
+                lit = mix(lit, skyRefl, clamp(fresnel, 0.0, 0.42));
+
+                float fogFactor = clamp(exp(-pow(vDist * uFogDensity, 1.75)), 0.0, 1.0);
+                vec3 finalCol = mix(uFogColor, lit, fogFactor);
+                gl_FragColor = vec4(finalCol, texCol.a * uAlpha);
+            }
+        """.trimIndent()
+
+        sceneProgram = linkProgram(vertSrc, fragSrc)
+        aPos = GLES20.glGetAttribLocation(sceneProgram, "aPos")
+        aNorm = GLES20.glGetAttribLocation(sceneProgram, "aNorm")
+        aUv = GLES20.glGetAttribLocation(sceneProgram, "aUv")
+        aCol = GLES20.glGetAttribLocation(sceneProgram, "aCol")
+        uMvp = GLES20.glGetUniformLocation(sceneProgram, "uMvp")
+        uModel = GLES20.glGetUniformLocation(sceneProgram, "uModel")
+        uTint = GLES20.glGetUniformLocation(sceneProgram, "uTint")
+        uFogColor = GLES20.glGetUniformLocation(sceneProgram, "uFogColor")
+        uFogDensity = GLES20.glGetUniformLocation(sceneProgram, "uFogDensity")
+        uLightDir = GLES20.glGetUniformLocation(sceneProgram, "uLightDir")
+        uLightColor = GLES20.glGetUniformLocation(sceneProgram, "uLightColor")
+        uSkyHorizon = GLES20.glGetUniformLocation(sceneProgram, "uSkyHorizon")
+        uSkyZenith = GLES20.glGetUniformLocation(sceneProgram, "uSkyZenith")
+        uCamPos = GLES20.glGetUniformLocation(sceneProgram, "uCamPos")
+        uTex = GLES20.glGetUniformLocation(sceneProgram, "uTex")
+        uSpecStrength = GLES20.glGetUniformLocation(sceneProgram, "uSpecStrength")
+        uRimStrength = GLES20.glGetUniformLocation(sceneProgram, "uRimStrength")
+        uReflectStrength = GLES20.glGetUniformLocation(sceneProgram, "uReflectStrength")
+        uEmissiveMode = GLES20.glGetUniformLocation(sceneProgram, "uEmissiveMode")
+        uIgnoreFog = GLES20.glGetUniformLocation(sceneProgram, "uIgnoreFog")
+        uAlpha = GLES20.glGetUniformLocation(sceneProgram, "uAlpha")
+
+        val blitVert = """
+            attribute vec2 aPos;
+            attribute vec2 aUv;
+            varying vec2 vUv;
+            void main() {
+                gl_Position = vec4(aPos, 0.0, 1.0);
+                vUv = aUv;
+            }
+        """.trimIndent()
+        val blitFrag = """
+            precision mediump float;
+            uniform sampler2D uTex;
+            varying vec2 vUv;
+            void main() {
+                gl_FragColor = texture2D(uTex, vUv);
+            }
+        """.trimIndent()
+        blitProgram = linkProgram(blitVert, blitFrag)
+        bPos = GLES20.glGetAttribLocation(blitProgram, "aPos")
+        bUv = GLES20.glGetAttribLocation(blitProgram, "aUv")
+        bTex = GLES20.glGetUniformLocation(blitProgram, "uTex")
+
+        val tier = sim.graphicsTier
+        val texSize = sim.effectiveTextureSize()
+        textures.ensureBuilt(texSize, tier.useMipmaps)
+        activeTierApplied = tier
+        activeTexSizeApplied = texSize
+        activeDrawDistApplied = sim.effectiveDrawDistance()
+        ensureChunkLoaded(sim.activeZone, tier)
+        camInitialized = false
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
+        screenW = width.coerceAtLeast(1)
+        screenH = height.coerceAtLeast(1)
+        surfaceAspect = screenW.toFloat() / screenH.toFloat()
+        Matrix.perspectiveM(projMatrix, 0, currentFov, surfaceAspect, 0.35f, maxOf(sim.effectiveDrawDistance(), 340f))
+        val targetScale = sim.effectiveRenderScale()
+        activeRenderScaleApplied = targetScale
+        recreateFboIfNeeded(targetScale)
+    }
+
+    private fun recreateFboIfNeeded(scale: Float) {
+        val targetW = (screenW * scale).toInt().coerceAtLeast(320)
+        val targetH = (screenH * scale).toInt().coerceAtLeast(180)
+        if (scale >= 0.99f) {
+            releaseFbo()
+            return
+        }
+        if (fboId != 0 && fboW == targetW && fboH == targetH) return
+        releaseFbo()
+        fboW = targetW
+        fboH = targetH
+
+        val texIds = IntArray(1)
+        GLES20.glGenTextures(1, texIds, 0)
+        fboTex = texIds[0]
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fboTex)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, fboW, fboH, 0, GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null)
+
+        val rbIds = IntArray(1)
+        GLES20.glGenRenderbuffers(1, rbIds, 0)
+        fboDepth = rbIds[0]
+        GLES20.glBindRenderbuffer(GLES20.GL_RENDERBUFFER, fboDepth)
+        GLES20.glRenderbufferStorage(GLES20.GL_RENDERBUFFER, GLES20.GL_DEPTH_COMPONENT16, fboW, fboH)
+
+        val fbIds = IntArray(1)
+        GLES20.glGenFramebuffers(1, fbIds, 0)
+        fboId = fbIds[0]
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboId)
+        GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0, GLES20.GL_TEXTURE_2D, fboTex, 0)
+        GLES20.glFramebufferRenderbuffer(GLES20.GL_FRAMEBUFFER, GLES20.GL_DEPTH_ATTACHMENT, GLES20.GL_RENDERBUFFER, fboDepth)
+        val status = GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER)
+        GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+        if (status != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+            releaseFbo()
+        }
+    }
+
+    private fun releaseFbo() {
+        if (fboId != 0) GLES20.glDeleteFramebuffers(1, intArrayOf(fboId), 0)
+        if (fboTex != 0) GLES20.glDeleteTextures(1, intArrayOf(fboTex), 0)
+        if (fboDepth != 0) GLES20.glDeleteRenderbuffers(1, intArrayOf(fboDepth), 0)
+        fboId = 0; fboTex = 0; fboDepth = 0; fboW = 0; fboH = 0
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        // Independent FPS Frame Pacer
+        val targetFps = sim.targetFps.coerceIn(30, 120)
+        val targetFrameNs = 1_000_000_000L / targetFps
+        val frameStart = System.nanoTime()
+        val elapsedSinceLast = frameStart - paceStartNs
+        if (elapsedSinceLast < targetFrameNs) {
+            val sleepNs = targetFrameNs - elapsedSinceLast
+            if (sleepNs > 1_800_000L) {
+                try {
+                    Thread.sleep((sleepNs - 1_200_000L) / 1_000_000L)
+                } catch (_: InterruptedException) {
+                }
+            }
+            while (System.nanoTime() - paceStartNs < targetFrameNs) {
+                // precision spin trim
+            }
+        }
+        paceStartNs = System.nanoTime()
+
+        val dt = ((paceStartNs - lastFrameNs) / 1_000_000_000.0f).coerceIn(0.001f, 0.05f)
+        lastFrameNs = paceStartNs
+        animTime += dt
+
+        val tier = sim.graphicsTier
+        val targetTexSize = sim.effectiveTextureSize()
+        val targetDrawDist = sim.effectiveDrawDistance()
+        val targetScale = sim.effectiveRenderScale()
+        if (activeTierApplied != tier || activeTexSizeApplied != targetTexSize || abs(activeDrawDistApplied - targetDrawDist) > 1f || abs(activeRenderScaleApplied - targetScale) > 0.01f) {
+            activeTierApplied = tier
+            activeTexSizeApplied = targetTexSize
+            activeDrawDistApplied = targetDrawDist
+            activeRenderScaleApplied = targetScale
+            textures.ensureBuilt(targetTexSize, tier.useMipmaps)
+            loadedChunks.clear()
+            recreateFboIfNeeded(targetScale)
+            Matrix.perspectiveM(projMatrix, 0, currentFov, surfaceAspect, 0.35f, maxOf(targetDrawDist, 340f))
+        }
+
+        sim.step(dt)
+
+        fpsCount++
+        fpsTimer += dt
+        if (fpsTimer >= 0.5f) {
+            currentFps = (fpsCount / fpsTimer).toInt().coerceIn(1, 144)
+            fpsCount = 0
+            fpsTimer = 0f
+        }
+        hudAccum += dt
+        val hudInterval = if (tier == GraphicsTier.SMOOTH || sim.performanceMode) 0.10f else 0.055f
+        if (hudAccum >= hudInterval) {
+            hudAccum = 0f
+            onHudTick(sim.snapshot(currentFps))
+        }
+
+        // Bind offscreen scaled FBO when renderScale < 1.0, otherwise draw directly at native resolution
+        val useFbo = fboId != 0 && targetScale < 0.99f
+        if (useFbo) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboId)
+            GLES20.glViewport(0, 0, fboW, fboH)
+        } else {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, screenW, screenH)
+        }
+
+        val zone = sim.activeZone
+        // Gentle day/night cycle modulation so daylight stays crisp and nights stay readable
+        val dayWave = (0.5f + 0.5f * sin(((sim.dayTimeHours - 6f) / 24f) * Math.PI.toFloat() * 2f)).coerceIn(0f, 1f)
+        val dayShade = 0.62f + 0.42f * dayWave
+        val blendRate = (dt * 2.4f).coerceIn(0f, 1f)
+        currentFogR = Math3D.lerp(currentFogR, zone.fogColor[0] * dayShade, blendRate)
+        currentFogG = Math3D.lerp(currentFogG, zone.fogColor[1] * dayShade, blendRate)
+        currentFogB = Math3D.lerp(currentFogB, zone.fogColor[2] * (0.72f + 0.28f * dayWave), blendRate)
+        currentSkyHR = Math3D.lerp(currentSkyHR, zone.skyColor[0] * dayShade, blendRate)
+        currentSkyHG = Math3D.lerp(currentSkyHG, zone.skyColor[1] * dayShade, blendRate)
+        currentSkyHB = Math3D.lerp(currentSkyHB, zone.skyColor[2] * (0.76f + 0.24f * dayWave), blendRate)
+        currentSkyZR = Math3D.lerp(currentSkyZR, zone.skyZenithColor[0] * dayShade, blendRate)
+        currentSkyZG = Math3D.lerp(currentSkyZG, zone.skyZenithColor[1] * dayShade, blendRate)
+        currentSkyZB = Math3D.lerp(currentSkyZB, zone.skyZenithColor[2] * (0.78f + 0.22f * dayWave), blendRate)
+        currentLightR = Math3D.lerp(currentLightR, zone.lightColor[0] * (0.72f + 0.28f * dayWave), blendRate)
+        currentLightG = Math3D.lerp(currentLightG, zone.lightColor[1] * (0.72f + 0.28f * dayWave), blendRate)
+        currentLightB = Math3D.lerp(currentLightB, zone.lightColor[2] * (0.80f + 0.20f * dayWave), blendRate)
+
+        val dmgFlash = sim.damageFlashTimer * 1.3f
+        GLES20.glClearColor(
+            (currentFogR + dmgFlash).coerceAtMost(0.95f),
+            (currentFogG * (1f - dmgFlash * 0.48f)).coerceAtLeast(0f),
+            (currentFogB * (1f - dmgFlash * 0.48f)).coerceAtLeast(0f),
+            1f
+        )
+        GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
+        GLES20.glUseProgram(sceneProgram)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        GLES20.glUniform1i(uTex, 0)
+        GLES20.glUniform1f(uAlpha, 1f)
+        GLES20.glUniform1f(uEmissiveMode, 0f)
+        GLES20.glUniform1f(uIgnoreFog, 0f)
+
+        // Spring-damped Over-the-Shoulder Third-Person Shooter Camera synced with 3D aim ray
+        val aim = sim.aimBlend.coerceIn(0f, 1f)
+        val targetFov = Math3D.lerp(62f, 40f, aim)
+        if (abs(targetFov - currentFov) > 0.05f) {
+            currentFov = Math3D.lerp(currentFov, targetFov, dt * 12f)
+            Matrix.perspectiveM(projMatrix, 0, currentFov, surfaceAspect, 0.35f, maxOf(targetDrawDist, 340f))
+        }
+        val effectivePitch = (sim.cameraPitch + sim.recoilPitchOffset).coerceIn(-30f, 38f)
+        var camDist = Math3D.lerp(Math3D.CAM_DIST_HIP, Math3D.CAM_DIST_ADS, aim)
+        val shoulderOffset = Math3D.lerp(Math3D.SHOULDER_OFFSET_HIP, Math3D.SHOULDER_OFFSET_ADS, aim)
+
+        // Pull camera closer if a building blocks the view behind the survivor
+        val obsList = sim.getActiveObstacles()
+        var frac = 1.0f
+        while (frac > 0.32f) {
+            val testEye = Math3D.computeCameraEye(
+                sim.playerX, sim.playerY, sim.playerZ,
+                sim.playerYaw, effectivePitch, aim, camDist * frac, shoulderOffset
+            )
+            val blocked = obsList.any { it.overlapsCircle(testEye[0], testEye[2], 0.45f) }
+            if (!blocked) break
+            frac -= 0.14f
+        }
+        camDist *= frac.coerceAtLeast(0.32f)
+
+        val walkBob = if (sim.isMovingNow && sim.playerY < 0.05f) sin(sim.walkPhase * 2f) * 0.045f else 0f
+        val shakeMag = sim.cameraShake * 0.18f
+        val shakeX = sin(animTime * 68f) * shakeMag
+        val shakeY = cos(animTime * 81f) * shakeMag * 0.65f
+        val eyeData = Math3D.computeCameraEye(
+            sim.playerX, sim.playerY, sim.playerZ,
+            sim.playerYaw, effectivePitch, aim, camDist, shoulderOffset
+        )
+        val goalCamX = eyeData[0] + shakeX
+        val goalCamY = eyeData[1] + walkBob + shakeY
+        val goalCamZ = eyeData[2]
+        val aimDirX = eyeData[3]
+        val aimDirY = eyeData[4]
+        val aimDirZ = eyeData[5]
+
+        if (!camInitialized) {
+            smoothCamX = goalCamX; smoothCamY = goalCamY; smoothCamZ = goalCamZ
+            camInitialized = true
+        } else {
+            val follow = (dt * 18f).coerceIn(0f, 1f)
+            smoothCamX = Math3D.lerp(smoothCamX, goalCamX, follow)
+            smoothCamY = Math3D.lerp(smoothCamY, goalCamY, follow)
+            smoothCamZ = Math3D.lerp(smoothCamZ, goalCamZ, follow)
+        }
+
+        // Look straight along the exact 3D aim ray from camera eye so crosshair matches bullets!
+        val lookDist = 36f
+        Matrix.setLookAtM(
+            viewMatrix, 0,
+            smoothCamX, smoothCamY, smoothCamZ,
+            smoothCamX + aimDirX * lookDist,
+            smoothCamY + aimDirY * lookDist,
+            smoothCamZ + aimDirZ * lookDist,
+            0f, 1f, 0f
+        )
+        Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
+
+        GLES20.glUniform3f(uFogColor, currentFogR, currentFogG, currentFogB)
+        GLES20.glUniform1f(uFogDensity, tier.fogDensity)
+        GLES20.glUniform3f(uLightDir, 0.48f, 0.86f, 0.32f)
+        GLES20.glUniform3f(uLightColor, currentLightR, currentLightG, currentLightB)
+        GLES20.glUniform3f(uSkyHorizon, currentSkyHR, currentSkyHG, currentSkyHB)
+        GLES20.glUniform3f(uSkyZenith, currentSkyZR, currentSkyZG, currentSkyZB)
+        GLES20.glUniform3f(uCamPos, smoothCamX, smoothCamY, smoothCamZ)
+
+        // Render atmospheric per-biome sky dome & optional full moon (no fog fade, no depth write)
+        GLES20.glDepthMask(false)
+        GLES20.glDisable(GLES20.GL_CULL_FACE)
+        bindTexture(textures.whiteTex)
+        GLES20.glUniform1f(uIgnoreFog, 1f)
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, sim.playerX, -20f, sim.playerZ)
+        drawMesh(PrimitiveMeshes.skyDome, 1f, 1f, 1f)
+        if (zone.hasMoon) {
+            GLES20.glUniform1f(uIgnoreFog, 2f)
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, sim.playerX + 18f, 76f, sim.playerZ - 165f)
+            drawMesh(ZoneBiomeBuilders.moonDisc, if (zone == ZoneId.RESTRICTED_AREA) 1.0f else 0.94f, if (zone == ZoneId.RESTRICTED_AREA) 0.80f else 0.97f, 1.0f)
+        }
+        GLES20.glUniform1f(uIgnoreFog, 0f)
+        GLES20.glEnable(GLES20.GL_CULL_FACE)
+        GLES20.glDepthMask(true)
+
+        // Stream active + neighboring chunks scaled by GraphicsTier.chunkRadius & drawDistance
+        val maxStreamDist = when {
+            tier == GraphicsTier.ULTRA -> 255f
+            tier.chunkRadius <= 1 -> 132f
+            else -> 196f
+        }
+        val activeZones = ZoneId.entries.filter {
+            Math3D.dist2D(sim.playerX, sim.playerZ, it.centerX, it.centerZ) <= maxStreamDist
+        }
+        if (tier.chunkRadius <= 1 && loadedChunks.size > activeZones.size + 1) {
+            val activeSet = activeZones.toSet()
+            loadedChunks.keys.filter { it !in activeSet && it != zone }.forEach { loadedChunks.remove(it) }
+        }
+        activeZones.forEach { z ->
+            ensureChunkLoaded(z, tier)
+            loadedChunks[z]?.let { chunk -> drawZoneChunk(chunk, tier) }
+            drawZoneAnimatedLandmarks(z)
+        }
+
+        // Ambient circling patrol helicopter overhead in high-tension city/military/industrial/restricted zones
+        if (zone == ZoneId.ABANDONED_CITY || zone == ZoneId.MILITARY_BASE || zone == ZoneId.INDUSTRIAL_ZONE || zone == ZoneId.RESTRICTED_AREA) {
+            val angle = animTime * 0.22f
+            val radius = 44f
+            val hx = zone.centerX + cos(angle.toDouble()).toFloat() * radius
+            val hz = zone.centerZ + sin(angle.toDouble()).toFloat() * radius
+            val hy = 31f + sin(animTime * 0.9f) * 1.4f
+            val heliYaw = Math.toDegrees((-angle).toDouble()).toFloat()
+            bindTexture(textures.metalTex)
+            GLES20.glUniform1f(uSpecStrength, 0.7f)
+            GLES20.glUniform1f(uRimStrength, 0.35f)
+            GLES20.glUniform1f(uReflectStrength, 0.25f)
+            drawMeshAt(PrimitiveMeshes.heliBody, hx, hy, hz, heliYaw, 6f, -8f, 1.35f, 1f, 1f, 1f)
+            drawMeshAt(PrimitiveMeshes.heliRotor, hx, hy + 2.15f, hz, animTime * 960f, 0f, 0f, 1.35f, 1f, 1f, 1f)
+            // Navigation beacon lights
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            bindTexture(textures.whiteTex)
+            val blink = if (((animTime * 2.5f).toInt() % 2) == 0) 1f else 0.25f
+            drawBox(hx, hy - 1.3f, hz, 0.45f, 0.45f, 0.45f, heliYaw, 1.0f, 0.18f * blink, 0.14f * blink)
+            drawBox(hx, hy - 1.75f, hz + 0.35f, 0.65f, 0.40f, 0.65f, heliYaw, 1.0f, 0.94f, 0.68f)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+        }
+
+        val effSpec = sim.effectiveSpecularAndRim()
+        val effRefl = sim.effectiveReflections()
+        val effShadow = sim.effectiveShadowQuality()
+        val specOn = if (effSpec) 0.48f else 0f
+        val rimOn = if (effSpec) 0.34f else 0f
+        val reflOn = if (effRefl) 0.24f else 0f
+
+        // Shadows pass (blended soft contact or directional projected shadows)
+        if (effShadow >= 1) {
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            GLES20.glDepthMask(false)
+            bindTexture(textures.shadowTex)
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            GLES20.glUniform1f(uAlpha, if (effShadow >= 2) 0.88f else 0.56f)
+            drawGroundShadow(sim.playerX, sim.playerZ, 1.35f, effShadow)
+            sim.zombies.forEach { z -> drawGroundShadow(z.x, z.z, 1.35f * z.scale, effShadow) }
+            sim.remotePlayers.forEach { rp ->
+                if (rp.alive && rp.hp > 0) drawGroundShadow(rp.x.toFloat(), rp.z.toFloat(), 1.35f, effShadow)
+            }
+            GLES20.glDepthMask(true)
+            GLES20.glDisable(GLES20.GL_BLEND)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+            GLES20.glUniform1f(uAlpha, 1f)
+        }
+
+        // Draw sculpted local survivor + articulated aim pitch + recoil + reload animation + detailed 3D weapon
+        val reloadFrac = if (sim.reloading && sim.reloadDuration > 0f) (1f - sim.reloadTimer / sim.reloadDuration).coerceIn(0f, 1f) else 0f
+        bindTexture(textures.fabricTex)
+        GLES20.glUniform1f(uSpecStrength, specOn * 0.65f)
+        GLES20.glUniform1f(uRimStrength, rimOn * 1.15f)
+        GLES20.glUniform1f(uReflectStrength, reflOn * 0.25f)
+        val dmgTint = if (sim.damageFlashTimer > 0f) floatArrayOf(1.25f, 0.72f, 0.72f) else null
+        drawSculptedSurvivor(
+            x = sim.playerX, y = sim.playerY, z = sim.playerZ, yaw = sim.playerYaw,
+            gender = sim.playerGender, weapon = sim.equippedWeapon,
+            walkPhase = sim.walkPhase, recoil = sim.recoilKick,
+            muzzleFlash = sim.muzzleFlashTimer > 0f,
+            highLod = tier != GraphicsTier.SMOOTH && !sim.performanceMode,
+            teamTint = dmgTint,
+            aimPitchDeg = effectivePitch,
+            reloadProgress = reloadFrac,
+            preset = sim.playerCharacter
+        )
+
+        // Draw remote online Co-op / PvP players
+        sim.remotePlayers.forEach { rp ->
+            val rpx = rp.x.toFloat(); val rpz = rp.z.toFloat()
+            val prev = remoteLastPos[rp.userId]
+            val moved = if (prev != null) Math3D.dist2D(prev.first, prev.second, rpx, rpz) else 0f
+            remoteLastPos[rp.userId] = rpx to rpz
+            val phase = ((remoteWalkPhases[rp.userId] ?: 0f) + moved * 3.8f).let {
+                if (moved < 0.01f) Math3D.lerp(it, 0f, dt * 4f) else it
+            }
+            remoteWalkPhases[rp.userId] = phase
+            val g = enumValues<SurvivorGender>().firstOrNull { it.name == rp.gender } ?: SurvivorGender.BOY
+            val w = enumValues<WeaponId>().firstOrNull { it.name == rp.equippedWeapon } ?: WeaponId.RED9
+            val isEnemy = sim.isPvpMode && (sim.pvpFormat != "TEAM" || rp.team != sim.localTeam)
+            val tint = if (isEnemy) floatArrayOf(0.96f, 0.28f, 0.25f) else floatArrayOf(0.14f, 0.84f, 0.96f)
+            if (rp.alive && rp.hp > 0) {
+                val dist = Math3D.dist2D(sim.playerX, sim.playerZ, rpx, rpz)
+                drawSculptedSurvivor(rpx, rp.y.toFloat(), rpz, rp.yaw.toFloat(), g, w, phase, 0f, false, dist < 38f && tier != GraphicsTier.SMOOTH, tint)
+                val barY = rp.y.toFloat() + 2.55f
+                val hpFrac = (rp.hp.toFloat() / rp.maxHp.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                drawBox(rpx, barY, rpz, 1.04f, 0.13f, 0.10f, sim.playerYaw, 0.08f, 0.10f, 0.12f)
+                drawBox(rpx, barY, rpz, 0.96f * hpFrac, 0.09f, 0.13f, sim.playerYaw, if (isEnemy) 0.96f else 0.16f, if (isEnemy) 0.25f else 0.90f, if (isEnemy) 0.22f else 0.56f)
+                drawBox(rpx, barY + 0.25f, rpz, 0.20f, 0.20f, 0.20f, animTime * 90f, tint[0], tint[1], tint[2])
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+        }
+
+        // Draw Zombies & Bosses with real LOD switching + AI animations
+        bindTexture(textures.fabricTex)
+        GLES20.glUniform1f(uSpecStrength, specOn * 0.45f)
+        GLES20.glUniform1f(uRimStrength, rimOn * 1.1f)
+        GLES20.glUniform1f(uReflectStrength, 0f)
+        sim.zombies.forEach { z ->
+            val d = Math3D.dist2D(sim.playerX, sim.playerZ, z.x, z.z)
+            if (d <= targetDrawDist) {
+                val useHigh = tier != GraphicsTier.SMOOTH && (z.type == ZombieType.BOSS || d < 32f)
+                drawSculptedZombie(z, useHigh)
+            }
+        }
+
+        // Draw fallen zombies collapsing backward onto ground
+        sim.fallenZombies.forEach { fz ->
+            val progress = (1f - (fz.life / fz.maxLife)).coerceIn(0f, 1f)
+            val fallAngle = -progress * 88f
+            val sinkY = if (progress > 0.72f) -(progress - 0.72f) * 1.2f else 0f
+            drawFallenZombie(fz, fallAngle, sinkY)
+        }
+
+        // Emissive 3D sloped tracers, loot, projectiles, explosions & weather particles
+        bindTexture(textures.whiteTex)
+        GLES20.glUniform1f(uEmissiveMode, 1f)
+        sim.tracers.forEach { tr ->
+            val dx = tr.x1 - tr.x0
+            val dy = tr.y1 - tr.y0
+            val dz = tr.z1 - tr.z0
+            val hLen = sqrt(dx * dx + dz * dz)
+            val totalLen = sqrt(hLen * hLen + dy * dy)
+            if (totalLen > 0.2f) {
+                val yaw = Math.toDegrees(atan2(dx.toDouble(), dz.toDouble())).toFloat()
+                val pitch = -Math.toDegrees(atan2(dy.toDouble(), hLen.toDouble())).toFloat()
+                val fade = (tr.life / tr.maxLife).coerceIn(0.2f, 1f)
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, (tr.x0 + tr.x1) * 0.5f, (tr.y0 + tr.y1) * 0.5f, (tr.z0 + tr.z1) * 0.5f)
+                Matrix.rotateM(modelMatrix, 0, yaw, 0f, 1f, 0f)
+                Matrix.rotateM(modelMatrix, 0, pitch, 1f, 0f, 0f)
+                Matrix.scaleM(modelMatrix, 0, 0.055f * fade, 0.055f * fade, totalLen)
+                drawMesh(PrimitiveMeshes.unitBox, tr.colorR, tr.colorG, tr.colorB)
+            }
+        }
+
+        GLES20.glUniform1f(uEmissiveMode, 0f)
+        bindTexture(textures.metalTex)
+        GLES20.glUniform1f(uSpecStrength, specOn)
+        GLES20.glUniform1f(uReflectStrength, reflOn * 0.5f)
+        sim.lootItems.forEach { l -> drawLoot3D(l) }
+
+        sim.projectiles.forEach { pr ->
+            val pYaw = Math.toDegrees(atan2(pr.vx.toDouble(), pr.vz.toDouble())).toFloat()
+            if (pr.isEnemyAcid) {
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                val pulse = 0.34f + 0.08f * sin(animTime * 22f)
+                drawBox(pr.x, pr.y, pr.z, pulse, pulse, pulse * 1.4f, pYaw, 0.34f, 0.98f, 0.22f)
+                drawBox(pr.x, pr.y, pr.z, pulse * 0.6f, pulse * 0.6f, pulse * 0.6f, animTime * 180f, 0.86f, 1.0f, 0.42f)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+                bindTexture(textures.metalTex)
+            } else if (pr.isGrenade) {
+                val spin = animTime * 220f
+                drawBox(pr.x, pr.y, pr.z, 0.28f, 0.34f, 0.28f, spin, 0.16f, 0.58f, 0.30f)
+                drawBox(pr.x, pr.y + 0.21f, pr.z, 0.12f, 0.10f, 0.12f, spin, 0.85f, 0.85f, 0.82f)
+            } else {
+                drawBox(pr.x, pr.y, pr.z, 0.22f, 0.22f, 0.72f, pYaw, 0.28f, 0.34f, 0.24f)
+                val pfx = Math3D.forwardX(pYaw); val pfz = Math3D.forwardZ(pYaw)
+                drawBox(pr.x + pfx * 0.44f, pr.y, pr.z + pfz * 0.44f, 0.24f, 0.24f, 0.26f, pYaw, 0.86f, 0.24f, 0.18f)
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                drawBox(pr.x - pfx * 0.50f, pr.y, pr.z - pfz * 0.50f, 0.32f, 0.32f, 0.42f, pYaw, 1.0f, 0.76f, 0.16f)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+        }
+
+        GLES20.glUniform1f(uEmissiveMode, 1f)
+        bindTexture(textures.whiteTex)
+        sim.effects.forEach { ef ->
+            val progress = 1f - (ef.life / ef.maxLife).coerceIn(0f, 1f)
+            val s = Math3D.lerp(0.35f, ef.maxScale, progress)
+            drawBeaconRing(ef.x, ef.y, ef.z, s, ef.colorR, ef.colorG, ef.colorB)
+            drawBox(ef.x, ef.y + 0.3f, ef.z, s * 0.35f, s * 0.35f, s * 0.35f, progress * 180f, ef.colorR, ef.colorG, ef.colorB)
+        }
+
+        // Biome Weather Particles (Rain / Ash / Forest Spores / Dust) scaled by fxQuality
+        drawWeatherParticles(zone, tier)
+
+        // Blit offscreen FBO to native fullscreen framebuffer when renderScale < 1.0
+        if (useFbo) {
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
+            GLES20.glViewport(0, 0, screenW, screenH)
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST)
+            GLES20.glUseProgram(blitProgram)
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, fboTex)
+            GLES20.glUniform1i(bTex, 0)
+            blitQuad.position(0)
+            GLES20.glEnableVertexAttribArray(bPos)
+            GLES20.glVertexAttribPointer(bPos, 2, GLES20.GL_FLOAT, false, 16, blitQuad)
+            blitQuad.position(2)
+            GLES20.glEnableVertexAttribArray(bUv)
+            GLES20.glVertexAttribPointer(bUv, 2, GLES20.GL_FLOAT, false, 16, blitQuad)
+            GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 6)
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        }
+    }
+
+    private fun drawZoneChunk(chunk: ZoneChunkMeshes, tier: GraphicsTier) {
+        val spec = if (sim.effectiveSpecularAndRim()) 0.35f else 0f
+        val refl = if (sim.effectiveReflections()) 0.25f else 0f
+        Matrix.setIdentityM(modelMatrix, 0)
+
+        GLES20.glUniform1f(uEmissiveMode, 0f)
+        GLES20.glUniform1f(uRimStrength, 0f)
+
+        bindTexture(textures.groundTex)
+        GLES20.glUniform1f(uSpecStrength, 0.06f * spec)
+        GLES20.glUniform1f(uReflectStrength, 0f)
+        drawMesh(chunk.ground, 1f, 1f, 1f)
+
+        bindTexture(textures.roadTex)
+        GLES20.glUniform1f(uSpecStrength, 0.65f * spec)
+        GLES20.glUniform1f(uReflectStrength, refl * 0.68f) // wet asphalt sheen on Ultra!
+        drawMesh(chunk.road, 1f, 1f, 1f)
+
+        bindTexture(textures.concreteTex)
+        GLES20.glUniform1f(uSpecStrength, 0.14f * spec)
+        GLES20.glUniform1f(uReflectStrength, 0f)
+        drawMesh(chunk.concrete, 1f, 1f, 1f)
+
+        bindTexture(textures.metalTex)
+        GLES20.glUniform1f(uSpecStrength, 1.1f * spec)
+        GLES20.glUniform1f(uReflectStrength, refl * 1.1f) // crisp sky reflections on cars, silos & lab domes!
+        drawMesh(chunk.metal, 1f, 1f, 1f)
+
+        if (chunk.bark.vertexCount > 0) {
+            bindTexture(textures.barkTex)
+            GLES20.glUniform1f(uSpecStrength, 0f)
+            GLES20.glUniform1f(uReflectStrength, 0f)
+            drawMesh(chunk.bark, 1f, 1f, 1f)
+        }
+        if (chunk.foliage.vertexCount > 0) {
+            bindTexture(textures.foliageTex)
+            GLES20.glUniform1f(uSpecStrength, 0.15f * spec)
+            GLES20.glUniform1f(uReflectStrength, 0f)
+            drawMesh(chunk.foliage, 1f, 1f, 1f)
+        }
+        if (chunk.emissive.vertexCount > 0) {
+            bindTexture(textures.whiteTex)
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            drawMesh(chunk.emissive, 1f, 1f, 1f)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+        }
+    }
+
+    private fun drawGroundShadow(x: Float, z: Float, scale: Float, shadowQuality: Int) {
+        Matrix.setIdentityM(modelMatrix, 0)
+        // Offset slightly away from sun/moon light direction on High/Ultra
+        val offX = if (shadowQuality >= 2) -0.22f * scale else 0f
+        val offZ = if (shadowQuality >= 2) -0.15f * scale else 0f
+        val stretchX = if (shadowQuality >= 2) scale * 1.28f else scale
+        val stretchZ = if (shadowQuality >= 2) scale * 1.08f else scale
+        Matrix.translateM(modelMatrix, 0, x + offX, 0.01f, z + offZ)
+        Matrix.scaleM(modelMatrix, 0, stretchX, 1f, stretchZ)
+        drawMesh(PrimitiveMeshes.shadowQuad, 1f, 1f, 1f)
+    }
+
+    private fun drawSculptedSurvivor(
+        x: Float, y: Float, z: Float, yaw: Float,
+        gender: SurvivorGender, weapon: WeaponId,
+        walkPhase: Float, recoil: Float, muzzleFlash: Boolean,
+        highLod: Boolean, teamTint: FloatArray?,
+        aimPitchDeg: Float = 0f,
+        reloadProgress: Float = 0f,
+        preset: CharacterPreset? = null
+    ) {
+        val resolvedPreset = preset ?: if (gender == SurvivorGender.GIRL) CharacterPreset.SALMA_SURVIVOR else CharacterPreset.FARES_TACTICAL
+        val set = CharacterMeshLibrary.character(resolvedPreset, highLod)
+        val legSwingDeg = sin(walkPhase.toDouble()).toFloat() * (if (sim.isSprintingFast()) 42f else 28f)
+        val bobY = if (y < 0.05f && sim.isMovingNow) abs(sin(walkPhase.toDouble())).toFloat() * 0.06f else 0f
+        val tr = teamTint?.get(0) ?: 1f
+        val tg = teamTint?.get(1) ?: 1f
+        val tb = teamTint?.get(2) ?: 1f
+
+        val fx = Math3D.forwardX(yaw)
+        val fz = Math3D.forwardZ(yaw)
+        val rx = Math3D.rightX(yaw)
+        val rz = Math3D.rightZ(yaw)
+        val hx = set.hipOffsetX; val hy = set.hipOffsetY
+        val sx = set.shoulderOffsetX; val sy = set.shoulderOffsetY
+
+        // Reload animation smoothly dips & tilts arms/weapon down during magazine swap
+        val reloadWave = if (reloadProgress > 0f) sin(reloadProgress * Math.PI).toFloat() else 0f
+        val pitchModel = (-aimPitchDeg).coerceIn(-35f, 30f) + reloadWave * 36f - recoil * 6f
+        val torsoLean = (-aimPitchDeg * 0.22f).coerceIn(-8f, 8f)
+
+        // Torso & Head
+        drawMeshAt(set.torso, x, y + bobY, z, yaw, torsoLean, 1f, tr, tg, tb)
+        drawMeshAt(set.head, x, y + bobY + set.headOffsetY, z, yaw, torsoLean * 1.4f, 1f, 1f, 1f, 1f)
+
+        // Articulated Legs pivoted at model hips
+        drawPartAt(set.legLeft, x - rx * hx, y + hy + bobY, z - rz * hx, yaw, legSwingDeg, 1f, 1f, 1f, 1f)
+        drawPartAt(set.legRight, x + rx * hx, y + hy + bobY, z + rz * hx, yaw, -legSwingDeg, 1f, 1f, 1f, 1f)
+
+        // Articulated Arms tracking aim elevation + weapon recoil + reload cycle
+        val kick = recoil * 0.14f
+        drawPartAt(set.armRight, x + rx * sx - fx * kick, y + sy + bobY - reloadWave * 0.08f, z + rz * sx - fz * kick, yaw, pitchModel, 1f, 1f, 1f, 1f)
+        drawPartAt(set.armLeft, x - rx * (sx - 0.02f) - fx * kick * 0.7f, y + (sy - 0.02f) + bobY - reloadWave * 0.12f, z - rz * (sx - 0.02f) - fz * kick * 0.7f, yaw, pitchModel + 4f + reloadWave * 10f, 1f, 1f, 1f, 1f)
+
+        // Metallic hardware pass + sculpted WeaponMeshLibrary weapon pitched to match camera!
+        bindTexture(textures.metalTex)
+        set.torsoMetal?.let { drawMeshAt(it, x, y + bobY, z, yaw, torsoLean, 1f, 1f, 1f, 1f) }
+        val aimDx = Math3D.aimDirX(yaw, aimPitchDeg)
+        val aimDy = Math3D.aimDirY(aimPitchDeg)
+        val aimDz = Math3D.aimDirZ(yaw, aimPitchDeg)
+        val wx = x + rx * sx + aimDx * (0.48f - recoil * 0.18f)
+        val wy = y + (sy - 0.10f) + bobY + aimDy * (0.48f - recoil * 0.18f) - reloadWave * 0.14f
+        val wz = z + rz * sx + aimDz * (0.48f - recoil * 0.18f)
+        val muzzleLen = drawWeapon3D(wx, wy, wz, yaw, pitchModel, weapon)
+
+        if (muzzleFlash) {
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            bindTexture(textures.whiteTex)
+            val mx = wx + aimDx * muzzleLen
+            val my = wy + aimDy * muzzleLen
+            val mz = wz + aimDz * muzzleLen
+            drawBox(mx, my, mz, 0.36f, 0.36f, 0.36f, yaw + 45f, 1.0f, 0.90f, 0.36f)
+            drawBox(mx, my, mz, 0.18f, 0.52f, 0.18f, yaw, 1.0f, 0.65f, 0.18f)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+        }
+        bindTexture(textures.fabricTex)
+    }
+
+    private fun GameSimulation.isSprintingFast(): Boolean = inputSprinting && !inputAiming && isMovingNow && stamina > 0.1f
+
+    private fun drawSculptedZombie(z: SimZombie, highLod: Boolean) {
+        val set = CharacterMeshLibrary.zombie(z.type, highLod)
+        val s = z.scale
+        val isBrute = z.type == ZombieType.BOSS || z.type == ZombieType.GIANT
+        val isNormal = z.type == ZombieType.NORMAL
+        val flash = z.hitFlash * 0.65f
+        val tintR = (1f + flash).coerceAtMost(1.8f)
+        val tintG = (1f + flash * 0.4f).coerceAtMost(1.4f)
+        val tintB = (1f + flash * 0.3f).coerceAtMost(1.3f)
+
+        val legSwingAmp = when {
+            z.aiState == ZombieAiState.SPRINT_RUSH -> 40f
+            isBrute -> 20f
+            else -> 26f
+        }
+        val legSwingDeg = sin(z.walkPhase.toDouble()).toFloat() * legSwingAmp
+        val swayRoll = when {
+            isBrute -> sin(z.walkPhase.toDouble()).toFloat() * 7f
+            isNormal -> sin(z.walkPhase.toDouble()).toFloat() * 4.5f + 5f // eerie asymmetric undead limp
+            else -> 0f
+        }
+        val lungeLean = when (z.aiState) {
+            ZombieAiState.ATTACK_WINDUP -> if (isBrute) 26f else 22f
+            ZombieAiState.STAGGER -> -16f
+            ZombieAiState.SPRINT_RUSH -> 14f
+            else -> if (isBrute) 12f else 6f
+        }
+        val armSwing = sin(z.walkPhase.toDouble()).toFloat() * (if (isBrute) 14f else 9f)
+        val armLeftPitch = when {
+            z.aiState == ZombieAiState.ATTACK_WINDUP && isBrute -> -68f // towering overhead double-arm slam windup
+            z.aiState == ZombieAiState.ATTACK_WINDUP -> -44f
+            isBrute -> -4f + armSwing
+            else -> -12f + armSwing
+        }
+        val armRightPitch = when {
+            z.aiState == ZombieAiState.ATTACK_WINDUP && isBrute -> -62f
+            z.aiState == ZombieAiState.ATTACK_WINDUP -> -36f
+            isBrute -> -6f - armSwing
+            else -> -8f - armSwing
+        }
+        // Subtle heavy gorilla stomp bob for Boss/Giant
+        val bodyBob = if (isBrute) abs(sin(z.walkPhase.toDouble())).toFloat() * 0.08f * s else 0f
+
+        val fx = Math3D.forwardX(z.yaw); val fz = Math3D.forwardZ(z.yaw)
+        val rx = Math3D.rightX(z.yaw)
+        val rz = Math3D.rightZ(z.yaw)
+        val hx = set.hipOffsetX * s; val hy = set.hipOffsetY * s
+        val sx = set.shoulderOffsetX * s; val sy = set.shoulderOffsetY * s
+
+        drawMeshAt(set.torso, z.x, z.y + bodyBob, z.z, z.yaw, lungeLean, swayRoll, s, tintR, tintG, tintB)
+        drawMeshAt(
+            set.head,
+            z.x + fx * set.headOffsetZ * s,
+            z.y + bodyBob + set.headOffsetY * s,
+            z.z + fz * set.headOffsetZ * s,
+            z.yaw,
+            lungeLean * 0.72f,
+            if (isNormal) 8f else swayRoll * 0.5f,
+            s, tintR, tintG, tintB
+        )
+        drawPartAt(set.legLeft, z.x - rx * hx, z.y + hy + bodyBob * 0.5f, z.z - rz * hx, z.yaw, legSwingDeg, s, tintR, tintG, tintB)
+        drawPartAt(set.legRight, z.x + rx * hx, z.y + hy + bodyBob * 0.5f, z.z + rz * hx, z.yaw, -legSwingDeg, s, tintR, tintG, tintB)
+        val leftArmX = z.x - rx * sx
+        val leftArmZ = z.z - rz * sx
+        val rightArmX = z.x + rx * sx
+        val rightArmZ = z.z + rz * sx
+        drawPartAt(set.armLeft, leftArmX, z.y + sy + bodyBob, leftArmZ, z.yaw, armLeftPitch, s, tintR, tintG, tintB)
+        drawPartAt(set.armRight, rightArmX, z.y + sy + bodyBob, rightArmZ, z.yaw, armRightPitch, s, tintR, tintG, tintB)
+
+        // Metallic spikes, buckles & rivets pass (gleams on Standard/High/Ultra!)
+        if (set.torsoMetal != null || set.armLeftMetal != null || set.armRightMetal != null) {
+            bindTexture(textures.metalTex)
+            set.torsoMetal?.let { drawMeshAt(it, z.x, z.y + bodyBob, z.z, z.yaw, lungeLean, swayRoll, s, tintR, tintG, tintB) }
+            set.armLeftMetal?.let { drawPartAt(it, leftArmX, z.y + sy + bodyBob, leftArmZ, z.yaw, armLeftPitch, s, tintR, tintG, tintB) }
+            set.armRightMetal?.let { drawPartAt(it, rightArmX, z.y + sy + bodyBob, rightArmZ, z.yaw, armRightPitch, s, tintR, tintG, tintB) }
+            bindTexture(textures.fabricTex)
+        }
+
+        // Boss ground shockwave aura ring (clean silhouette — no floating boxy horns!)
+        if (z.type == ZombieType.BOSS) {
+            val glow = z.bossArchetype?.glowColor ?: floatArrayOf(0.96f, 0.28f, 0.20f)
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            bindTexture(textures.whiteTex)
+            val pulse = (if (z.aiState == ZombieAiState.ATTACK_WINDUP) 3.15f else 2.65f) + sin(animTime * 4f) * 0.28f
+            drawBeaconRing(z.x, 0.06f, z.z, pulse, glow[0], glow[1], glow[2])
+            if (z.specialCooldown < 1.0f) {
+                val warn = 1.6f + (1.0f - z.specialCooldown) * 2.2f
+                drawBeaconRing(z.x, 0.09f, z.z, warn, 1.0f, 0.45f, 0.16f)
+            }
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+            bindTexture(textures.fabricTex)
+        }
+    }
+
+    private fun drawFallenZombie(fz: FallenZombie, pitchDeg: Float, sinkY: Float) {
+        val set = CharacterMeshLibrary.zombie(fz.type, false)
+        val s = fz.scale
+        val rad = Math.toRadians(pitchDeg.toDouble())
+        val fx = Math3D.forwardX(fz.yaw); val fzDir = Math3D.forwardZ(fz.yaw)
+        val rx = Math3D.rightX(fz.yaw)
+        val rz = Math3D.rightZ(fz.yaw)
+        val baseY = sinkY + 0.14f
+        val hipY = baseY + cos(rad).toFloat() * set.hipOffsetY * s
+        val hipFwd = sin(rad).toFloat() * set.hipOffsetY * s
+        val hx = set.hipOffsetX * s
+        drawMeshAt(set.torso, fz.x, baseY, fz.z, fz.yaw, pitchDeg, 0f, s, 0.72f, 0.62f, 0.62f)
+        drawMeshAt(set.head, fz.x, baseY, fz.z, fz.yaw, pitchDeg, 0f, s, 0.72f, 0.62f, 0.62f)
+        drawPartAt(set.legLeft, fz.x - rx * hx + fx * hipFwd, hipY, fz.z - rz * hx + fzDir * hipFwd, fz.yaw, pitchDeg, s, 0.68f, 0.58f, 0.58f)
+        drawPartAt(set.legRight, fz.x + rx * hx + fx * hipFwd, hipY, fz.z + rz * hx + fzDir * hipFwd, fz.yaw, pitchDeg, s, 0.68f, 0.58f, 0.58f)
+    }
+
+    /** Real-time animated signature landmarks for each distinct open-world biome. */
+    private fun drawZoneAnimatedLandmarks(z: ZoneId) {
+        val cx = z.centerX
+        val cz = z.centerZ
+        when (z) {
+            ZoneId.SECRET_LAB -> {
+                // Iconic glowing cyan 3D double-helix DNA spiral rotating inside central tank
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, cx, 1.65f, cz - 14f)
+                Matrix.rotateM(modelMatrix, 0, animTime * 38f, 0f, 1f, 0f)
+                drawMesh(ZoneBiomeBuilders.dnaHelix, 1f, 1f, 1f)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            ZoneId.INFECTED_VILLAGE -> {
+                // Spinning 4-blade timber/canvas windmill rotor
+                bindTexture(textures.barkTex)
+                GLES20.glUniform1f(uSpecStrength, 0.08f)
+                GLES20.glUniform1f(uReflectStrength, 0f)
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, cx + 18f, 15.8f, cz - 26.35f)
+                Matrix.rotateM(modelMatrix, 0, animTime * 28f, 0f, 0f, 1f)
+                drawMesh(ZoneBiomeBuilders.windmillBlades, 1f, 1f, 1f)
+            }
+            ZoneId.INDUSTRIAL_ZONE -> {
+                // Animated dark billowing smoke plumes rising from all 4 smokestacks
+                bindTexture(textures.whiteTex)
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                val stacks = listOf(
+                    Triple(-24f, -28f, 24f),
+                    Triple(-10f, -34f, 29f),
+                    Triple(14f, -34f, 24f),
+                    Triple(28f, -28f, 29f)
+                )
+                for ((idx, st) in stacks.withIndex()) {
+                    for (p in 0..3) {
+                        val phase = ((animTime * 0.35f + p * 0.25f + idx * 0.13f) % 1f)
+                        val py = st.third + 1.0f + phase * 18f
+                        val px = cx + st.first + phase * 6.5f
+                        val pz = cz + st.second - phase * 2.5f
+                        val scl = 0.8f + phase * 2.1f
+                        val shade = 0.32f + phase * 0.14f
+                        Matrix.setIdentityM(modelMatrix, 0)
+                        Matrix.translateM(modelMatrix, 0, px, py, pz)
+                        Matrix.scaleM(modelMatrix, 0, scl, scl * 0.72f, scl)
+                        drawMesh(ZoneBiomeBuilders.smokePuff, shade, shade * 0.94f, shade * 0.92f)
+                    }
+                }
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            ZoneId.RESTRICTED_AREA -> {
+                // Flashing crimson quarantine siren beacons on gate pillars & radio mast
+                val pulse = 0.45f + 0.55f * (0.5f + 0.5f * sin(animTime * 6.5f))
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                drawBox(cx - 8.2f, 9.6f, cz - 22f, 1.8f * pulse + 0.6f, 1.8f * pulse + 0.6f, 1.8f * pulse + 0.6f, animTime * 110f, 1.0f, 0.14f, 0.14f)
+                drawBox(cx + 8.2f, 9.6f, cz - 22f, 1.8f * pulse + 0.6f, 1.8f * pulse + 0.6f, 1.8f * pulse + 0.6f, animTime * 110f, 1.0f, 0.14f, 0.14f)
+                drawBox(cx, 35.0f, cz - 38f, 2.8f * pulse + 1.0f, 2.8f * pulse + 1.0f, 2.8f * pulse + 1.0f, animTime * 90f, 1.0f, 0.12f, 0.12f)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            else -> Unit
+        }
+    }
+
+    private fun drawWeatherParticles(zone: ZoneId, tier: GraphicsTier) {
+        val weather = zone.weather
+        if (weather == ZoneWeather.CLEAR) return
+        val count = (sim.effectiveFxQuality() * 46f).toInt().coerceIn(0, 72)
+        if (count <= 0) return
+        val isRain = weather == ZoneWeather.RAIN
+        val isSnow = weather == ZoneWeather.SNOW
+        val isSand = weather == ZoneWeather.SANDSTORM
+        val isRising = weather == ZoneWeather.SPORES || weather == ZoneWeather.ASH
+        val (cr, cg, cb) = when (weather) {
+            ZoneWeather.RAIN -> Triple(0.68f, 0.82f, 0.96f)
+            ZoneWeather.SPORES -> Triple(0.42f, 0.96f, 0.62f)
+            ZoneWeather.ASH -> Triple(1.0f, 0.48f, 0.18f)
+            ZoneWeather.FOG -> Triple(0.76f, 0.84f, 0.90f)
+            ZoneWeather.SNOW -> Triple(0.95f, 0.98f, 1.0f)
+            ZoneWeather.SANDSTORM -> Triple(0.92f, 0.76f, 0.46f)
+            ZoneWeather.CLEAR -> Triple(1f, 1f, 1f)
+        }
+        val sy = if (isRain) 1.05f else if (isSnow) 0.18f else if (weather == ZoneWeather.FOG) 0.28f else 0.14f
+        val sx = if (isRain) 0.032f else if (isSnow) 0.18f else if (isSand) 0.24f else if (weather == ZoneWeather.FOG) 0.36f else 0.13f
+        for (i in 0 until count) {
+            val s0 = weatherSeeds[i % weatherSeeds.size]
+            val s1 = weatherSeeds[(i * 3 + 17) % weatherSeeds.size]
+            val s2 = weatherSeeds[(i * 7 + 41) % weatherSeeds.size]
+            val driftX = if (isSand) ((animTime * 9.5f + s0 * 44f) % 44f) - 22f else (s0 - 0.5f) * 44f
+            val px = sim.playerX + driftX
+            val pz = sim.playerZ + (s1 - 0.5f) * 44f
+            val speed = if (isRain) 19f else if (isSnow) 3.2f else if (isRising) 1.9f else if (weather == ZoneWeather.FOG) 1.1f else 2.6f
+            val py = if (isRising) ((animTime * speed + s2 * 14f) % 12f) + 0.5f else 14f - ((animTime * speed + s2 * 14f) % 14f)
+            drawBox(px, py, pz, sx, sy, sx, sim.playerYaw, cr, cg, cb)
+        }
+    }
+
+    private fun drawWeapon3D(wx: Float, wy: Float, wz: Float, yaw: Float, pitchDeg: Float, weapon: WeaponId): Float {
+        val mesh = WeaponMeshLibrary.forWeapon(weapon)
+        bindTexture(textures.fabricTex)
+        drawMeshAt(mesh.body, wx, wy, wz, yaw, pitchDeg, 1f, 1f, 1f, 1f)
+        bindTexture(textures.metalTex)
+        drawMeshAt(mesh.metal, wx, wy, wz, yaw, pitchDeg, 1f, 1f, 1f, 1f)
+        mesh.emissive?.let { em ->
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            bindTexture(textures.whiteTex)
+            drawMeshAt(em, wx, wy, wz, yaw, pitchDeg, 1f, 1f, 1f, 1f)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+        }
+        return mesh.muzzleForwardZ
+    }
+
+    private fun drawLoot3D(l: SimLoot) {
+        val bob = sin(l.bobPhase.toDouble()).toFloat() * 0.16f
+        val spin = l.bobPhase * 32f
+        when (l.kind) {
+            LootKind.TREASURE_CHEST -> {
+                val baseY = 0.42f + bob * 0.2f
+                drawBox(l.x, baseY, l.z, 1.42f, 0.82f, 0.98f, 0f, 0.46f, 0.28f, 0.12f)
+                drawBox(l.x, baseY + 0.48f, l.z, 1.48f, 0.24f, 1.04f, 0f, 0.62f, 0.38f, 0.14f)
+                drawBox(l.x, baseY + 0.62f, l.z, 1.32f, 0.14f, 0.86f, 0f, 0.95f, 0.74f, 0.16f)
+                drawBox(l.x, baseY + 0.18f, l.z + 0.52f, 0.24f, 0.28f, 0.10f, 0f, 0.98f, 0.84f, 0.20f)
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                drawBeaconRing(l.x, 0.05f, l.z, 2.2f + bob * 0.4f, 0.98f, 0.78f, 0.16f)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            LootKind.AMMO -> {
+                drawBox(l.x, 0.34f + bob, l.z, 0.66f, 0.44f, 0.42f, spin, 0.28f, 0.36f, 0.22f)
+                drawBox(l.x, 0.36f + bob, l.z, 0.70f, 0.12f, 0.46f, spin, 0.95f, 0.72f, 0.14f)
+            }
+            LootKind.CASH -> {
+                drawBox(l.x, 0.30f + bob, l.z, 0.62f, 0.20f, 0.36f, spin, 0.16f, 0.74f, 0.34f)
+                drawBox(l.x, 0.30f + bob, l.z, 0.16f, 0.24f, 0.40f, spin, 0.96f, 0.82f, 0.18f)
+            }
+            LootKind.GRENADE -> {
+                drawBox(l.x, 0.34f + bob, l.z, 0.36f, 0.44f, 0.36f, spin, 0.18f, 0.62f, 0.32f)
+                drawBox(l.x, 0.60f + bob, l.z, 0.14f, 0.12f, 0.14f, spin, 0.80f, 0.82f, 0.80f)
+            }
+            LootKind.HERBS -> {
+                drawBox(l.x, 0.36f + bob, l.z, 0.56f, 0.18f, 0.18f, spin, 0.16f, 0.92f, 0.48f)
+                drawBox(l.x, 0.36f + bob, l.z, 0.18f, 0.56f, 0.18f, spin, 0.16f, 0.92f, 0.48f)
+            }
+            LootKind.SCRAP -> {
+                drawBox(l.x, 0.32f + bob, l.z, 0.54f, 0.28f, 0.40f, spin, 0.55f, 0.58f, 0.62f)
+                drawBox(l.x, 0.48f + bob, l.z, 0.32f, 0.16f, 0.26f, spin + 35f, 0.78f, 0.54f, 0.24f)
+            }
+            LootKind.GUNPOWDER -> {
+                drawBox(l.x, 0.36f + bob, l.z, 0.44f, 0.52f, 0.44f, spin, 0.82f, 0.26f, 0.20f)
+                drawBox(l.x, 0.64f + bob, l.z, 0.24f, 0.10f, 0.24f, spin, 0.96f, 0.74f, 0.18f)
+            }
+            LootKind.ELECTRONICS, LootKind.RARE_PARTS -> {
+                drawBox(l.x, 0.38f + bob, l.z, 0.34f, 0.58f, 0.34f, spin, 0.14f, 0.86f, 0.96f)
+                drawBox(l.x, 0.38f + bob, l.z, 0.52f, 0.16f, 0.16f, spin + 45f, 0.98f, 0.78f, 0.18f)
+            }
+        }
+    }
+
+    private fun ensureChunkLoaded(zone: ZoneId, tier: GraphicsTier) {
+        val existing = loadedChunks[zone]
+        if (existing == null || existing.detailTier != tier) {
+            val (meshes, obs) = PrimitiveMeshes.buildZoneChunkMesh(zone, tier)
+            loadedChunks[zone] = meshes
+            sim.setZoneObstacles(zone, obs)
+        }
+    }
+
+    private fun bindTexture(texId: Int) {
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
+    }
+
+    private fun drawMeshAt(
+        mesh: SimpleMesh, x: Float, y: Float, z: Float,
+        yaw: Float, pitch: Float, roll: Float, scale: Float,
+        r: Float, g: Float, b: Float
+    ) {
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, x, y, z)
+        Matrix.rotateM(modelMatrix, 0, yaw, 0f, 1f, 0f)
+        if (pitch != 0f) Matrix.rotateM(modelMatrix, 0, pitch, 1f, 0f, 0f)
+        if (roll != 0f) Matrix.rotateM(modelMatrix, 0, roll, 0f, 0f, 1f)
+        if (scale != 1f) Matrix.scaleM(modelMatrix, 0, scale, scale, scale)
+        drawMesh(mesh, r, g, b)
+    }
+
+    private fun drawMeshAt(mesh: SimpleMesh, x: Float, y: Float, z: Float, yaw: Float, pitch: Float, scale: Float, r: Float, g: Float, b: Float) {
+        drawMeshAt(mesh, x, y, z, yaw, pitch, 0f, scale, r, g, b)
+    }
+
+    private fun drawPartAt(mesh: SimpleMesh, px: Float, py: Float, pz: Float, yaw: Float, pitch: Float, scale: Float, r: Float, g: Float, b: Float) {
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, px, py, pz)
+        Matrix.rotateM(modelMatrix, 0, yaw, 0f, 1f, 0f)
+        Matrix.rotateM(modelMatrix, 0, pitch, 1f, 0f, 0f)
+        if (scale != 1f) Matrix.scaleM(modelMatrix, 0, scale, scale, scale)
+        drawMesh(mesh, r, g, b)
+    }
+
+    private fun drawBox(x: Float, y: Float, z: Float, sx: Float, sy: Float, sz: Float, yawDeg: Float, r: Float, g: Float, b: Float) {
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, x, y, z)
+        Matrix.rotateM(modelMatrix, 0, yawDeg, 0f, 1f, 0f)
+        Matrix.scaleM(modelMatrix, 0, sx, sy, sz)
+        drawMesh(PrimitiveMeshes.unitBox, r, g, b)
+    }
+
+    private fun drawBeaconRing(x: Float, y: Float, z: Float, scale: Float, r: Float, g: Float, b: Float) {
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, x, y, z)
+        Matrix.scaleM(modelMatrix, 0, scale, 1f, scale)
+        drawMesh(PrimitiveMeshes.beaconRing, r, g, b)
+    }
+
+    private fun drawMesh(mesh: SimpleMesh, r: Float, g: Float, b: Float) {
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+        GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0)
+        GLES20.glUniformMatrix4fv(uModel, 1, false, modelMatrix, 0)
+        GLES20.glUniform3f(uTint, r, g, b)
+
+        val buf = mesh.vertexBuffer
+        val stride = SimpleMesh.STRIDE_BYTES
+        buf.position(0)
+        GLES20.glEnableVertexAttribArray(aPos)
+        GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, stride, buf)
+
+        buf.position(3)
+        GLES20.glEnableVertexAttribArray(aNorm)
+        GLES20.glVertexAttribPointer(aNorm, 3, GLES20.GL_FLOAT, false, stride, buf)
+
+        buf.position(6)
+        GLES20.glEnableVertexAttribArray(aUv)
+        GLES20.glVertexAttribPointer(aUv, 2, GLES20.GL_FLOAT, false, stride, buf)
+
+        buf.position(8)
+        GLES20.glEnableVertexAttribArray(aCol)
+        GLES20.glVertexAttribPointer(aCol, 3, GLES20.GL_FLOAT, false, stride, buf)
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, mesh.vertexCount)
+    }
+
+    private fun compileShader(type: Int, src: String): Int {
+        val shader = GLES20.glCreateShader(type)
+        GLES20.glShaderSource(shader, src)
+        GLES20.glCompileShader(shader)
+        return shader
+    }
+
+    private fun linkProgram(vertSrc: String, fragSrc: String): Int {
+        val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertSrc)
+        val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragSrc)
+        return GLES20.glCreateProgram().also {
+            GLES20.glAttachShader(it, vs)
+            GLES20.glAttachShader(it, fs)
+            GLES20.glLinkProgram(it)
+        }
+    }
+}
