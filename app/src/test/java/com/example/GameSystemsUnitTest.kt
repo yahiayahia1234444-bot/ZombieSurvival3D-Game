@@ -21,11 +21,13 @@ import com.example.game.model.CampaignCatalog
 import com.example.game.model.ChapterId
 import com.example.game.model.CharacterPreset
 import com.example.game.model.ControlAndGraphicsSettings
+import com.example.game.model.EquipmentId
 import com.example.game.model.GraphicsTier
 import com.example.game.model.PlayerProfile
 import com.example.game.model.RoomPlayerState
 import com.example.game.model.StageObjectiveType
 import com.example.game.model.SurvivorGender
+import com.example.game.model.WeaponCategory
 import com.example.game.model.WeaponId
 import com.example.game.model.ZombieType
 import com.example.game.model.ZoneId
@@ -53,9 +55,22 @@ class GameSystemsUnitTest {
     }
 
     @Test
-    fun allThirtyOpenWorldZonesSixCharactersTenZombiesAndTenWeaponsConfigured() {
+    fun allThirtyOpenWorldZonesSixCharactersTenZombiesAndFiftyWeaponsConfigured() {
         assertEquals(30, ZoneId.entries.size)
-        assertEquals(10, WeaponId.entries.size)
+        assertEquals(50, WeaponId.entries.size)
+        assertEquals(8, WeaponId.entries.count { it.category == WeaponCategory.PISTOL })
+        assertEquals(8, WeaponId.entries.count { it.category == WeaponCategory.SMG })
+        assertEquals(10, WeaponId.entries.count { it.category == WeaponCategory.ASSAULT_RIFLE })
+        assertEquals(6, WeaponId.entries.count { it.category == WeaponCategory.SNIPER })
+        assertEquals(6, WeaponId.entries.count { it.category == WeaponCategory.SHOTGUN })
+        assertEquals(6, WeaponId.entries.count { it.category == WeaponCategory.HEAVY })
+        assertEquals(6, WeaponId.entries.count { it.category == WeaponCategory.SPECIAL })
+        // Every weapon must have a non-empty 3D mesh with forward muzzle offset
+        WeaponId.entries.forEach { w ->
+            val mesh = WeaponMeshLibrary.forWeapon(w)
+            assertTrue("Weapon ${w.name} mesh should have body/metal vertices", mesh.body.vertexCount + mesh.metal.vertexCount > 0)
+            assertTrue("Weapon ${w.name} muzzleForwardZ should be > 0", mesh.muzzleForwardZ > 0f)
+        }
         assertEquals(6, CharacterPreset.entries.size)
         assertEquals(10, ZombieType.entries.size)
         assertEquals(4, BackpackTier.entries.size)
@@ -904,6 +919,80 @@ class GameSystemsUnitTest {
         )
         assertEquals(0, sim.pendingSpawns)
         assertTrue(sim.zombies.isEmpty())
+    }
+
+    @Test
+    fun freeFireBodyRotationTurns360WithMovementAndLocksWhenAiming() {
+        val sound = SoundEngine().apply { enabled = false }
+        val sim = GameSimulation(sound) {}
+        val profile = PlayerProfile(
+            ownedWeapons = listOf(WeaponId.ASSAULT_RIFLE.name),
+            equippedWeapon = WeaponId.ASSAULT_RIFLE.name,
+            ammoReserve = mapOf(WeaponId.ASSAULT_RIFLE.name to 90L)
+        )
+        sim.startSession(profile, stage = 1, replay = false)
+        sim.playerYaw = 0f
+        sim.characterBodyYaw = 0f
+
+        // Move purely RIGHT (+screen right = -X at yaw=0) without aiming -> body rotates toward -90°
+        sim.inputMoveX = 1f
+        sim.inputMoveY = 0f
+        sim.inputAiming = false
+        sim.inputFiring = false
+        repeat(40) { sim.step(0.03f) }
+        val rightDelta = kotlin.math.abs(Math3D.normalizeAngleDeg(sim.characterBodyYaw - (-90f)))
+        assertTrue("Expected body yaw near -90° when moving screen-right, got ${sim.characterBodyYaw}", rightDelta < 20f)
+
+        // Move purely LEFT (-screen right = +X at yaw=0) without aiming -> body rotates toward +90°
+        sim.inputMoveX = -1f
+        sim.inputMoveY = 0f
+        repeat(55) { sim.step(0.03f) }
+        val leftDelta = kotlin.math.abs(Math3D.normalizeAngleDeg(sim.characterBodyYaw - 90f))
+        assertTrue("Expected body yaw near +90° when moving screen-left, got ${sim.characterBodyYaw}", leftDelta < 25f)
+
+        // Move BACKWARD (-Z) without aiming -> body rotates toward 180°
+        sim.inputMoveX = 0f
+        sim.inputMoveY = -1f
+        repeat(55) { sim.step(0.03f) }
+        val backDelta = kotlin.math.abs(Math3D.normalizeAngleDeg(sim.characterBodyYaw - 180f))
+        assertTrue("Expected body yaw near 180° when moving backward, got ${sim.characterBodyYaw}", backDelta < 25f)
+
+        // Aiming locks body yaw smoothly back to camera yaw (0°)
+        sim.inputAiming = true
+        repeat(45) { sim.step(0.03f) }
+        val aimDelta = kotlin.math.abs(Math3D.normalizeAngleDeg(sim.characterBodyYaw - sim.playerYaw))
+        assertTrue("Expected body yaw to lock to camera yaw when aiming, got ${sim.characterBodyYaw}", aimDelta < 20f)
+    }
+
+    @Test
+    fun equipmentCatalogAppliesRealCombatAndBackpackBonuses() {
+        val equipped = PlayerProfile(
+            ownedEquipment = listOf(
+                EquipmentId.TITAN_HELMET.name,
+                EquipmentId.EXO_ARMOR.name,
+                EquipmentId.FAST_MAG_RIG.name,
+                EquipmentId.HYDRATION_PACK.name,
+                EquipmentId.FIELD_RUCKSACK.name
+            ),
+            equippedHelmet = EquipmentId.TITAN_HELMET.name,
+            equippedArmor = EquipmentId.EXO_ARMOR.name,
+            equippedUtility = EquipmentId.FAST_MAG_RIG.name,
+            backpackTier = 1L
+        )
+        assertTrue(equipped.equipmentMaxHpBonus() >= 88f)
+        assertTrue(equipped.equipmentDamageReduction() in 0.45f..0.55f)
+        assertTrue(equipped.equipmentSpeedBonus() >= 0.05f)
+        assertTrue(equipped.equipmentReloadBonus() >= 0.15f)
+        assertEquals(35 + 25, equipped.effectiveBackpackCapacity())
+
+        val sound = SoundEngine().apply { enabled = false }
+        val sim = GameSimulation(sound) {}
+        sim.startSession(equipped, stage = 1, replay = false, onlineRoom = true, pvpMode = true)
+        assertEquals(100f + equipped.equipmentMaxHpBonus(), sim.playerMaxHp, 0.01f)
+        val hpBefore = sim.playerHp
+        sim.applyIncomingPvpDamage(100)
+        val dmgTaken = hpBefore - sim.playerHp
+        assertTrue("Expected armor reduction to cut 100 PvP dmg below 60, took $dmgTaken", dmgTaken < 60f)
     }
 }
 

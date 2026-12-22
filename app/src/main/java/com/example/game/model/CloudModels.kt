@@ -24,6 +24,10 @@ data class PlayerProfile(
     val clearedStages: List<Long> = emptyList(),
     val bossDefeatedStages: List<Long> = emptyList(),
     val ownedWeapons: List<String> = listOf(WeaponId.RED9.name),
+    val ownedEquipment: List<String> = emptyList(),
+    val equippedHelmet: String = "",
+    val equippedArmor: String = "",
+    val equippedUtility: String = "",
     val equippedWeapon: String = WeaponId.RED9.name,
     val primaryWeaponSlot: String = WeaponId.RED9.name,
     val secondaryWeaponSlot: String = "",
@@ -72,6 +76,47 @@ data class PlayerProfile(
 
     fun ownsWeapon(w: WeaponId): Boolean = ownedWeapons.contains(w.name)
 
+    fun ownsEquipment(e: EquipmentId): Boolean = ownedEquipment.contains(e.name)
+
+    fun helmetEnum(): EquipmentId? = EquipmentId.fromName(equippedHelmet)?.takeIf { ownsEquipment(it) }
+
+    fun armorEnum(): EquipmentId? = EquipmentId.fromName(equippedArmor)?.takeIf { ownsEquipment(it) }
+
+    fun utilityEnum(): EquipmentId? = EquipmentId.fromName(equippedUtility)?.takeIf { ownsEquipment(it) }
+
+    /** Combined active equipment list: equipped helmet/armor/utility plus passive owned gear. */
+    private fun activeEquipmentBonuses(): List<EquipmentId> {
+        val list = mutableListOf<EquipmentId>()
+        helmetEnum()?.let { list.add(it) }
+        armorEnum()?.let { list.add(it) }
+        utilityEnum()?.let { list.add(it) }
+        ownedEquipment.mapNotNull { EquipmentId.fromName(it) }.forEach { eq ->
+            if (eq.category != EquipmentCategory.HELMET &&
+                eq.category != EquipmentCategory.ARMOR &&
+                eq.category != EquipmentCategory.UTILITY
+            ) {
+                list.add(eq)
+            }
+        }
+        return list.distinct()
+    }
+
+    fun equipmentMaxHpBonus(): Float = activeEquipmentBonuses().sumOf { it.maxHpBonus.toDouble() }.toFloat()
+
+    fun equipmentDamageReduction(): Float =
+        activeEquipmentBonuses().sumOf { it.damageReductionPct.toDouble() }.toFloat().coerceIn(0f, 0.55f)
+
+    fun equipmentSpeedBonus(): Float =
+        activeEquipmentBonuses().sumOf { it.speedBonusPct.toDouble() }.toFloat().coerceIn(0f, 0.30f)
+
+    fun equipmentReloadBonus(): Float =
+        activeEquipmentBonuses().sumOf { it.reloadBonusPct.toDouble() }.toFloat().coerceIn(0f, 0.40f)
+
+    fun equipmentBagBonus(): Int =
+        ownedEquipment.mapNotNull { EquipmentId.fromName(it) }.sumOf { it.bagBonus }
+
+    fun effectiveBackpackCapacity(): Int = backpack().capacity + equipmentBagBonus()
+
     fun upgradeLevel(w: WeaponId, stat: UpgradeStat): Int {
         val raw = weaponUpgrades[w.name]?.get(stat.name) ?: 1L
         return raw.toInt().coerceIn(1, UpgradeStat.MAX_LEVEL)
@@ -94,9 +139,9 @@ data class PlayerProfile(
             treasureSlots
     }
 
-    fun remainingBackpackSlots(): Int = (backpack().capacity - usedBackpackSlots()).coerceAtLeast(0)
+    fun remainingBackpackSlots(): Int = (effectiveBackpackCapacity() - usedBackpackSlots()).coerceAtLeast(0)
 
-    fun isBackpackOverCapacity(): Boolean = usedBackpackSlots() > backpack().capacity
+    fun isBackpackOverCapacity(): Boolean = usedBackpackSlots() > effectiveBackpackCapacity()
 
     fun slotWeapon(slot: Int): WeaponId? {
         val raw = if (slot == 1) primaryWeaponSlot.ifBlank { equippedWeapon } else secondaryWeaponSlot

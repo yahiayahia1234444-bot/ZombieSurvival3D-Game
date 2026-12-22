@@ -14,6 +14,19 @@ object Math3D {
 
     fun lerp(a: Float, b: Float, t: Float): Float = a + (b - a) * clamp(t, 0f, 1f)
 
+    fun normalizeAngleDeg(deg: Float): Float {
+        var a = deg % 360f
+        if (a > 180f) a -= 360f
+        if (a < -180f) a += 360f
+        return a
+    }
+
+    /** Shortest-arc angular interpolation in degrees for smooth 360° rotation without wrap snapping. */
+    fun lerpAngleDeg(current: Float, target: Float, t: Float): Float {
+        val diff = normalizeAngleDeg(target - current)
+        return normalizeAngleDeg(current + diff * clamp(t, 0f, 1f))
+    }
+
     fun dist2D(ax: Float, az: Float, bx: Float, bz: Float): Float {
         val dx = ax - bx
         val dz = az - bz

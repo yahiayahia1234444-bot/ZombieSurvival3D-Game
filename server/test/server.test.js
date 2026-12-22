@@ -29,7 +29,7 @@ test("multiplayer server auth, economy, invite rooms, zombie sync & replay rule"
   const health = await fetch(`${baseUrl}/health`).then((r) => r.json());
   assert.equal(health.ok, true);
   assert.deepEqual(health.regions, REGIONS);
-  assert.equal(Object.keys(WEAPON_PRICES).length, 10);
+  assert.equal(Object.keys(WEAPON_PRICES).length, 50);
 
   const ws1 = new WebSocket(wsUrl);
   const ws2 = new WebSocket(wsUrl);
@@ -241,6 +241,57 @@ test("friend requests by Player ID, real presence, offline invite rejection, mat
   assert.equal(cleared400.replay, false);
 
   ws1.close();
+  await app.close();
+});
+
+test("squad lobby enforces max 4 players, ready toggle, leader transfer, and kick", async () => {
+  const app = createServerApp({ persist: false, tickIntervalMs: 120, disconnectGraceMs: 250 });
+  await new Promise((resolve) => app.httpServer.listen(0, "127.0.0.1", resolve));
+  const wsUrl = `ws://127.0.0.1:${app.httpServer.address().port}`;
+
+  const sockets = [];
+  for (let i = 1; i <= 5; i++) {
+    const ws = new WebSocket(wsUrl);
+    await new Promise((r) => ws.once("open", r));
+    const authP = waitForMsg(ws, (m) => m.type === "auth_ok");
+    ws.send(JSON.stringify({ type: "auth", uid: `squad_u_${i}`, displayName: `P${i}` }));
+    await authP;
+    sockets.push(ws);
+  }
+
+  const createP = waitForMsg(sockets[0], (m) => m.type === "room_snapshot");
+  sockets[0].send(JSON.stringify({ type: "create_room", region: "eu-west", mode: "COOP", stage: 2 }));
+  const room = await createP;
+
+  for (let i = 1; i < 4; i++) {
+    const jP = waitForMsg(sockets[i], (m) => m.type === "room_snapshot" && m.players.length === i + 1);
+    sockets[i].send(JSON.stringify({ type: "join_room", inviteCode: room.inviteCode, name: `P${i + 1}` }));
+    await jP;
+  }
+
+  // 5th player must be rejected
+  const fullP = waitForMsg(sockets[4], (m) => m.type === "error");
+  sockets[4].send(JSON.stringify({ type: "join_room", inviteCode: room.inviteCode, name: "P5" }));
+  const fullErr = await fullP;
+  assert.match(fullErr.message, /full/i);
+
+  // Ready toggle
+  const rdyP = waitForMsg(sockets[0], (m) => m.type === "room_snapshot" && m.players.some((p) => p.uid === "squad_u_2" && p.ready === true));
+  sockets[1].send(JSON.stringify({ type: "set_ready", ready: true }));
+  await rdyP;
+
+  // Transfer leader to P2
+  const trP = waitForMsg(sockets[1], (m) => m.type === "room_snapshot" && m.hostUid === "squad_u_2");
+  sockets[0].send(JSON.stringify({ type: "transfer_leader", newHostUid: "squad_u_2" }));
+  await trP;
+
+  // New leader kicks P4
+  const kickedP = waitForMsg(sockets[3], (m) => m.type === "kicked_from_room");
+  const snapAfterKickP = waitForMsg(sockets[1], (m) => m.type === "room_snapshot" && m.players.length === 3);
+  sockets[1].send(JSON.stringify({ type: "kick_member", targetUid: "squad_u_4" }));
+  await Promise.all([kickedP, snapAfterKickP]);
+
+  sockets.forEach((s) => s.close());
   await app.close();
 });
 

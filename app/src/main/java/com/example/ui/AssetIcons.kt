@@ -23,6 +23,19 @@ object AssetIcons {
         WeaponId.SNIPER -> R.drawable.ic_wpn_sniper
         WeaponId.PLASMA_RIFLE -> R.drawable.ic_wpn_plasma
         WeaponId.BAZOOKA -> R.drawable.ic_wpn_bazooka
+        WeaponId.DESERT_EAGLE -> R.drawable.ic_wpn_magnum
+        WeaponId.GRENADE_LAUNCHER -> R.drawable.ic_wpn_bazooka
+        WeaponId.MINIGUN_X, WeaponId.PKM_HEAVY, WeaponId.M249_SAW -> R.drawable.ic_wpn_machine_gun
+        else -> when (id.category) {
+            com.example.game.model.WeaponCategory.PISTOL -> R.drawable.ic_wpn_red9
+            com.example.game.model.WeaponCategory.SMG -> R.drawable.ic_wpn_smg
+            com.example.game.model.WeaponCategory.ASSAULT_RIFLE -> R.drawable.ic_wpn_rifle
+            com.example.game.model.WeaponCategory.SHOTGUN -> R.drawable.ic_wpn_tactical_shotgun
+            com.example.game.model.WeaponCategory.SNIPER -> R.drawable.ic_wpn_sniper
+            com.example.game.model.WeaponCategory.HEAVY -> R.drawable.ic_wpn_machine_gun
+            com.example.game.model.WeaponCategory.MACHINE_GUN -> R.drawable.ic_wpn_machine_gun
+            com.example.game.model.WeaponCategory.SPECIAL -> R.drawable.ic_wpn_plasma
+        }
     }
 
     @DrawableRes
@@ -33,5 +46,17 @@ object AssetIcons {
         CharacterPreset.NADA_RECON -> R.drawable.ic_item_armor_vest
         CharacterPreset.OMAR_SCOUT -> R.drawable.ic_item_radio
         CharacterPreset.CYBER_VANGUARD -> R.drawable.ic_item_rare_parts
+    }
+
+    @DrawableRes
+    fun equipment(id: com.example.game.model.EquipmentId): Int = when (id.category) {
+        com.example.game.model.EquipmentCategory.HELMET -> R.drawable.ic_item_helmet
+        com.example.game.model.EquipmentCategory.ARMOR -> R.drawable.ic_item_armor_vest
+        com.example.game.model.EquipmentCategory.BACKPACK -> R.drawable.ic_item_backpack
+        com.example.game.model.EquipmentCategory.MEDKIT -> R.drawable.ic_item_medkit
+        com.example.game.model.EquipmentCategory.SURVIVAL -> R.drawable.ic_item_toolbox
+        com.example.game.model.EquipmentCategory.EXPLORATION -> R.drawable.ic_item_radio
+        com.example.game.model.EquipmentCategory.UTILITY -> R.drawable.ic_item_rare_parts
+        com.example.game.model.EquipmentCategory.MISSION -> R.drawable.ic_item_radio
     }
 }

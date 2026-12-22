@@ -300,14 +300,17 @@ private fun AuthenticatedGameShell(
                                     onBuyGrenade = vm::buyGrenade,
                                     onBuyAmmo = vm::buyAmmoBundle,
                                     onSellGem = vm::sellGem,
-                                    onSellTreasure = vm::sellTreasure
+                                    onSellTreasure = vm::sellTreasure,
+                                    onBuyEquipment = vm::buyEquipment,
+                                    onEquipEquipment = vm::equipEquipment
                                 )
                                 MainTab.INVENTORY -> InventoryAndCraftScreen(
                                     profile = p,
                                     onCraft = vm::craft,
                                     onEquipWeaponInSlot = vm::equipWeaponInSlot,
                                     onSwapWeaponSlot = vm::swapActiveWeaponSlot,
-                                    onDiscardItem = vm::discardItem
+                                    onDiscardItem = vm::discardItem,
+                                    onEquipEquipment = vm::equipEquipment
                                 )
                                 MainTab.ONLINE -> OnlineScreen(
                                     profile = p,
@@ -331,7 +334,13 @@ private fun AuthenticatedGameShell(
                                     onInviteFriend = vm::inviteFriendToRoom,
                                     onRespondInvite = vm::respondRoomInvite,
                                     onMatchmake = vm::requestMatchmake,
-                                    onJoinInviteCode = vm::joinServerByInviteCode
+                                    onJoinInviteCode = vm::joinServerByInviteCode,
+                                    onSetSquadReady = vm::setSquadReady,
+                                    onKickMember = vm::kickSquadMember,
+                                    onTransferLeader = vm::transferSquadLeader,
+                                    onStartServerRoom = vm::startServerRoom,
+                                    onLeaveServerRoom = vm::leaveServerRoom,
+                                    onCreateServerRoom = vm::createServerRoom
                                 )
                                 MainTab.SETTINGS -> SettingsAndAchievementsScreen(
                                     profile = p,

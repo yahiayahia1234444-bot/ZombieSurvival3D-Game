@@ -46,6 +46,8 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.game.model.AppLanguage
 import com.example.game.model.CraftRecipeId
+import com.example.game.model.EquipmentCategory
+import com.example.game.model.EquipmentId
 import com.example.game.model.PlayerProfile
 import com.example.game.model.TreasureId
 import com.example.game.model.WeaponId
@@ -63,12 +65,13 @@ fun InventoryAndCraftScreen(
     onCraft: (CraftRecipeId) -> Unit,
     onEquipWeaponInSlot: (WeaponId, Int) -> Unit = { _, _ -> },
     onSwapWeaponSlot: () -> Unit = {},
-    onDiscardItem: (String, Int) -> Unit = { _, _ -> }
+    onDiscardItem: (String, Int) -> Unit = { _, _ -> },
+    onEquipEquipment: (EquipmentId) -> Unit = {}
 ) {
     val lang = profile.languageEnum()
     val isAr = lang == AppLanguage.AR
     val used = profile.usedBackpackSlots()
-    val cap = profile.backpack().capacity
+    val cap = profile.effectiveBackpackCapacity()
     val isOverCapacity = profile.isBackpackOverCapacity()
     val ratio = (used.toFloat() / cap.coerceAtLeast(1)).coerceIn(0f, 1f)
     val ownedTreasures = TreasureId.entries.filter { profile.treasureCount(it) > 0 }
@@ -221,6 +224,70 @@ fun InventoryAndCraftScreen(
                     StatChip(if (isAr) "العلاج" else "Medkits", "${profile.medkits}", EmeraldBio, Modifier.weight(1f), R.drawable.ic_item_medkit)
                     StatChip(if (isAr) "القنابل" else "Grenades", "${profile.grenades}", HazardAmber, Modifier.weight(1f), R.drawable.ic_item_grenade)
                     StatChip(if (isAr) "الجواهر" else "Gems", "${profile.gems}", GemPurple, Modifier.weight(1f), R.drawable.ic_item_treasure)
+                }
+            }
+
+            item {
+                val ownedGear = EquipmentId.entries.filter { profile.ownsEquipment(it) }
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth().border(1.dp, EmeraldBio.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            if (isAr) "المعدات والدروع المفعّلة" else "Active Gear & Armor Bonuses",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = EmeraldBio,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            StatChip("HP+", "${profile.equipmentMaxHpBonus().toInt()}", EmeraldBio, Modifier.weight(1f))
+                            StatChip(if (isAr) "حماية" else "DR%", "${(profile.equipmentDamageReduction() * 100).toInt()}%", HazardAmber, Modifier.weight(1f))
+                            StatChip(if (isAr) "سرعة" else "SPD%", "${(profile.equipmentSpeedBonus() * 100).toInt()}%", SignalCyan, Modifier.weight(1f))
+                            StatChip(if (isAr) "تلقيم" else "RLD%", "${(profile.equipmentReloadBonus() * 100).toInt()}%", GemPurple, Modifier.weight(1f))
+                        }
+                        if (ownedGear.isEmpty()) {
+                            Text(
+                                if (isAr) "اشترِ الخوذ والدروع والمعدات من المتجر لتعزيز النجاة." else "Buy helmets, armor & gear in Shop to boost survival.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            ownedGear.forEach { eq ->
+                                val isSlot = eq.category == EquipmentCategory.HELMET || eq.category == EquipmentCategory.ARMOR || eq.category == EquipmentCategory.UTILITY
+                                val active = when (eq.category) {
+                                    EquipmentCategory.HELMET -> profile.equippedHelmet == eq.name
+                                    EquipmentCategory.ARMOR -> profile.equippedArmor == eq.name
+                                    EquipmentCategory.UTILITY -> profile.equippedUtility == eq.name
+                                    else -> true
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        "${eq.title(lang)} • ${eq.category.label(lang)}",
+                                        color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    if (active) {
+                                        Text(if (isAr) "نشط" else "Active", color = EmeraldBio, style = MaterialTheme.typography.labelSmall)
+                                    } else if (isSlot) {
+                                        OutlinedButton(
+                                            onClick = { onEquipEquipment(eq) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(48.dp)
+                                        ) {
+                                            Text(if (isAr) "تجهيز" else "Equip", style = MaterialTheme.typography.labelSmall)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

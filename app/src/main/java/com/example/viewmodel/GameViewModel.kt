@@ -20,6 +20,8 @@ import com.example.game.model.ControlAndGraphicsSettings
 import com.example.game.model.CraftRecipeId
 import com.example.game.model.DeviceCapabilities
 import com.example.game.model.DeviceSettingsStore
+import com.example.game.model.EquipmentCategory
+import com.example.game.model.EquipmentId
 import com.example.game.model.GameCatalog
 import com.example.game.model.GraphicsQuality
 import com.example.game.model.GraphicsTier
@@ -655,6 +657,38 @@ class GameViewModel(
         persist(next, "تم ترقية الحقيبة إلى ${tier.nameAr}", "Upgraded to ${tier.nameEn}")
     }
 
+    fun buyEquipment(item: EquipmentId) {
+        val p = latestProfile
+        if (p.ownsEquipment(item)) {
+            equipEquipment(item)
+            return
+        }
+        if (p.cash < item.price) {
+            emitToast(if (ar()) "رصيد النقود غير كافٍ" else "Insufficient cash", true)
+            return
+        }
+        val nextOwned = (p.ownedEquipment + item.name).distinct()
+        val updated = when (item.category) {
+            EquipmentCategory.HELMET -> p.copy(cash = p.cash - item.price, ownedEquipment = nextOwned, equippedHelmet = item.name)
+            EquipmentCategory.ARMOR -> p.copy(cash = p.cash - item.price, ownedEquipment = nextOwned, equippedArmor = item.name)
+            EquipmentCategory.UTILITY -> p.copy(cash = p.cash - item.price, ownedEquipment = nextOwned, equippedUtility = item.name)
+            else -> p.copy(cash = p.cash - item.price, ownedEquipment = nextOwned)
+        }
+        persist(updated, "تم شراء وتجهيز ${item.nameAr}!", "Purchased ${item.nameEn}!")
+    }
+
+    fun equipEquipment(item: EquipmentId) {
+        val p = latestProfile
+        if (!p.ownsEquipment(item)) return
+        val updated = when (item.category) {
+            EquipmentCategory.HELMET -> p.copy(equippedHelmet = item.name)
+            EquipmentCategory.ARMOR -> p.copy(equippedArmor = item.name)
+            EquipmentCategory.UTILITY -> p.copy(equippedUtility = item.name)
+            else -> return
+        }
+        persist(updated, "تم تجهيز ${item.nameAr}", "Equipped ${item.nameEn}")
+    }
+
     fun buyMedkit() {
         val p = latestProfile
         if (p.remainingBackpackSlots() < 1) {
@@ -951,6 +985,37 @@ class GameViewModel(
 
     fun joinServerByInviteCode(code: String) {
         gameServerClient.joinByInviteCode(code, latestProfile.equippedWeapon, latestProfile.displayName)
+    }
+
+    fun setSquadReady(ready: Boolean) {
+        gameServerClient.setReady(ready)
+    }
+
+    fun kickSquadMember(targetUid: String) {
+        gameServerClient.kickMember(targetUid)
+    }
+
+    fun transferSquadLeader(newHostUid: String) {
+        gameServerClient.transferLeader(newHostUid)
+    }
+
+    fun startServerRoom() {
+        gameServerClient.startServerRoom()
+    }
+
+    fun leaveServerRoom() {
+        gameServerClient.leaveServerRoom()
+    }
+
+    fun createServerRoom(mode: String, pvpFormat: String, stage: Int) {
+        if (!gameServerClient.state.value.connected) {
+            emitToast(
+                if (ar()) "اتصل بخادم اللعب الجماعي أولاً" else "Connect to the dedicated server first",
+                isError = true
+            )
+            return
+        }
+        gameServerClient.createServerRoom(mode, pvpFormat, stage, latestProfile.equippedWeapon, latestProfile.displayName)
     }
 
     private fun attachRoom(roomId: String) {

@@ -34,6 +34,18 @@ data class RoomInviteSummary(
     val stage: Int
 )
 
+data class SquadMemberSummary(
+    val uid: String,
+    val playerId: String,
+    val name: String,
+    val characterId: String,
+    val weaponId: String,
+    val level: Int,
+    val ready: Boolean,
+    val team: String,
+    val connected: Boolean
+)
+
 data class ServerConnectionState(
     val serverUrl: String = "",
     val connected: Boolean = false,
@@ -50,6 +62,12 @@ data class ServerConnectionState(
     val incomingRequests: List<FriendRequestSummary> = emptyList(),
     val outgoingRequests: List<FriendRequestSummary> = emptyList(),
     val pendingInvites: List<RoomInviteSummary> = emptyList(),
+    val squadMembers: List<SquadMemberSummary> = emptyList(),
+    val serverRoomId: String = "",
+    val serverRoomHostUid: String = "",
+    val serverRoomMode: String = "COOP",
+    val serverRoomStage: Int = 1,
+    val serverRoomStatus: String = "",
     val matchmakingStatus: String = "",
     val matchmakingMode: String = "",
     val regions: List<String> = listOf("eu-west", "us-east", "me-central", "ap-south"),
@@ -260,6 +278,36 @@ class GameServerClient(
         )
     }
 
+    fun setReady(ready: Boolean) {
+        if (!_state.value.connected) return
+        sendJson(JSONObject().put("type", "set_ready").put("ready", ready))
+    }
+
+    fun kickMember(targetUid: String) {
+        if (!_state.value.connected || targetUid.isBlank()) return
+        sendJson(JSONObject().put("type", "kick_member").put("targetUid", targetUid))
+    }
+
+    fun transferLeader(newHostUid: String) {
+        if (!_state.value.connected || newHostUid.isBlank()) return
+        sendJson(JSONObject().put("type", "transfer_leader").put("newHostUid", newHostUid))
+    }
+
+    fun cancelInvite(inviteId: String) {
+        if (!_state.value.connected || inviteId.isBlank()) return
+        sendJson(JSONObject().put("type", "cancel_invite").put("inviteId", inviteId))
+    }
+
+    fun startServerRoom() {
+        if (!_state.value.connected) return
+        sendJson(JSONObject().put("type", "start_room"))
+    }
+
+    fun leaveServerRoom() {
+        if (!_state.value.connected) return
+        sendJson(JSONObject().put("type", "leave_room"))
+    }
+
     fun syncPlayerState(x: Float, y: Float, z: Float, yaw: Float, hp: Int, weaponId: String) {
         if (!_state.value.connected) return
         sendJson(
@@ -364,9 +412,40 @@ class GameServerClient(
             }
             "room_snapshot" -> {
                 _state.value = _state.value.copy(
+                    serverRoomId = msg.optString("roomId", _state.value.serverRoomId),
+                    serverRoomHostUid = msg.optString("hostUid", _state.value.serverRoomHostUid),
+                    serverRoomMode = msg.optString("mode", _state.value.serverRoomMode),
+                    serverRoomStage = msg.optInt("stage", _state.value.serverRoomStage),
+                    serverRoomStatus = msg.optString("status", _state.value.serverRoomStatus),
                     activeInviteCode = msg.optString("inviteCode", _state.value.activeInviteCode),
                     selectedRegion = msg.optString("region", _state.value.selectedRegion),
+                    squadMembers = parseSquadMembers(msg.optJSONArray("players")),
                     lastError = null
+                )
+            }
+            "left_room", "kicked_from_room" -> {
+                _state.value = _state.value.copy(
+                    serverRoomId = "",
+                    serverRoomHostUid = "",
+                    serverRoomStatus = "",
+                    activeInviteCode = "",
+                    squadMembers = emptyList()
+                )
+            }
+            "invite_cancelled" -> {
+                val cancelledId = msg.optString("inviteId")
+                if (cancelledId.isNotBlank()) {
+                    _state.value = _state.value.copy(
+                        pendingInvites = _state.value.pendingInvites.filterNot { it.inviteId == cancelledId }
+                    )
+                }
+            }
+            "player_left" -> {
+                val leftUid = msg.optString("uid")
+                val nextHost = msg.optString("hostUid", _state.value.serverRoomHostUid)
+                _state.value = _state.value.copy(
+                    serverRoomHostUid = nextHost,
+                    squadMembers = _state.value.squadMembers.filterNot { it.uid == leftUid }
                 )
             }
             "gift_received" -> {
@@ -407,6 +486,26 @@ class GameServerClient(
                 uid = uid,
                 playerId = obj.optString("playerId"),
                 displayName = obj.optString("displayName", "Survivor")
+            )
+        }
+    }
+
+    private fun parseSquadMembers(arr: JSONArray?): List<SquadMemberSummary> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val uid = obj.optString("uid")
+            if (uid.isBlank()) return@mapNotNull null
+            SquadMemberSummary(
+                uid = uid,
+                playerId = obj.optString("playerId"),
+                name = obj.optString("name", "Survivor"),
+                characterId = obj.optString("characterId", "FARES_TACTICAL"),
+                weaponId = obj.optString("weaponId", "RED9"),
+                level = obj.optInt("level", 1).coerceAtLeast(1),
+                ready = obj.optBoolean("ready", false),
+                team = obj.optString("team", "A"),
+                connected = obj.optBoolean("connected", true)
             )
         }
     }

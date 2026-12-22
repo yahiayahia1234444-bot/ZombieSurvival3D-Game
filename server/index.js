@@ -52,6 +52,46 @@ const WEAPON_PRICES = {
   SNIPER: 2400,
   PLASMA_RIFLE: 3400,
   BAZOOKA: 4200,
+  GLOCK_19: 350,
+  BERETTA_M9: 520,
+  USP_TACTICAL: 880,
+  P226_VIPER: 1100,
+  DESERT_EAGLE: 1650,
+  DUAL_HAWK: 1950,
+  UZI_PRO: 840,
+  MP5_K: 920,
+  UMP_45: 1150,
+  BIZON_PP: 1340,
+  P90_CORPS: 1480,
+  SCORPION_EVO: 1620,
+  VECTOR_45: 1820,
+  AK_47: 1450,
+  FAMAS_G2: 1680,
+  AK_74M: 1780,
+  GALIL_ACE: 1850,
+  AUG_A3: 1920,
+  G36_COMBAT: 2050,
+  HK_416: 2100,
+  SCAR_H: 2250,
+  GROZA_X: 2850,
+  KAR98K: 1850,
+  DRAGUNOV_SVD: 2200,
+  VSS_VINTOREZ: 2650,
+  AWM_ARCTIC: 3600,
+  BARRETT_M82: 4400,
+  DOUBLE_BARREL: 1250,
+  BENELLI_M4: 1980,
+  SPAS_12: 2150,
+  AA_12: 2950,
+  PKM_HEAVY: 2900,
+  M249_SAW: 3100,
+  GRENADE_LAUNCHER: 3850,
+  MINIGUN_X: 5200,
+  CROSSBOW_TACTICAL: 2100,
+  CRYO_BLASTER: 3650,
+  FLAME_PULSE: 3900,
+  TESLA_CARBINE: 4100,
+  RAILGUN_MK2: 5600,
 };
 
 const UPGRADE_BASE_COSTS = {
@@ -65,6 +105,46 @@ const UPGRADE_BASE_COSTS = {
   SNIPER: 500,
   PLASMA_RIFLE: 620,
   BAZOOKA: 760,
+  GLOCK_19: 160,
+  BERETTA_M9: 180,
+  USP_TACTICAL: 220,
+  P226_VIPER: 260,
+  DESERT_EAGLE: 350,
+  DUAL_HAWK: 380,
+  UZI_PRO: 230,
+  MP5_K: 240,
+  UMP_45: 270,
+  BIZON_PP: 290,
+  P90_CORPS: 320,
+  SCORPION_EVO: 340,
+  VECTOR_45: 380,
+  AK_47: 320,
+  FAMAS_G2: 350,
+  AK_74M: 360,
+  GALIL_ACE: 380,
+  AUG_A3: 390,
+  G36_COMBAT: 410,
+  HK_416: 430,
+  SCAR_H: 450,
+  GROZA_X: 520,
+  KAR98K: 380,
+  DRAGUNOV_SVD: 440,
+  VSS_VINTOREZ: 490,
+  AWM_ARCTIC: 600,
+  BARRETT_M82: 700,
+  DOUBLE_BARREL: 280,
+  BENELLI_M4: 390,
+  SPAS_12: 420,
+  AA_12: 520,
+  PKM_HEAVY: 510,
+  M249_SAW: 540,
+  GRENADE_LAUNCHER: 660,
+  MINIGUN_X: 820,
+  CROSSBOW_TACTICAL: 400,
+  CRYO_BLASTER: 640,
+  FLAME_PULSE: 670,
+  TESLA_CARBINE: 700,
+  RAILGUN_MK2: 900,
 };
 
 const VALID_CHARACTERS = new Set([
@@ -911,12 +991,28 @@ function createServerApp(options = {}) {
           name: ledger.displayName,
           photoUrl: ledger.photoUrl,
           characterId: ledger.selectedCharacter,
+          level: Math.max(1, Number(ledger.highestStage || 1)),
+          ready: false,
           weaponId,
           teamIndex: idx,
           team: room.pvpFormat === "TEAM" && idx % 2 === 1 ? "B" : "A",
           x: 0, y: 0, z: 0, yaw: 0, hp: 100, score: 0, connected: true, lastMoveAt: now, ws,
         });
         broadcast(room, roomSnapshot(room));
+        return;
+      }
+
+      if (msg.type === "cancel_invite") {
+        const inviteId = sanitizeText(msg.inviteId, "", 40);
+        const invite = pendingInvites.get(inviteId);
+        if (!invite || invite.fromUid !== sessionUid) {
+          send(ws, { type: "tx_rejected", reason: "Invite not found or not yours" });
+          return;
+        }
+        pendingInvites.delete(inviteId);
+        const targetWs = onlineSockets.get(invite.toUid);
+        if (targetWs) send(targetWs, { type: "invite_cancelled", inviteId });
+        send(ws, { type: "invite_cancelled", inviteId });
         return;
       }
 
@@ -1092,6 +1188,8 @@ function createServerApp(options = {}) {
           name: sanitizeText(msg.name, existing?.name || ledger.displayName || "Survivor", 32),
           photoUrl: ledger.photoUrl,
           characterId: ledger.selectedCharacter,
+          level: Math.max(1, Number(ledger.highestStage || 1)),
+          ready: existing?.ready ?? (room.hostUid === sessionUid),
           weaponId,
           teamIndex: idx,
           team: room.pvpFormat === "TEAM" && idx % 2 === 1 ? "B" : "A",
@@ -1105,6 +1203,51 @@ function createServerApp(options = {}) {
           lastMoveAt: now,
           ws,
         });
+        broadcast(room, roomSnapshot(room));
+        return;
+      }
+
+      if (msg.type === "set_ready" && currentRoomId && rooms.has(currentRoomId)) {
+        const room = rooms.get(currentRoomId);
+        const player = room.players.get(sessionUid);
+        if (!player) return;
+        player.ready = Boolean(msg.ready);
+        broadcast(room, roomSnapshot(room));
+        return;
+      }
+
+      if (msg.type === "kick_member" && currentRoomId && rooms.has(currentRoomId)) {
+        const room = rooms.get(currentRoomId);
+        if (room.hostUid !== sessionUid) {
+          send(ws, { type: "error", message: "Only host can kick members" });
+          return;
+        }
+        const targetUid = sanitizeUid(msg.targetUid);
+        if (!targetUid || targetUid === sessionUid || !room.players.has(targetUid)) {
+          send(ws, { type: "error", message: "Invalid target member" });
+          return;
+        }
+        const target = room.players.get(targetUid);
+        if (target?.ws && target.ws.readyState === 1) {
+          send(target.ws, { type: "kicked_from_room", roomId: room.id });
+        }
+        removePlayerFromRoom(room, targetUid);
+        broadcast(room, roomSnapshot(room));
+        return;
+      }
+
+      if (msg.type === "transfer_leader" && currentRoomId && rooms.has(currentRoomId)) {
+        const room = rooms.get(currentRoomId);
+        if (room.hostUid !== sessionUid) {
+          send(ws, { type: "error", message: "Only host can transfer leadership" });
+          return;
+        }
+        const newHostUid = sanitizeUid(msg.newHostUid);
+        if (!newHostUid || !room.players.has(newHostUid)) {
+          send(ws, { type: "error", message: "Target member not in room" });
+          return;
+        }
+        room.hostUid = newHostUid;
         broadcast(room, roomSnapshot(room));
         return;
       }

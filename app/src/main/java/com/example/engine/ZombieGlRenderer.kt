@@ -597,7 +597,7 @@ class ZombieGlRenderer(
         GLES20.glUniform1f(uReflectStrength, reflOn * 0.25f)
         val dmgTint = if (sim.damageFlashTimer > 0f) floatArrayOf(1.25f, 0.72f, 0.72f) else null
         drawSculptedSurvivor(
-            x = sim.playerX, y = sim.playerY, z = sim.playerZ, yaw = sim.playerYaw,
+            x = sim.playerX, y = sim.playerY, z = sim.playerZ, yaw = sim.characterBodyYaw,
             gender = sim.playerGender, weapon = sim.equippedWeapon,
             walkPhase = sim.walkPhase, recoil = sim.recoilKick,
             muzzleFlash = sim.muzzleFlashTimer > 0f,

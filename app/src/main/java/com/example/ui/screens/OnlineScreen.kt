@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -30,6 +32,8 @@ import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SportsEsports
+import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -49,15 +53,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.game.model.AppLanguage
+import com.example.game.model.CharacterPreset
 import com.example.game.model.OnlineRoom
 import com.example.game.model.PlayerProfile
+import com.example.game.model.SurvivorGender
+import com.example.ui.AssetIcons
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.EmeraldBio
 import com.example.ui.theme.HazardAmber
@@ -88,7 +98,13 @@ fun OnlineScreen(
     onInviteFriend: (String) -> Unit = {},
     onRespondInvite: (String, Boolean) -> Unit = { _, _ -> },
     onMatchmake: (String, Boolean) -> Unit = { _, _ -> },
-    onJoinInviteCode: (String) -> Unit = {}
+    onJoinInviteCode: (String) -> Unit = {},
+    onSetSquadReady: (Boolean) -> Unit = {},
+    onKickMember: (String) -> Unit = {},
+    onTransferLeader: (String) -> Unit = {},
+    onStartServerRoom: () -> Unit = {},
+    onLeaveServerRoom: () -> Unit = {},
+    onCreateServerRoom: (mode: String, pvpFormat: String, stage: Int) -> Unit = { _, _, _ -> }
 ) {
     val lang = profile.languageEnum()
     val isAr = lang == AppLanguage.AR
@@ -179,6 +195,194 @@ fun OnlineScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Dedicated 4-Slot Team Lobby (Real squad members only — zero bots or fake teammates)
+            item {
+                val isServerSquad = srv.connected && srv.squadMembers.isNotEmpty()
+                val amLeader = isServerSquad && srv.serverRoomHostUid == currentUserId
+                val myMember = srv.squadMembers.firstOrNull { it.uid == currentUserId }
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.5.dp, if (isServerSquad) SignalCyan else MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                        .testTag("team_lobby_card")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                if (isAr) "لوبي الفريق (4 لاعبين كحد أقصى)" else "Team Lobby (Max 4 Players)",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = SignalCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                            if (isServerSquad && srv.activeInviteCode.isNotBlank()) {
+                                Surface(
+                                    color = HazardAmber.copy(alpha = 0.2f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        "${if (isAr) "كود:" else "Code:"} ${srv.activeInviteCode}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = HazardAmber,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        for (rowStart in 0..2 step 2) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                for (slotIdx in rowStart..rowStart + 1) {
+                                    val member = srv.squadMembers.getOrNull(slotIdx)
+                                    Surface(
+                                        color = if (member != null) ObsidianNight.copy(alpha = 0.85f) else ObsidianNight.copy(alpha = 0.35f),
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .border(
+                                                1.dp,
+                                                when {
+                                                    member == null -> MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+                                                    member.ready -> EmeraldBio
+                                                    else -> SignalCyan.copy(alpha = 0.55f)
+                                                },
+                                                RoundedCornerShape(10.dp)
+                                            )
+                                    ) {
+                                        if (member == null) {
+                                            Box(
+                                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 8.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    if (isAr) "خانة فارغة #${slotIdx + 1}" else "Empty Slot #${slotIdx + 1}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        } else {
+                                            val preset = CharacterPreset.fromName(member.characterId, SurvivorGender.BOY)
+                                            val isLeader = member.uid == srv.serverRoomHostUid
+                                            Column(
+                                                modifier = Modifier.padding(8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Image(
+                                                        painter = painterResource(AssetIcons.characterPortrait(preset)),
+                                                        contentDescription = member.name,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.size(30.dp).clip(RoundedCornerShape(6.dp))
+                                                    )
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                            if (isLeader) {
+                                                                Icon(Icons.Default.Star, contentDescription = "Leader", tint = HazardAmber, modifier = Modifier.size(13.dp))
+                                                            }
+                                                            Text(member.name, style = MaterialTheme.typography.labelMedium, color = Color.White, maxLines = 1)
+                                                        }
+                                                        Text(
+                                                            "Lv.${member.level} • ${member.playerId.ifBlank { member.uid.take(6) }}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Text(
+                                                        if (member.ready) (if (isAr) "جاهز" else "READY") else (if (isAr) "ينتظر" else "NOT READY"),
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (member.ready) EmeraldBio else HazardAmber,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                    if (amLeader && member.uid != currentUserId) {
+                                                        Row {
+                                                            IconButton(onClick = { onTransferLeader(member.uid) }) {
+                                                                Icon(Icons.Default.SwapHoriz, contentDescription = "Make Leader", tint = HazardAmber, modifier = Modifier.size(16.dp))
+                                                            }
+                                                            IconButton(onClick = { onKickMember(member.uid) }) {
+                                                                Icon(Icons.Default.Close, contentDescription = "Kick Member", tint = AlertCrimson, modifier = Modifier.size(16.dp))
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (isServerSquad) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Button(
+                                    onClick = { onSetSquadReady(!(myMember?.ready ?: false)) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (myMember?.ready == true) HazardAmber else EmeraldBio,
+                                        contentColor = ObsidianNight
+                                    ),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("squad_ready_button")
+                                ) {
+                                    Text(
+                                        if (myMember?.ready == true) (if (isAr) "إلغاء الاستعداد" else "Unready")
+                                        else (if (isAr) "جاهز" else "Ready"),
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                }
+                                if (amLeader && srv.serverRoomStatus == "WAITING") {
+                                    Button(
+                                        onClick = onStartServerRoom,
+                                        colors = ButtonDefaults.buttonColors(containerColor = SignalCyan, contentColor = ObsidianNight),
+                                        modifier = Modifier.weight(1f).height(48.dp).testTag("squad_start_button")
+                                    ) {
+                                        Text(if (isAr) "بدء الفريق" else "Start Squad", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = onLeaveServerRoom,
+                                    modifier = Modifier.height(48.dp).testTag("squad_leave_button")
+                                ) {
+                                    Text(if (isAr) "مغادرة" else "Leave", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        } else if (srv.connected) {
+                            Button(
+                                onClick = { onCreateServerRoom(selectedMode, selectedPvpFormat, profile.highestStage.toInt()) },
+                                colors = ButtonDefaults.buttonColors(containerColor = SignalCyan, contentColor = ObsidianNight),
+                                modifier = Modifier.fillMaxWidth().height(48.dp).testTag("create_squad_room_button")
+                            ) {
+                                Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isAr) "إنشاء غرفة فريق على الخادم" else "Create Squad Lobby on Server")
+                            }
+                        } else {
+                            Text(
+                                if (isAr) "اتصل بخادم اللعب الجماعي (wss://) لإنشاء فريق حقيقي ودعوة الأصدقاء (لا يوجد أعضاء وهميون أو بوتات)."
+                                else "Connect to the dedicated WebSocket server (wss://) to form a real squad and invite friends (zero fake teammates or bots).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -28,12 +29,17 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,10 +52,13 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.game.model.AppLanguage
 import com.example.game.model.BackpackTier
+import com.example.game.model.EquipmentCategory
+import com.example.game.model.EquipmentId
 import com.example.game.model.GameCatalog
 import com.example.game.model.PlayerProfile
 import com.example.game.model.TreasureId
 import com.example.game.model.UpgradeStat
+import com.example.game.model.WeaponCategory
 import com.example.game.model.WeaponId
 import com.example.ui.AssetIcons
 import com.example.ui.theme.CashGold
@@ -70,11 +79,30 @@ fun ShopAndUpgradeScreen(
     onBuyGrenade: () -> Unit,
     onBuyAmmo: (WeaponId) -> Unit,
     onSellGem: () -> Unit,
-    onSellTreasure: (TreasureId) -> Unit
+    onSellTreasure: (TreasureId) -> Unit,
+    onBuyEquipment: (EquipmentId) -> Unit = {},
+    onEquipEquipment: (EquipmentId) -> Unit = {}
 ) {
     val lang = profile.languageEnum()
     val isAr = lang == AppLanguage.AR
-    val weaponRows = WeaponId.entries.chunked(2)
+    var selectedCategory by remember { mutableStateOf<WeaponCategory?>(null) }
+    val filteredWeapons = remember(selectedCategory) {
+        if (selectedCategory == null) WeaponId.entries
+        else WeaponId.entries.filter { it.category == selectedCategory }
+    }
+    val weaponRows = filteredWeapons.chunked(2)
+    val weaponCategories = remember {
+        listOf(
+            WeaponCategory.PISTOL,
+            WeaponCategory.SMG,
+            WeaponCategory.ASSAULT_RIFLE,
+            WeaponCategory.SNIPER,
+            WeaponCategory.SHOTGUN,
+            WeaponCategory.HEAVY,
+            WeaponCategory.SPECIAL
+        )
+    }
+    val equipmentRows = remember { EquipmentId.entries.chunked(2) }
 
     LazyColumn(
         modifier = Modifier
@@ -213,17 +241,42 @@ fun ShopAndUpgradeScreen(
             }
         }
 
-        // 10 Weapons in 2-column landscape grid + 4 independent upgrades each
+        // 50 Weapons with Category Filter Chips + 4 independent upgrades each
         item {
-            Text(
-                if (isAr) "الأسلحة (${WeaponId.entries.size}) والتطوير" else "${WeaponId.entries.size} Weapons & Upgrades",
-                style = MaterialTheme.typography.titleMedium,
-                color = Color.White,
-                fontWeight = FontWeight.Bold
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    if (isAr) "الترسانة (${filteredWeapons.size}/${WeaponId.entries.size}) والتطوير"
+                    else "Arsenal (${filteredWeapons.size}/${WeaponId.entries.size}) & Upgrades",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold
+                )
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    item {
+                        FilterChip(
+                            selected = selectedCategory == null,
+                            onClick = { selectedCategory = null },
+                            label = { Text(if (isAr) "الكل (${WeaponId.entries.size})" else "All (${WeaponId.entries.size})") },
+                            modifier = Modifier.testTag("weapon_filter_all")
+                        )
+                    }
+                    items(weaponCategories) { cat ->
+                        val count = WeaponId.entries.count { it.category == cat }
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat },
+                            label = { Text("${cat.label(lang)} ($count)") },
+                            modifier = Modifier.testTag("weapon_filter_${cat.name.lowercase()}")
+                        )
+                    }
+                }
+            }
         }
 
-        items(weaponRows) { pair ->
+        items(weaponRows, key = { pair -> pair.joinToString("_") { it.name } }) { pair ->
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -237,6 +290,37 @@ fun ShopAndUpgradeScreen(
                         onBuyWeapon = onBuyWeapon,
                         onEquipWeapon = onEquipWeapon,
                         onUpgradeStat = onUpgradeStat
+                    )
+                }
+                if (pair.size == 1) {
+                    Box(modifier = Modifier.weight(1f))
+                }
+            }
+        }
+
+        // Advanced Equipment Catalog (8 categories, real combat bonuses)
+        item {
+            Text(
+                if (isAr) "المعدات والدروع (${EquipmentId.entries.size})" else "Gear & Armor (${EquipmentId.entries.size})",
+                style = MaterialTheme.typography.titleMedium,
+                color = SignalCyan,
+                fontWeight = FontWeight.Bold
+            )
+        }
+
+        items(equipmentRows, key = { pair -> "eq_" + pair.joinToString("_") { it.name } }) { pair ->
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                pair.forEach { item ->
+                    EquipmentShopCard(
+                        item = item,
+                        profile = profile,
+                        lang = lang,
+                        modifier = Modifier.weight(1f),
+                        onBuy = { onBuyEquipment(item) },
+                        onEquip = { onEquipEquipment(item) }
                     )
                 }
                 if (pair.size == 1) {
@@ -554,6 +638,102 @@ private fun SupplyButton(label: String, iconRes: Int, accent: Color, modifier: M
                 modifier = Modifier.size(28.dp).clip(RoundedCornerShape(6.dp))
             )
             Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 2)
+        }
+    }
+}
+
+@Composable
+private fun EquipmentShopCard(
+    item: EquipmentId,
+    profile: PlayerProfile,
+    lang: AppLanguage,
+    modifier: Modifier = Modifier,
+    onBuy: () -> Unit,
+    onEquip: () -> Unit
+) {
+    val isAr = lang == AppLanguage.AR
+    val owned = profile.ownsEquipment(item)
+    val isSlotItem = item.category == EquipmentCategory.HELMET ||
+        item.category == EquipmentCategory.ARMOR ||
+        item.category == EquipmentCategory.UTILITY
+    val equipped = when (item.category) {
+        EquipmentCategory.HELMET -> profile.equippedHelmet == item.name
+        EquipmentCategory.ARMOR -> profile.equippedArmor == item.name
+        EquipmentCategory.UTILITY -> profile.equippedUtility == item.name
+        else -> owned
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+        shape = RoundedCornerShape(14.dp),
+        modifier = modifier.border(
+            if (equipped) 1.5.dp else 1.dp,
+            if (equipped) SignalCyan else MaterialTheme.colorScheme.outline,
+            RoundedCornerShape(14.dp)
+        )
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Image(
+                painter = painterResource(AssetIcons.equipment(item)),
+                contentDescription = item.title(lang),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(ObsidianNight.copy(alpha = 0.72f))
+                    .padding(4.dp)
+            )
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(item.title(lang), style = MaterialTheme.typography.titleSmall, color = Color.White, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text(item.category.label(lang), style = MaterialTheme.typography.labelSmall, color = SignalCyan, maxLines = 1)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (item.maxHpBonus > 0f) {
+                        Text("+${item.maxHpBonus.toInt()} HP", style = MaterialTheme.typography.labelSmall, color = EmeraldBio)
+                    }
+                    if (item.damageReductionPct > 0f) {
+                        Text("-${(item.damageReductionPct * 100).toInt()}% DMG", style = MaterialTheme.typography.labelSmall, color = HazardAmber)
+                    }
+                    if (item.speedBonusPct > 0f) {
+                        Text("+${(item.speedBonusPct * 100).toInt()}% SPD", style = MaterialTheme.typography.labelSmall, color = SignalCyan)
+                    }
+                    if (item.reloadBonusPct > 0f) {
+                        Text("+${(item.reloadBonusPct * 100).toInt()}% RLD", style = MaterialTheme.typography.labelSmall, color = GemPurple)
+                    }
+                    if (item.bagBonus > 0) {
+                        Text("+${item.bagBonus} BAG", style = MaterialTheme.typography.labelSmall, color = CashGold)
+                    }
+                }
+            }
+            if (!owned) {
+                Button(
+                    onClick = onBuy,
+                    colors = ButtonDefaults.buttonColors(containerColor = HazardAmber, contentColor = ObsidianNight),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                    modifier = Modifier.height(48.dp).testTag("buy_eq_${item.name.lowercase()}")
+                ) {
+                    Text("${item.price}$", style = MaterialTheme.typography.labelSmall)
+                }
+            } else if (equipped) {
+                Surface(color = SignalCyan.copy(alpha = 0.2f), shape = RoundedCornerShape(8.dp)) {
+                    Text(
+                        if (isAr) "نشط" else "Active",
+                        color = SignalCyan,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                    )
+                }
+            } else if (isSlotItem) {
+                OutlinedButton(
+                    onClick = onEquip,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                    modifier = Modifier.height(48.dp).testTag("equip_eq_${item.name.lowercase()}")
+                ) {
+                    Text(if (isAr) "تجهيز" else "Equip", style = MaterialTheme.typography.labelSmall)
+                }
+            }
         }
     }
 }

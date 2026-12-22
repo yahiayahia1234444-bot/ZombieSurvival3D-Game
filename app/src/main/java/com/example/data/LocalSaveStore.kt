@@ -29,6 +29,10 @@ class LocalSaveStore(context: Context) {
             put("clearedStages", JSONArray(profile.clearedStages))
             put("bossDefeatedStages", JSONArray(profile.bossDefeatedStages))
             put("ownedWeapons", JSONArray(profile.ownedWeapons))
+            put("ownedEquipment", JSONArray(profile.ownedEquipment))
+            put("equippedHelmet", profile.equippedHelmet)
+            put("equippedArmor", profile.equippedArmor)
+            put("equippedUtility", profile.equippedUtility)
             put("equippedWeapon", profile.equippedWeapon)
             put("primaryWeaponSlot", profile.primaryWeaponSlot)
             put("secondaryWeaponSlot", profile.secondaryWeaponSlot)
@@ -88,6 +92,7 @@ class LocalSaveStore(context: Context) {
         val cleared = o.optJSONArray("clearedStages").toLongList()
         val bosses = o.optJSONArray("bossDefeatedStages").toLongList()
         val owned = o.optJSONArray("ownedWeapons").toStringList().ifEmpty { listOf("RED9") }
+        val ownedEq = o.optJSONArray("ownedEquipment").toStringList()
         val achievements = o.optJSONArray("achievements").toStringList()
         val upgrades = mutableMapOf<String, Map<String, Long>>()
         o.optJSONObject("weaponUpgrades")?.let { wObj ->
@@ -122,6 +127,10 @@ class LocalSaveStore(context: Context) {
             clearedStages = cleared,
             bossDefeatedStages = bosses,
             ownedWeapons = owned,
+            ownedEquipment = ownedEq,
+            equippedHelmet = o.optString("equippedHelmet", ""),
+            equippedArmor = o.optString("equippedArmor", ""),
+            equippedUtility = o.optString("equippedUtility", ""),
             equippedWeapon = eq,
             primaryWeaponSlot = o.optString("primaryWeaponSlot", eq).ifBlank { eq },
             secondaryWeaponSlot = o.optString("secondaryWeaponSlot", ""),
@@ -176,6 +185,7 @@ class LocalSaveStore(context: Context) {
             val mergedCleared = (cloud.clearedStages + local.clearedStages).distinct().sorted()
             val mergedBosses = (cloud.bossDefeatedStages + local.bossDefeatedStages).distinct().sorted()
             val mergedWeapons = (cloud.ownedWeapons + local.ownedWeapons).distinct()
+            val mergedEquipment = (cloud.ownedEquipment + local.ownedEquipment).distinct()
             val mergedAchievements = (cloud.achievements + local.achievements).distinct()
             val mergedUpgrades = cloud.weaponUpgrades.toMutableMap()
             local.weaponUpgrades.forEach { (w, localStats) ->
@@ -191,6 +201,10 @@ class LocalSaveStore(context: Context) {
                 clearedStages = mergedCleared,
                 bossDefeatedStages = mergedBosses,
                 ownedWeapons = mergedWeapons,
+                ownedEquipment = mergedEquipment,
+                equippedHelmet = cloud.equippedHelmet.ifBlank { local.equippedHelmet },
+                equippedArmor = cloud.equippedArmor.ifBlank { local.equippedArmor },
+                equippedUtility = cloud.equippedUtility.ifBlank { local.equippedUtility },
                 weaponUpgrades = mergedUpgrades,
                 achievements = mergedAchievements,
                 totalKills = maxOf(cloud.totalKills, local.totalKills),

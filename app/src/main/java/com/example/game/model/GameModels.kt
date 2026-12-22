@@ -572,7 +572,7 @@ enum class WeaponId(
         baseReloadSec = 2.3f, upgradeBaseCost = 390, range = 60f, spread = 0.045f,
         colorRgb = floatArrayOf(0.24f, 0.28f, 0.25f), startingReserve = 144, ammoWeight = 0.12f,
         recoilPitch = 1.15f, recoilKick = 0.42f,
-        rarity = WeaponRarity.EPIC, category = WeaponCategory.MACHINE_GUN
+        rarity = WeaponRarity.EPIC, category = WeaponCategory.HEAVY
     ),
     SNIPER(
         nameAr = "قناصة", nameEn = "Sniper",
@@ -603,6 +603,253 @@ enum class WeaponId(
         colorRgb = floatArrayOf(0.32f, 0.38f, 0.20f), startingReserve = 8, ammoWeight = 1.6f,
         recoilPitch = 4.2f, recoilKick = 1.0f,
         rarity = WeaponRarity.LEGENDARY, category = WeaponCategory.HEAVY
+    ),
+    // --- Additional Pistols (total 8) ---
+    GLOCK_19(
+        "غلوك 19", "Glock 19", "مسدس خفيف سريع الإطلاق ومثالي للبداية", "Light semi-auto pistol for fast follow-up shots",
+        350, 22f, 4.4f, 15, 1.25f, 160, 48f, spread = 0.024f,
+        colorRgb = floatArrayOf(0.18f, 0.20f, 0.22f), startingReserve = 90, ammoWeight = 0.12f,
+        recoilPitch = 1.0f, recoilKick = 0.32f, rarity = WeaponRarity.COMMON, category = WeaponCategory.PISTOL
+    ),
+    BERETTA_M9(
+        "بيريتا M9", "Beretta M9", "مسدس عسكري موثوق بمخزن متوازن", "Reliable military sidearm with steady handling",
+        520, 28f, 3.8f, 15, 1.35f, 180, 54f, spread = 0.018f,
+        colorRgb = floatArrayOf(0.28f, 0.30f, 0.34f), startingReserve = 90, ammoWeight = 0.13f,
+        recoilPitch = 1.15f, recoilKick = 0.36f, rarity = WeaponRarity.COMMON, category = WeaponCategory.PISTOL
+    ),
+    USP_TACTICAL(
+        "USP تكتيكي", "USP Tactical", "مسدس كاتم صوت بدقة عالية", "Suppressed tactical sidearm with crisp precision",
+        880, 34f, 3.5f, 12, 1.3f, 220, 62f, spread = 0.012f,
+        colorRgb = floatArrayOf(0.20f, 0.23f, 0.26f), startingReserve = 84, ammoWeight = 0.14f,
+        recoilPitch = 1.05f, recoilKick = 0.34f, rarity = WeaponRarity.UNCOMMON, category = WeaponCategory.PISTOL
+    ),
+    P226_VIPER(
+        "بايبر P226", "P226 Viper", "مسدس تكتيكي متقدم بارتداد منخفض جداً", "Custom recoil-tamed tactical pistol",
+        1100, 38f, 4.1f, 14, 1.25f, 260, 60f, spread = 0.013f,
+        colorRgb = floatArrayOf(0.22f, 0.34f, 0.30f), startingReserve = 84, ammoWeight = 0.14f,
+        recoilPitch = 0.95f, recoilKick = 0.32f, rarity = WeaponRarity.RARE, category = WeaponCategory.PISTOL
+    ),
+    DESERT_EAGLE(
+        "نسر الصحراء", "Desert Eagle", "مسدس ثقيل عيار 50 بضرر خارق", "Heavy .50 cal handcannon with punishing impact",
+        1650, 92f, 1.8f, 7, 1.85f, 350, 66f, spread = 0.014f,
+        colorRgb = floatArrayOf(0.76f, 0.72f, 0.56f), startingReserve = 42, ammoWeight = 0.30f,
+        recoilPitch = 3.1f, recoilKick = 0.80f, rarity = WeaponRarity.EPIC, category = WeaponCategory.PISTOL
+    ),
+    DUAL_HAWK(
+        "الصقر المزدوج", "Dual Hawk", "مسدسان مزدوجان لإطلاق متزامن سريع", "Twin sidearms firing paired high-speed rounds",
+        1950, 29f, 5.2f, 24, 2.0f, 380, 50f, pellets = 2, spread = 0.042f,
+        colorRgb = floatArrayOf(0.62f, 0.50f, 0.24f), startingReserve = 120, ammoWeight = 0.20f,
+        recoilPitch = 1.4f, recoilKick = 0.44f, rarity = WeaponRarity.EPIC, category = WeaponCategory.PISTOL
+    ),
+    // --- Additional SMGs (total 8) ---
+    UZI_PRO(
+        "أوزي برو", "Uzi Pro", "رشاش مدمج فائق السرعة في الأزقة الضيقة", "Compact rapid-fire SMG for tight hallways",
+        840, 16f, 11.8f, 30, 1.55f, 230, 38f, spread = 0.068f,
+        colorRgb = floatArrayOf(0.22f, 0.22f, 0.24f), startingReserve = 150, ammoWeight = 0.09f,
+        recoilPitch = 0.95f, recoilKick = 0.28f, rarity = WeaponRarity.UNCOMMON, category = WeaponCategory.SMG
+    ),
+    MP5_K(
+        "إم بي 5", "MP5-K", "رشاش قوات خاصة دقيق ومستقر", "Iconic spec-ops SMG with balanced stability",
+        920, 20f, 9.6f, 30, 1.6f, 240, 46f, spread = 0.040f,
+        colorRgb = floatArrayOf(0.18f, 0.21f, 0.25f), startingReserve = 150, ammoWeight = 0.10f,
+        recoilPitch = 0.85f, recoilKick = 0.28f, rarity = WeaponRarity.UNCOMMON, category = WeaponCategory.SMG
+    ),
+    UMP_45(
+        "يو إم بي 45", "UMP-45", "عيار 45 ثقيل بضرر عالٍ للرشاش الخفيف", "Hard-hitting .45 ACP tactical submachine gun",
+        1150, 25f, 7.6f, 25, 1.7f, 270, 50f, spread = 0.036f,
+        colorRgb = floatArrayOf(0.26f, 0.25f, 0.22f), startingReserve = 125, ammoWeight = 0.12f,
+        recoilPitch = 1.05f, recoilKick = 0.34f, rarity = WeaponRarity.RARE, category = WeaponCategory.SMG
+    ),
+    BIZON_PP(
+        "بيزون PP-19", "PP-19 Bizon", "مخزن أسطواني ضخم يتسع لـ 64 طلقة", "Helical 64-round drum SMG built for hordes",
+        1340, 19f, 9.2f, 64, 2.15f, 290, 44f, spread = 0.052f,
+        colorRgb = floatArrayOf(0.25f, 0.24f, 0.20f), startingReserve = 192, ammoWeight = 0.10f,
+        recoilPitch = 0.90f, recoilKick = 0.30f, rarity = WeaponRarity.RARE, category = WeaponCategory.SMG
+    ),
+    P90_CORPS(
+        "بي 90", "P90 Corps", "رشاش بولبوب خارق بدرع خفيف ومخزن 50", "Bullpup PDW with 50-round top-mounted magazine",
+        1480, 22f, 10.8f, 50, 1.95f, 320, 52f, spread = 0.038f,
+        colorRgb = floatArrayOf(0.32f, 0.34f, 0.30f), startingReserve = 180, ammoWeight = 0.11f,
+        recoilPitch = 0.78f, recoilKick = 0.26f, rarity = WeaponRarity.RARE, category = WeaponCategory.SMG
+    ),
+    SCORPION_EVO(
+        "سكوربيون EVO", "Scorpion EVO", "إطلاق ناري كثيف وتحكم سلس للغاية", "Modern polymer SMG tuned for aggressive rushes",
+        1620, 23f, 11.4f, 35, 1.55f, 340, 48f, spread = 0.044f,
+        colorRgb = floatArrayOf(0.46f, 0.42f, 0.32f), startingReserve = 175, ammoWeight = 0.10f,
+        recoilPitch = 0.88f, recoilKick = 0.30f, rarity = WeaponRarity.RARE, category = WeaponCategory.SMG
+    ),
+    VECTOR_45(
+        "فيكتور 45", "Vector .45", "أسرع رشاش تكتيكي مع نظام تثبيت ارتداد", "Super-V recoil-mitigated shredder SMG",
+        1820, 24f, 13.5f, 28, 1.5f, 380, 46f, spread = 0.042f,
+        colorRgb = floatArrayOf(0.24f, 0.28f, 0.34f), startingReserve = 168, ammoWeight = 0.11f,
+        recoilPitch = 0.65f, recoilKick = 0.24f, rarity = WeaponRarity.EPIC, category = WeaponCategory.SMG
+    ),
+    // --- Additional Assault Rifles (total 10) ---
+    AK_47(
+        "إيه كيه 47", "AK-47", "بندقية أسطورية بقوة اختراق عالية ومقبض خشبي", "Legendary heavy-punch rifle with wooden stock",
+        1450, 39f, 5.8f, 30, 2.05f, 320, 70f, spread = 0.036f,
+        colorRgb = floatArrayOf(0.48f, 0.28f, 0.14f), startingReserve = 120, ammoWeight = 0.16f,
+        recoilPitch = 1.75f, recoilKick = 0.56f, rarity = WeaponRarity.UNCOMMON, category = WeaponCategory.ASSAULT_RIFLE
+    ),
+    FAMAS_G2(
+        "فاماس G2", "FAMAS G2", "بندقية بولبوب فرنسية بمعدل إطلاق سريع", "High-ROF French bullpup assault rifle",
+        1680, 30f, 8.6f, 25, 1.85f, 350, 68f, spread = 0.030f,
+        colorRgb = floatArrayOf(0.22f, 0.24f, 0.26f), startingReserve = 125, ammoWeight = 0.14f,
+        recoilPitch = 1.25f, recoilKick = 0.42f, rarity = WeaponRarity.RARE, category = WeaponCategory.ASSAULT_RIFLE
+    ),
+    AK_74M(
+        "إيه كيه 74M", "AK-74M", "نسخة حديثة من AK بارتداد أقل ودقة أعلى", "Modernized polymer AK with smoother recoil",
+        1780, 36f, 6.6f, 30, 1.9f, 360, 74f, spread = 0.028f,
+        colorRgb = floatArrayOf(0.24f, 0.26f, 0.28f), startingReserve = 120, ammoWeight = 0.15f,
+        recoilPitch = 1.40f, recoilKick = 0.48f, rarity = WeaponRarity.RARE, category = WeaponCategory.ASSAULT_RIFLE
+    ),
+    GALIL_ACE(
+        "جاليل ACE", "Galil ACE", "بندقية متعددة الاستخدام بمخزن 35 طلقة", "Versatile steel-frame rifle with 35-round mag",
+        1850, 34f, 6.9f, 35, 2.0f, 380, 72f, spread = 0.028f,
+        colorRgb = floatArrayOf(0.28f, 0.26f, 0.22f), startingReserve = 140, ammoWeight = 0.15f,
+        recoilPitch = 1.38f, recoilKick = 0.46f, rarity = WeaponRarity.RARE, category = WeaponCategory.ASSAULT_RIFLE
+    ),
+    AUG_A3(
+        "أوغ A3", "AUG A3", "بندقية بولبوب بمنظار مدمج ودقة عالية", "Scoped bullpup carbine engineered for precision",
+        1920, 35f, 6.4f, 30, 1.95f, 390, 82f, spread = 0.018f,
+        colorRgb = floatArrayOf(0.24f, 0.34f, 0.24f), startingReserve = 120, ammoWeight = 0.15f,
+        recoilPitch = 1.20f, recoilKick = 0.42f, rarity = WeaponRarity.RARE, category = WeaponCategory.ASSAULT_RIFLE
+    ),
+    G36_COMBAT(
+        "جي 36", "G36 Combat", "بندقية ألمانية بمقبض حمل ومنظار نهاري", "Composite combat rifle with elevated optic rail",
+        2050, 37f, 6.8f, 30, 1.85f, 410, 76f, spread = 0.022f,
+        colorRgb = floatArrayOf(0.20f, 0.22f, 0.25f), startingReserve = 120, ammoWeight = 0.15f,
+        recoilPitch = 1.28f, recoilKick = 0.44f, rarity = WeaponRarity.EPIC, category = WeaponCategory.ASSAULT_RIFLE
+    ),
+    HK_416(
+        "إتش كيه 416", "HK416", "بندقية نخبة دقيقة وسريعة التلقيم", "Elite piston-driven carbine with razor accuracy",
+        2100, 38f, 7.2f, 30, 1.75f, 430, 78f, spread = 0.019f,
+        colorRgb = floatArrayOf(0.32f, 0.30f, 0.26f), startingReserve = 120, ammoWeight = 0.14f,
+        recoilPitch = 1.18f, recoilKick = 0.40f, rarity = WeaponRarity.EPIC, category = WeaponCategory.ASSAULT_RIFLE
+    ),
+    SCAR_H(
+        "سكار H", "SCAR-H", "بندقية قتالية ثقيلة برصاص مدمر للزعماء", "Heavy 7.62 battle rifle built to shred brutes",
+        2250, 46f, 5.4f, 25, 2.0f, 450, 82f, spread = 0.021f,
+        colorRgb = floatArrayOf(0.64f, 0.56f, 0.38f), startingReserve = 100, ammoWeight = 0.18f,
+        recoilPitch = 1.65f, recoilKick = 0.54f, rarity = WeaponRarity.EPIC, category = WeaponCategory.ASSAULT_RIFLE
+    ),
+    GROZA_X(
+        "غروزا X", "Groza X", "بندقية هجومية أسطورية كاتمة وخارقة", "Suppressed bullpup powerhouse with elite DPS",
+        2850, 52f, 7.6f, 32, 1.85f, 520, 80f, spread = 0.020f, piercing = true,
+        colorRgb = floatArrayOf(0.30f, 0.22f, 0.20f), startingReserve = 128, ammoWeight = 0.16f,
+        recoilPitch = 1.32f, recoilKick = 0.46f, rarity = WeaponRarity.LEGENDARY, category = WeaponCategory.ASSAULT_RIFLE
+    ),
+    // --- Additional Sniper Rifles (total 6) ---
+    KAR98K(
+        "كار 98", "Kar98k", "قناصة خشبية كلاسيكية بطلقة حاسمة", "Classic bolt-action marksman rifle",
+        1850, 118f, 0.92f, 5, 2.25f, 380, 102f, spread = 0.004f, piercing = true,
+        colorRgb = floatArrayOf(0.48f, 0.30f, 0.16f), startingReserve = 30, ammoWeight = 0.40f,
+        recoilPitch = 2.8f, recoilKick = 0.80f, rarity = WeaponRarity.RARE, category = WeaponCategory.SNIPER
+    ),
+    DRAGUNOV_SVD(
+        "دراغونوف SVD", "Dragunov SVD", "قناصة نصف آلية سريعة للاشتباك المتوسط والبعيد", "Fast semi-auto marksman sniper rifle",
+        2200, 96f, 1.95f, 10, 2.1f, 440, 104f, spread = 0.006f, piercing = true,
+        colorRgb = floatArrayOf(0.38f, 0.26f, 0.16f), startingReserve = 40, ammoWeight = 0.34f,
+        recoilPitch = 2.2f, recoilKick = 0.68f, rarity = WeaponRarity.RARE, category = WeaponCategory.SNIPER
+    ),
+    VSS_VINTOREZ(
+        "قناصة صامتة VSS", "VSS Vintorez", "قناصة كاتمة صوت سريعة ودقيقة", "Integrally suppressed rapid marksman rifle",
+        2650, 82f, 3.2f, 12, 1.85f, 490, 94f, spread = 0.005f, piercing = true,
+        colorRgb = floatArrayOf(0.28f, 0.26f, 0.22f), startingReserve = 48, ammoWeight = 0.28f,
+        recoilPitch = 1.6f, recoilKick = 0.50f, rarity = WeaponRarity.EPIC, category = WeaponCategory.SNIPER
+    ),
+    AWM_ARCTIC(
+        "قناصة AWM", "AWM Arctic", "قناصة النخبة الخارقة للمدرعات والزعماء", "High-caliber bolt-action titan stopper",
+        3600, 185f, 0.72f, 5, 2.65f, 600, 125f, spread = 0.001f, piercing = true,
+        colorRgb = floatArrayOf(0.34f, 0.42f, 0.34f), startingReserve = 25, ammoWeight = 0.50f,
+        recoilPitch = 3.6f, recoilKick = 0.94f, rarity = WeaponRarity.LEGENDARY, category = WeaponCategory.SNIPER
+    ),
+    BARRETT_M82(
+        "باريت M82", "Barrett M82", "بندقية مضادة للدروع بإطلاق نصف آلي", ".50 BMG semi-auto anti-materiel sniper",
+        4400, 220f, 0.95f, 8, 2.95f, 700, 130f, spread = 0.002f, piercing = true,
+        colorRgb = floatArrayOf(0.24f, 0.26f, 0.28f), startingReserve = 24, ammoWeight = 0.65f,
+        recoilPitch = 4.0f, recoilKick = 1.0f, rarity = WeaponRarity.LEGENDARY, category = WeaponCategory.SNIPER
+    ),
+    // --- Additional Shotguns (total 6) ---
+    DOUBLE_BARREL(
+        "شوت جن مزدوج", "Double Barrel", "ماسورتان تطلقان جحيماً فورياً من طلقتين", "Twin-barrel break-action horde clearer",
+        1250, 30f, 2.1f, 2, 1.85f, 280, 26f, pellets = 7, spread = 0.16f,
+        colorRgb = floatArrayOf(0.42f, 0.26f, 0.14f), startingReserve = 30, ammoWeight = 0.36f,
+        recoilPitch = 3.8f, recoilKick = 0.98f, rarity = WeaponRarity.UNCOMMON, category = WeaponCategory.SHOTGUN
+    ),
+    BENELLI_M4(
+        "بينيلي M4", "Benelli M4", "شوت جن عسكري نصف آلي دقيق وسريع", "Military semi-auto combat shotgun",
+        1980, 27f, 2.5f, 8, 1.95f, 390, 34f, pellets = 6, spread = 0.095f,
+        colorRgb = floatArrayOf(0.22f, 0.24f, 0.27f), startingReserve = 48, ammoWeight = 0.32f,
+        recoilPitch = 2.7f, recoilKick = 0.78f, rarity = WeaponRarity.EPIC, category = WeaponCategory.SHOTGUN
+    ),
+    SPAS_12(
+        "سباس 12", "SPAS-12", "شوت جن ثقيل بدرع حرارة وأداء مدمر", "Heavy tactical shotgun with heat shroud",
+        2150, 30f, 2.15f, 8, 2.1f, 420, 32f, pellets = 7, spread = 0.115f,
+        colorRgb = floatArrayOf(0.20f, 0.22f, 0.24f), startingReserve = 48, ammoWeight = 0.34f,
+        recoilPitch = 3.2f, recoilKick = 0.86f, rarity = WeaponRarity.EPIC, category = WeaponCategory.SHOTGUN
+    ),
+    AA_12(
+        "إيه إيه 12", "AA-12 Auto", "شوت جن آلي كامل بمخزن أسطواني 20 طلقة", "Full-auto drum-fed combat shotgun",
+        2950, 22f, 4.6f, 20, 2.4f, 520, 32f, pellets = 5, spread = 0.125f,
+        colorRgb = floatArrayOf(0.26f, 0.28f, 0.30f), startingReserve = 80, ammoWeight = 0.28f,
+        recoilPitch = 2.1f, recoilKick = 0.64f, rarity = WeaponRarity.LEGENDARY, category = WeaponCategory.SHOTGUN
+    ),
+    // --- Additional Heavy Weapons (total 6) ---
+    PKM_HEAVY(
+        "بي كيه إم", "PKM Heavy", "رشاش دعم ثقيل بقوة نيران مستمرة", "Sustained-fire heavy support machine gun",
+        2900, 32f, 8.2f, 65, 2.75f, 510, 68f, spread = 0.048f,
+        colorRgb = floatArrayOf(0.32f, 0.26f, 0.18f), startingReserve = 195, ammoWeight = 0.16f,
+        recoilPitch = 1.45f, recoilKick = 0.52f, rarity = WeaponRarity.EPIC, category = WeaponCategory.HEAVY
+    ),
+    M249_SAW(
+        "إم 249", "M249 SAW", "رشاش فرقة بحزام ذخيرة 80 طلقة", "Squad automatic belt-fed 80-round LMG",
+        3100, 29f, 9.8f, 80, 2.85f, 540, 66f, spread = 0.052f,
+        colorRgb = floatArrayOf(0.24f, 0.28f, 0.24f), startingReserve = 240, ammoWeight = 0.15f,
+        recoilPitch = 1.35f, recoilKick = 0.48f, rarity = WeaponRarity.EPIC, category = WeaponCategory.HEAVY
+    ),
+    GRENADE_LAUNCHER(
+        "قاذف قنابل MGL", "MGL-6 Launcher", "قاذف أسطواني بـ 6 قنابل متفجرة متتالية", "6-chamber rotating explosive grenade launcher",
+        3850, 165f, 1.35f, 6, 3.1f, 660, 65f, explosiveRadius = 6.2f,
+        colorRgb = floatArrayOf(0.28f, 0.30f, 0.26f), startingReserve = 18, ammoWeight = 0.90f,
+        recoilPitch = 3.5f, recoilKick = 0.92f, rarity = WeaponRarity.LEGENDARY, category = WeaponCategory.HEAVY
+    ),
+    MINIGUN_X(
+        "ميني جن X", "Minigun X", "مدفع دوّار متعدد المواسير يبيد الموجات", "Rotary multi-barrel storm shredder",
+        5200, 26f, 15.5f, 120, 3.4f, 820, 64f, spread = 0.068f,
+        colorRgb = floatArrayOf(0.20f, 0.22f, 0.26f), startingReserve = 360, ammoWeight = 0.12f,
+        recoilPitch = 1.15f, recoilKick = 0.44f, rarity = WeaponRarity.LEGENDARY, category = WeaponCategory.HEAVY
+    ),
+    // --- Additional Special Weapons (total 6) ---
+    CROSSBOW_TACTICAL(
+        "قوس تكتيكي", "Tac Crossbow", "سهام صامتة خارقة للأعداء المتتاليين", "Silent compound crossbow with piercing bolts",
+        2100, 112f, 1.25f, 4, 1.9f, 400, 74f, spread = 0.005f, piercing = true,
+        colorRgb = floatArrayOf(0.24f, 0.32f, 0.22f), startingReserve = 32, ammoWeight = 0.28f,
+        recoilPitch = 1.0f, recoilKick = 0.30f, rarity = WeaponRarity.RARE, category = WeaponCategory.SPECIAL
+    ),
+    CRYO_BLASTER(
+        "مدفع جليدي", "Cryo Blaster", "أشعة طاقة جليدية تخترق الصفوف بدقة", "Piercing cryo-plasma energy lance",
+        3650, 72f, 3.2f, 16, 2.05f, 640, 82f, spread = 0.010f, piercing = true,
+        colorRgb = floatArrayOf(0.32f, 0.84f, 1.0f), startingReserve = 64, ammoWeight = 0.22f,
+        recoilPitch = 0.9f, recoilKick = 0.32f, isEnergy = true, rarity = WeaponRarity.EPIC, category = WeaponCategory.SPECIAL
+    ),
+    FLAME_PULSE(
+        "نابض حراري", "Thermal Cannon", "طلقات حرارية متفجرة لحرق المجموعات", "Incendiary thermal launcher with area blast",
+        3900, 128f, 1.85f, 8, 2.4f, 670, 48f, explosiveRadius = 4.2f,
+        colorRgb = floatArrayOf(0.95f, 0.44f, 0.14f), startingReserve = 32, ammoWeight = 0.45f,
+        recoilPitch = 2.2f, recoilKick = 0.68f, isEnergy = true, rarity = WeaponRarity.EPIC, category = WeaponCategory.SPECIAL
+    ),
+    TESLA_CARBINE(
+        "تيسلا كارباين", "Tesla Carbine", "بندقية برق سريعة تخترق الدروع", "Rapid electromagnetic arc rifle",
+        4100, 58f, 5.4f, 24, 2.0f, 700, 76f, spread = 0.014f, piercing = true,
+        colorRgb = floatArrayOf(0.38f, 0.56f, 0.98f), startingReserve = 96, ammoWeight = 0.20f,
+        recoilPitch = 0.85f, recoilKick = 0.30f, isEnergy = true, rarity = WeaponRarity.LEGENDARY, category = WeaponCategory.SPECIAL
+    ),
+    RAILGUN_MK2(
+        "ريل جن MK2", "Railgun MK2", "مدفع كهرومغناطيسي خارق للزعماء والأرتال", "Hyper-velocity electromagnetic rail cannon",
+        5600, 260f, 0.85f, 4, 2.8f, 900, 135f, spread = 0.001f, piercing = true,
+        colorRgb = floatArrayOf(0.18f, 0.92f, 0.84f), startingReserve = 24, ammoWeight = 0.55f,
+        recoilPitch = 3.2f, recoilKick = 0.92f, isEnergy = true, rarity = WeaponRarity.LEGENDARY, category = WeaponCategory.SPECIAL
     );
 
     fun title(lang: AppLanguage): String = if (lang == AppLanguage.AR) nameAr else nameEn

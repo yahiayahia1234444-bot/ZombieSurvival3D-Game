@@ -22,7 +22,7 @@ import kotlin.math.sqrt
 import kotlin.random.Random
 
 enum class ZombieAiState {
-    CHASE, SPRINT_RUSH, ATTACK_WINDUP, STAGGER
+    PATROL, CHASE, SPRINT_RUSH, ATTACK_WINDUP, STAGGER
 }
 
 data class SimZombie(
@@ -176,6 +176,7 @@ data class HudSnapshot(
     val playerX: Float = 0f,
     val playerZ: Float = 0f,
     val playerYaw: Float = 0f,
+    val characterBodyYaw: Float = 0f,
     val radarZombies: List<Triple<Float, Float, Boolean>> = emptyList(),
     val radarLoot: List<Pair<Float, Float>> = emptyList(),
     val radarAllies: List<Pair<Float, Float>> = emptyList(),
@@ -259,10 +260,14 @@ class GameSimulation(
     var playerZ: Float = 0f
     var playerVy: Float = 0f
     var playerYaw: Float = 0f
+    var characterBodyYaw: Float = 180f
     // True shooter elevation pitch: 0 = level, >0 = looking UP, <0 = looking DOWN
     var cameraPitch: Float = -2f
     var playerHp: Float = 100f
-    val playerMaxHp: Float = 100f
+    var playerMaxHp: Float = 100f
+    var equipmentDamageReduction: Float = 0f
+    var equipmentReloadBonus: Float = 0f
+    var equipmentSpeedBonus: Float = 0f
     var stamina: Float = 1f
     var walkPhase: Float = 0f
     var recoilKick: Float = 0f
@@ -440,7 +445,12 @@ class GameSimulation(
             playerY = 0f
             playerVy = 0f
             playerYaw = 180f
+            characterBodyYaw = 180f
             cameraPitch = -1.5f
+            equipmentDamageReduction = p.equipmentDamageReduction()
+            equipmentReloadBonus = p.equipmentReloadBonus()
+            equipmentSpeedBonus = p.equipmentSpeedBonus()
+            playerMaxHp = 100f + p.equipmentMaxHpBonus()
             playerHp = playerMaxHp
             stamina = 1f
             walkPhase = 0f
@@ -583,7 +593,7 @@ class GameSimulation(
             val res = reserveAmmo[w] ?: 0
             if (curMag >= magMax || res <= 0) return
             reloading = true
-            reloadDuration = w.effectiveReloadSec(profile.upgradeLevel(w, UpgradeStat.RELOAD_SPEED))
+            reloadDuration = (w.effectiveReloadSec(profile.upgradeLevel(w, UpgradeStat.RELOAD_SPEED)) * (1f - equipmentReloadBonus)).coerceAtLeast(0.42f)
             reloadTimer = reloadDuration
             soundEngine.playReload()
         }
@@ -656,12 +666,13 @@ class GameSimulation(
     fun applyIncomingPvpDamage(amount: Int) {
         synchronized(lock) {
             if (finished || !isPvpMode) return
-            playerHp = (playerHp - amount.coerceAtLeast(1)).coerceAtLeast(0f)
+            val mitigated = (amount.coerceAtLeast(1) * (1f - equipmentDamageReduction)).coerceAtLeast(1f)
+            playerHp = (playerHp - mitigated).coerceAtLeast(0f)
             damageFlashTimer = 0.28f
             cameraShake = (cameraShake + 0.45f).coerceAtMost(1.0f)
             soundEngine.playHit()
             onHapticFeedback?.invoke(2)
-            showBanner("تلقيت إصابة PvP -$amount!", "Hit in PvP -$amount HP!", 1.4f)
+            showBanner("تلقيت إصابة PvP -${mitigated.toInt()}!", "Hit in PvP -${mitigated.toInt()} HP!", 1.4f)
             if (playerHp <= 0f) {
                 finishMatch(victory = false)
             }
@@ -733,7 +744,7 @@ class GameSimulation(
                 sprintingNow -> 13.8f
                 else -> 8.8f
             }
-            val moveSpeed = baseSpeed * moveSpeedScale.coerceIn(0.7f, 1.3f)
+            val moveSpeed = baseSpeed * moveSpeedScale.coerceIn(0.7f, 1.3f) * (1f + equipmentSpeedBonus)
 
             dayTimeHours = (dayTimeHours + dt * 0.045f) % 24f
             if (moveLen > 0.05f) {
@@ -744,6 +755,17 @@ class GameSimulation(
                 if (!hitsObstacle(nextX, playerZ, 0.65f)) playerX = nextX
                 if (!hitsObstacle(playerX, nextZ, 0.65f)) playerZ = nextZ
                 walkPhase += dt * (if (sprintingNow) 14.5f else 9.5f) * (moveLen.coerceIn(0.4f, 1f))
+
+                // Free Fire-style 360° body rotation: face travel direction when running freely,
+                // smoothly lock back to camera aim direction while aiming or firing.
+                val targetBodyYaw = if (inputAiming || inputFiring) {
+                    playerYaw
+                } else {
+                    Math.toDegrees(atan2(mx.toDouble(), mz.toDouble())).toFloat()
+                }
+                characterBodyYaw = Math3D.lerpAngleDeg(characterBodyYaw, targetBodyYaw, dt * (if (inputAiming || inputFiring) 18f else 13f))
+            } else if (inputAiming || inputFiring) {
+                characterBodyYaw = Math3D.lerpAngleDeg(characterBodyYaw, playerYaw, dt * 18f)
             }
 
             // Gravity & jump
@@ -819,7 +841,8 @@ class GameSimulation(
                     pr.vy -= 4.2f * dt
                     val hitPlayer = Math3D.dist2D(pr.x, pr.z, playerX, playerZ) < 1.25f && pr.y in 0f..2.2f
                     if (hitPlayer) {
-                        playerHp = (playerHp - pr.damage).coerceAtLeast(0f)
+                        val acidDmg = (pr.damage * (1f - equipmentDamageReduction)).coerceAtLeast(1f)
+                        playerHp = (playerHp - acidDmg).coerceAtLeast(0f)
                         damageFlashTimer = 0.24f
                         cameraShake = (cameraShake + 0.25f).coerceAtMost(1.0f)
                         soundEngine.playHit()
@@ -897,7 +920,8 @@ class GameSimulation(
                     if (z.windupTimer <= 0f) {
                         z.aiState = ZombieAiState.CHASE
                         if (dist <= z.radius + 1.85f) {
-                            playerHp = (playerHp - z.damage).coerceAtLeast(0f)
+                            val meleeDmg = (z.damage * (1f - equipmentDamageReduction)).coerceAtLeast(1f)
+                            playerHp = (playerHp - meleeDmg).coerceAtLeast(0f)
                             damageFlashTimer = 0.25f
                             cameraShake = (cameraShake + 0.35f).coerceAtMost(1.0f)
                             z.attackCooldown = if (z.type == ZombieType.FAST || z.type == ZombieType.MUTANT) 0.65f else 1.15f
@@ -909,6 +933,15 @@ class GameSimulation(
                             }
                         }
                     }
+                } else if (z.type != ZombieType.BOSS && dist > 46f && z.hitFlash <= 0f) {
+                    z.aiState = ZombieAiState.PATROL
+                    val wanderYaw = (z.id * 47f + dayTimeHours * 24f) % 360f
+                    z.yaw = wanderYaw
+                    val px = z.x + Math3D.forwardX(wanderYaw) * z.speed * 0.35f * dt
+                    val pz = z.z + Math3D.forwardZ(wanderYaw) * z.speed * 0.35f * dt
+                    if (!hitsObstacle(px, z.z, z.radius)) z.x = px
+                    if (!hitsObstacle(z.x, pz, z.radius)) z.z = pz
+                    z.walkPhase += dt * z.speed * 0.9f
                 } else if (dist > z.radius + 0.95f) {
                     val rushing = ((z.type == ZombieType.FAST || z.type == ZombieType.MUTANT) && dist < 14f) || (z.type == ZombieType.BOSS && dist < 11f)
                     z.aiState = if (rushing) ZombieAiState.SPRINT_RUSH else ZombieAiState.CHASE
@@ -932,7 +965,8 @@ class GameSimulation(
                         onHapticFeedback?.invoke(3)
                         effects.add(SimEffect(z.x, 0.3f, z.z, 0.96f, 0.25f, 0.28f, 0.8f, 0.8f, 7.5f))
                         if (dist < 7.0f) {
-                            playerHp = (playerHp - 16f).coerceAtLeast(0f)
+                            val bossDmg = (16f * (1f - equipmentDamageReduction)).coerceAtLeast(1f)
+                            playerHp = (playerHp - bossDmg).coerceAtLeast(0f)
                             damageFlashTimer = 0.3f
                         }
                         if (zombies.size < maxActive && z.hp < z.maxHp * 0.65f) {
@@ -946,7 +980,8 @@ class GameSimulation(
                         effects.add(SimEffect(z.x, 0.7f, z.z, 0.24f, 0.96f, 0.36f, 0.65f, 0.65f, 4.6f))
                         soundEngine.playHazardPulse()
                         if (dist < 4.8f) {
-                            playerHp = (playerHp - 10f).coerceAtLeast(0f)
+                            val hazardDmg = (10f * (1f - equipmentDamageReduction)).coerceAtLeast(1f)
+                            playerHp = (playerHp - hazardDmg).coerceAtLeast(0f)
                             damageFlashTimer = 0.22f
                             if (playerHp <= 0f) {
                                 finishMatch(victory = false)
@@ -1559,6 +1594,7 @@ class GameSimulation(
                 playerX = playerX,
                 playerZ = playerZ,
                 playerYaw = playerYaw,
+                characterBodyYaw = characterBodyYaw,
                 radarZombies = zombies.take(20).map { Triple(it.x - playerX, it.z - playerZ, it.type == ZombieType.BOSS) },
                 radarLoot = lootItems.filter { it.kind == LootKind.TREASURE_CHEST }.map { (it.x - playerX) to (it.z - playerZ) },
                 radarAllies = remotePlayers.map { (it.x.toFloat() - playerX) to (it.z.toFloat() - playerZ) },

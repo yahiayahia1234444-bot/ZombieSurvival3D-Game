@@ -32,6 +32,17 @@ class SoundEngine {
             WeaponId.ASSAULT_RIFLE -> playBurst(durationMs = 78, startFreq = 440f, endFreq = 125f, noiseMix = 0.62f, amp = 0.48f)
             WeaponId.TACTICAL_SHOTGUN -> playBurst(durationMs = 170, startFreq = 230f, endFreq = 62f, noiseMix = 0.82f, amp = 0.72f)
             WeaponId.PLASMA_RIFLE -> playBurst(durationMs = 125, startFreq = 1180f, endFreq = 290f, noiseMix = 0.18f, amp = 0.54f)
+            else -> when {
+                weapon.explosiveRadius > 0f -> playBurst(durationMs = 310, startFreq = 165f, endFreq = 42f, noiseMix = 0.88f, amp = 0.84f)
+                weapon.isEnergy -> playBurst(durationMs = 120, startFreq = 1100f, endFreq = 260f, noiseMix = 0.20f, amp = 0.52f)
+                weapon.category == com.example.game.model.WeaponCategory.PISTOL -> playBurst(durationMs = 88, startFreq = 400f, endFreq = 110f, noiseMix = 0.58f, amp = 0.48f)
+                weapon.category == com.example.game.model.WeaponCategory.SMG -> playBurst(durationMs = 48, startFreq = 530f, endFreq = 175f, noiseMix = 0.52f, amp = 0.36f)
+                weapon.category == com.example.game.model.WeaponCategory.ASSAULT_RIFLE -> playBurst(durationMs = 80, startFreq = 430f, endFreq = 120f, noiseMix = 0.64f, amp = 0.48f)
+                weapon.category == com.example.game.model.WeaponCategory.SHOTGUN -> playBurst(durationMs = 195, startFreq = 200f, endFreq = 55f, noiseMix = 0.86f, amp = 0.76f)
+                weapon.category == com.example.game.model.WeaponCategory.SNIPER -> playBurst(durationMs = 240, startFreq = 500f, endFreq = 60f, noiseMix = 0.74f, amp = 0.78f)
+                weapon.category == com.example.game.model.WeaponCategory.HEAVY -> playBurst(durationMs = 68, startFreq = 320f, endFreq = 95f, noiseMix = 0.72f, amp = 0.52f)
+                else -> playBurst(durationMs = 95, startFreq = 620f, endFreq = 180f, noiseMix = 0.35f, amp = 0.42f)
+            }
         }
     }
 

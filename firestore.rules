@@ -25,7 +25,11 @@ service cloud.firestore {
     }
 
     function isValidWeapon(w) {
-      return w in ['RED9', 'SMG', 'SHOTGUN', 'MAGNUM', 'ASSAULT_RIFLE', 'TACTICAL_SHOTGUN', 'MACHINE_GUN', 'SNIPER', 'PLASMA_RIFLE', 'BAZOOKA'];
+      return w is string && w.matches('^[A-Z0-9_]{2,28}$');
+    }
+
+    function isValidEquipment(e) {
+      return e is string && (e == '' || e.matches('^[A-Z0-9_]{2,32}$'));
     }
 
     function isValidGender(g) {
@@ -50,8 +54,12 @@ service cloud.firestore {
              data.highestStage is int && data.highestStage >= 1 && data.highestStage <= 400 &&
              (!('clearedStages' in data) || (data.clearedStages is list && data.clearedStages.size() <= 400 && (data.clearedStages.size() == 0 || data.clearedStages[0] is int))) &&
              (!('bossDefeatedStages' in data) || (data.bossDefeatedStages is list && data.bossDefeatedStages.size() <= 80 && (data.bossDefeatedStages.size() == 0 || data.bossDefeatedStages[0] is int))) &&
-             data.ownedWeapons is list && data.ownedWeapons.size() >= 1 && data.ownedWeapons.size() <= 12 &&
+             data.ownedWeapons is list && data.ownedWeapons.size() >= 1 && data.ownedWeapons.size() <= 55 &&
              data.ownedWeapons[0] is string &&
+             (!('ownedEquipment' in data) || (data.ownedEquipment is list && data.ownedEquipment.size() <= 40 && (data.ownedEquipment.size() == 0 || data.ownedEquipment[0] is string))) &&
+             (!('equippedHelmet' in data) || isValidEquipment(data.equippedHelmet)) &&
+             (!('equippedArmor' in data) || isValidEquipment(data.equippedArmor)) &&
+             (!('equippedUtility' in data) || isValidEquipment(data.equippedUtility)) &&
              isValidWeapon(data.equippedWeapon) &&
              (!('primaryWeaponSlot' in data) || isValidWeapon(data.primaryWeaponSlot)) &&
              (!('secondaryWeaponSlot' in data) || data.secondaryWeaponSlot == '' || isValidWeapon(data.secondaryWeaponSlot)) &&
@@ -152,7 +160,8 @@ service cloud.firestore {
                          'userId', 'playerId', 'displayName', 'photoUrl', 'facebookId', 'authProviders',
                          'selectedGender', 'selectedCharacter', 'cash', 'gems',
                          'highestStage', 'clearedStages', 'bossDefeatedStages',
-                         'ownedWeapons', 'equippedWeapon', 'primaryWeaponSlot', 'secondaryWeaponSlot', 'activeSlot',
+                         'ownedWeapons', 'ownedEquipment', 'equippedHelmet', 'equippedArmor', 'equippedUtility',
+                         'equippedWeapon', 'primaryWeaponSlot', 'secondaryWeaponSlot', 'activeSlot',
                          'weaponUpgrades', 'backpackTier',
                          'medkits', 'grenades', 'ammoReserve', 'scrap', 'gunpowder', 'herbs',
                          'electronics', 'rareParts', 'treasures', 'achievements',
@@ -173,7 +182,8 @@ service cloud.firestore {
                          'playerId', 'displayName', 'photoUrl', 'facebookId', 'authProviders',
                          'selectedGender', 'selectedCharacter', 'cash', 'gems',
                          'highestStage', 'clearedStages', 'bossDefeatedStages',
-                         'ownedWeapons', 'equippedWeapon', 'primaryWeaponSlot', 'secondaryWeaponSlot', 'activeSlot',
+                         'ownedWeapons', 'ownedEquipment', 'equippedHelmet', 'equippedArmor', 'equippedUtility',
+                         'equippedWeapon', 'primaryWeaponSlot', 'secondaryWeaponSlot', 'activeSlot',
                          'weaponUpgrades', 'backpackTier',
                          'medkits', 'grenades', 'ammoReserve', 'scrap', 'gunpowder', 'herbs',
                          'electronics', 'rareParts', 'treasures', 'achievements',
