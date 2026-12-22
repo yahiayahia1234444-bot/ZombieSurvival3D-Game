@@ -1,5 +1,7 @@
 package com.example
 
+import com.example.data.LocalSaveStore
+import com.example.data.generateStablePlayerId
 import com.example.engine.AabbObstacle
 import com.example.engine.CharacterMeshLibrary
 import com.example.engine.GameSimulation
@@ -15,11 +17,14 @@ import com.example.engine.ZombieAiState
 import com.example.engine.ZoneBiomeBuilders
 import com.example.game.model.BackpackTier
 import com.example.game.model.BossArchetype
+import com.example.game.model.CampaignCatalog
+import com.example.game.model.ChapterId
 import com.example.game.model.CharacterPreset
 import com.example.game.model.ControlAndGraphicsSettings
 import com.example.game.model.GraphicsTier
 import com.example.game.model.PlayerProfile
 import com.example.game.model.RoomPlayerState
+import com.example.game.model.StageObjectiveType
 import com.example.game.model.SurvivorGender
 import com.example.game.model.WeaponId
 import com.example.game.model.ZombieType
@@ -54,7 +59,7 @@ class GameSystemsUnitTest {
         assertEquals(6, CharacterPreset.entries.size)
         assertEquals(10, ZombieType.entries.size)
         assertEquals(4, BackpackTier.entries.size)
-        assertEquals(6, BossArchetype.entries.size)
+        assertEquals(8, BossArchetype.entries.size)
     }
 
     @Test
@@ -263,19 +268,22 @@ class GameSystemsUnitTest {
     }
 
     @Test
-    fun cycleWeaponCyclesAndWrapsOwnedWeapons() {
+    fun cycleWeaponEnforcesStrictTwoWeaponLoadout() {
         val sound = SoundEngine().apply { enabled = false }
         val sim = GameSimulation(sound) {}
         val profile = PlayerProfile(
             ownedWeapons = listOf(WeaponId.RED9.name, WeaponId.SHOTGUN.name, WeaponId.MACHINE_GUN.name),
-            equippedWeapon = WeaponId.RED9.name
+            equippedWeapon = WeaponId.RED9.name,
+            primaryWeaponSlot = WeaponId.RED9.name,
+            secondaryWeaponSlot = WeaponId.SHOTGUN.name,
+            activeSlot = 1
         )
         sim.startSession(profile, stage = 1, replay = false)
+        assertEquals(2, sim.ownedWeapons.size)
+        assertFalse(sim.ownedWeapons.contains(WeaponId.MACHINE_GUN))
         assertEquals(WeaponId.RED9, sim.equippedWeapon)
         sim.cycleWeapon()
         assertEquals(WeaponId.SHOTGUN, sim.equippedWeapon)
-        sim.cycleWeapon()
-        assertEquals(WeaponId.MACHINE_GUN, sim.equippedWeapon)
         sim.cycleWeapon()
         assertEquals(WeaponId.RED9, sim.equippedWeapon)
     }
@@ -787,4 +795,115 @@ class GameSystemsUnitTest {
             assertTrue("${zone.name} Z out of bounds", zone.centerZ in -310f..310f)
         }
     }
+
+    @Test
+    fun stablePlayerIdIsDeterministicUniqueAndMatchesFormat() {
+        val id1a = generateStablePlayerId("firebase_uid_alpha_001")
+        val id1b = generateStablePlayerId("firebase_uid_alpha_001")
+        val id2 = generateStablePlayerId("firebase_uid_beta_002")
+
+        assertEquals(id1a, id1b)
+        assertTrue("Expected ZS-XXXXXXXX format, got $id1a", Regex("^ZS-[A-Z2-9]{8}$").matches(id1a))
+        assertTrue("Expected distinct Player IDs", id1a != id2)
+
+        val profile = PlayerProfile(
+            userId = "firebase_uid_alpha_001",
+            playerId = id1a,
+            photoUrl = "https://graph.facebook.com/123456/picture?type=large",
+            facebookId = "123456",
+            authProviders = listOf("google.com", "facebook.com")
+        )
+        assertEquals(id1a, profile.playerId)
+        assertEquals("123456", profile.facebookId)
+        assertEquals(listOf("google.com", "facebook.com"), profile.authProviders)
+    }
+
+    @Test
+    fun campaignCatalogHasFourHundredStagesEightChaptersAndEightUniqueBosses() {
+        assertEquals(400, CampaignCatalog.allStages.size)
+        assertEquals(8, ChapterId.entries.size)
+        val chapterBosses = ChapterId.entries.map { it.boss }.toSet()
+        assertEquals(8, chapterBosses.size)
+
+        val objectivesSeen = mutableSetOf<StageObjectiveType>()
+        for (ch in ChapterId.entries) {
+            val stages = CampaignCatalog.stagesInChapter(ch)
+            assertEquals(50, stages.size)
+            assertTrue(stages.last().isChapterBoss)
+            assertEquals(ch.boss, stages.last().bossArchetype)
+            stages.forEach { objectivesSeen.add(it.objectiveType) }
+        }
+        assertTrue("Expected at least 8 varied objective types across 400 stages", objectivesSeen.size >= 8)
+    }
+
+    @Test
+    fun backpackOverflowIsDetectedNonDestructively() {
+        val overflowProfile = PlayerProfile(
+            backpackTier = 1L, // capacity 35
+            ownedWeapons = listOf(WeaponId.RED9.name), // 2 slots
+            medkits = 20L,
+            grenades = 20L,
+            scrap = 5L // total = 47 > 35
+        )
+        assertTrue(overflowProfile.isBackpackOverCapacity())
+        assertTrue(overflowProfile.usedBackpackSlots() > overflowProfile.backpack().capacity)
+        // Items are never auto-deleted
+        assertEquals(20L, overflowProfile.medkits)
+        assertEquals(20L, overflowProfile.grenades)
+        assertEquals(5L, overflowProfile.scrap)
+    }
+
+    @Test
+    fun offlineCloudMergePreventsDuplicateStagesAndPreservesImmutablePlayerId() {
+        val local = PlayerProfile(
+            userId = "offline_local_survivor",
+            playerId = "ZS-LOCAL111",
+            highestStage = 8L,
+            clearedStages = listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L),
+            bossDefeatedStages = listOf(5L),
+            ownedWeapons = listOf(WeaponId.RED9.name, WeaponId.SMG.name),
+            cash = 900L
+        )
+        val cloud = PlayerProfile(
+            userId = "firebase_uid_123",
+            playerId = "ZS-CLOUD999",
+            highestStage = 5L,
+            clearedStages = listOf(1L, 2L, 3L, 4L),
+            bossDefeatedStages = emptyList(),
+            ownedWeapons = listOf(WeaponId.RED9.name, WeaponId.SHOTGUN.name),
+            cash = 1200L
+        )
+        val merged = LocalSaveStore.mergeOfflineAndCloud(local, cloud)
+        assertEquals("firebase_uid_123", merged.userId)
+        assertEquals("ZS-CLOUD999", merged.playerId)
+        assertEquals(8L, merged.highestStage)
+        assertEquals(listOf(1L, 2L, 3L, 4L, 5L, 6L, 7L), merged.clearedStages.sorted())
+        assertEquals(merged.clearedStages.size, merged.clearedStages.distinct().size)
+        assertEquals(listOf(5L), merged.bossDefeatedStages)
+        assertTrue(merged.ownedWeapons.containsAll(listOf(WeaponId.RED9.name, WeaponId.SMG.name, WeaponId.SHOTGUN.name)))
+        assertEquals(1200L, merged.cash)
+    }
+
+    @Test
+    fun pvpMatchSpawnsZeroZombies() {
+        val sound = SoundEngine().apply { enabled = false }
+        val sim = GameSimulation(sound) {}
+        val profile = PlayerProfile(
+            ownedWeapons = listOf(WeaponId.RED9.name),
+            equippedWeapon = WeaponId.RED9.name,
+            ammoReserve = mapOf(WeaponId.RED9.name to 40L)
+        )
+        sim.startSession(
+            p = profile,
+            stage = 5,
+            replay = false,
+            onlineRoom = true,
+            pvpMode = true,
+            pvpFmt = "SOLO",
+            team = "A"
+        )
+        assertEquals(0, sim.pendingSpawns)
+        assertTrue(sim.zombies.isEmpty())
+    }
 }
+

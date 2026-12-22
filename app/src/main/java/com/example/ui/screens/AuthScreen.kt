@@ -18,12 +18,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Login
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,22 +50,27 @@ import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import com.example.R
 import com.example.data.attemptAutoSignIn
+import com.example.data.onFacebookSignInClicked
 import com.example.data.onGoogleSignInClicked
 import com.example.ui.theme.EmeraldBio
 import com.example.ui.theme.HazardAmber
 import com.example.ui.theme.ObsidianNight
 
+private val FacebookBlue = Color(0xFF1877F2)
+
 @Composable
 fun AuthScreen(
-    onAuthSuccess: () -> Unit
+    onAuthSuccess: () -> Unit,
+    onPlayOffline: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var isLoading by remember { mutableStateOf(false) }
+    var loadingProvider by remember { mutableStateOf<String?>(null) }
     var autoChecking by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    val isBusy = loadingProvider != null || autoChecking
 
     LaunchedEffect(Unit) {
         attemptAutoSignIn(
@@ -117,7 +125,7 @@ fun AuthScreen(
                     modifier = Modifier.border(1.dp, EmeraldBio.copy(alpha = 0.5f), RoundedCornerShape(50))
                 ) {
                     Text(
-                        text = "عالم مفتوح ثلاثي الأبعاد • 16:9 • 8 مناطق • Co-op & PvP",
+                        text = "عالم مفتوح ثلاثي الأبعاد • 400 مرحلة • 8 فصول • 30 منطقة",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
@@ -136,7 +144,7 @@ fun AuthScreen(
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "سجّل الدخول بحساب Google لحفظ تقدمك وأسلحتك وتطويراتك سحابياً والمشاركة في غرف اللعب الجماعي الحقيقية.",
+                    text = "سجّل الدخول بحساب Google أو Facebook لحفظ تقدمك ومعرّف اللاعب الفريد (Player ID) سحابياً والمشاركة في غرف اللعب الجماعي.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -181,25 +189,25 @@ fun AuthScreen(
                     Button(
                         onClick = {
                             errorMsg = null
-                            isLoading = true
+                            loadingProvider = "google"
                             onGoogleSignInClicked(
                                 context = context,
                                 credentialManager = credentialManager,
                                 scope = scope,
                                 onAuthSuccess = {
-                                    isLoading = false
+                                    loadingProvider = null
                                     onAuthSuccess()
                                 },
                                 onAuthError = { msg ->
-                                    isLoading = false
+                                    loadingProvider = null
                                     errorMsg = msg
                                 },
                                 onAuthCancelled = {
-                                    isLoading = false
+                                    loadingProvider = null
                                 }
                             )
                         },
-                        enabled = !isLoading,
+                        enabled = !isBusy,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = EmeraldBio,
                             contentColor = ObsidianNight
@@ -207,10 +215,10 @@ fun AuthScreen(
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(52.dp)
+                            .height(50.dp)
                             .testTag("google_sign_in_button")
                     ) {
-                        if (isLoading || autoChecking) {
+                        if (loadingProvider == "google" || autoChecking) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(22.dp),
                                 color = ObsidianNight,
@@ -227,12 +235,85 @@ fun AuthScreen(
                         }
                     }
 
+                    Button(
+                        onClick = {
+                            errorMsg = null
+                            loadingProvider = "facebook"
+                            onFacebookSignInClicked(
+                                context = context,
+                                scope = scope,
+                                linkToCurrentUser = false,
+                                onAuthSuccess = {
+                                    loadingProvider = null
+                                    onAuthSuccess()
+                                },
+                                onAuthError = { msg ->
+                                    loadingProvider = null
+                                    errorMsg = msg
+                                },
+                                onAuthCancelled = {
+                                    loadingProvider = null
+                                }
+                            )
+                        },
+                        enabled = !isBusy,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = FacebookBlue,
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("facebook_sign_in_button")
+                    ) {
+                        if (loadingProvider == "facebook") {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                color = Color.White,
+                                strokeWidth = 2.5.dp
+                            )
+                        } else {
+                            Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "تسجيل الدخول باستخدام Facebook",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = onPlayOffline,
+                        enabled = !isBusy,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("play_offline_button")
+                    ) {
+                        Icon(
+                            Icons.Default.WifiOff,
+                            contentDescription = null,
+                            tint = HazardAmber,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "اللعب الفردي بدون إنترنت (Solo Offline)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = HazardAmber,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
                     androidx.compose.foundation.layout.Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Default.CloudDone, contentDescription = null, tint = EmeraldBio, modifier = Modifier.size(16.dp))
-                        Text("حفظ سحابي", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("حفظ محلي وسحابي", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Icon(Icons.Default.Security, contentDescription = null, tint = HazardAmber, modifier = Modifier.size(16.dp))
                         Text("حماية الحساب", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }

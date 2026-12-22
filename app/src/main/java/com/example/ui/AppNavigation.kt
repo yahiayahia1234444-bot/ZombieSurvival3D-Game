@@ -46,8 +46,11 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
+import com.example.data.LocalSaveStore
 import com.example.data.OnlineRoomRepository
 import com.example.data.PlayerRepository
+import com.example.data.currentFacebookId
+import com.example.data.currentProviderIds
 import com.example.data.signOutUser
 import com.example.game.model.AppLanguage
 import com.example.game.model.DeviceSettingsStore
@@ -71,26 +74,53 @@ import com.google.firebase.firestore.FirebaseFirestore
 @Composable
 fun AppNavigation() {
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
+    var offlineSession by remember { mutableStateOf(false) }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
             currentUser = auth.currentUser
+            if (auth.currentUser != null) offlineSession = false
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
     val user = currentUser
-    if (user == null) {
+    if (user == null && !offlineSession) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-            AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
+            AuthScreen(
+                onAuthSuccess = {
+                    offlineSession = false
+                    currentUser = Firebase.auth.currentUser
+                },
+                onPlayOffline = { offlineSession = true }
+            )
         }
-    } else {
+    } else if (offlineSession && user == null) {
+        key(LocalSaveStore.OFFLINE_USER_ID) {
+            AuthenticatedGameShell(
+                currentUserId = LocalSaveStore.OFFLINE_USER_ID,
+                initialDisplayName = "الناجي المحلي",
+                initialPhotoUrl = "",
+                initialProviders = listOf("offline"),
+                initialFacebookId = "",
+                offlineMode = true,
+                onSignedOut = { offlineSession = false }
+            )
+        }
+    } else if (user != null) {
         key(user.uid) {
             AuthenticatedGameShell(
                 currentUserId = user.uid,
                 initialDisplayName = user.displayName ?: "Survivor",
-                onSignedOut = { currentUser = null }
+                initialPhotoUrl = user.photoUrl?.toString().orEmpty(),
+                initialProviders = currentProviderIds(user),
+                initialFacebookId = currentFacebookId(user),
+                offlineMode = false,
+                onSignedOut = {
+                    offlineSession = false
+                    currentUser = null
+                }
             )
         }
     }
@@ -100,6 +130,10 @@ fun AppNavigation() {
 private fun AuthenticatedGameShell(
     currentUserId: String,
     initialDisplayName: String,
+    initialPhotoUrl: String,
+    initialProviders: List<String>,
+    initialFacebookId: String,
+    offlineMode: Boolean,
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -107,19 +141,40 @@ private fun AuthenticatedGameShell(
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val vm: GameViewModel = viewModel(
-        key = currentUserId,
+        key = "$currentUserId-${if (offlineMode) "offline" else "online"}",
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) { "APPLICATION_KEY missing" }
-                val dbId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(dbId)
-                GameViewModel(
-                    playerRepo = PlayerRepository(db),
-                    roomRepo = OnlineRoomRepository(db),
-                    deviceSettingsStore = DeviceSettingsStore(app),
-                    currentUserId = currentUserId,
-                    initialDisplayName = initialDisplayName
-                )
+                val localStore = LocalSaveStore(app)
+                if (offlineMode) {
+                    GameViewModel(
+                        playerRepo = null,
+                        roomRepo = null,
+                        deviceSettingsStore = DeviceSettingsStore(app),
+                        localSaveStore = localStore,
+                        offlineMode = true,
+                        currentUserId = currentUserId,
+                        initialDisplayName = initialDisplayName,
+                        initialPhotoUrl = initialPhotoUrl,
+                        initialProviders = initialProviders,
+                        initialFacebookId = initialFacebookId
+                    )
+                } else {
+                    val dbId = app.getString(R.string.firestore_database_id)
+                    val db = FirebaseFirestore.getInstance(dbId)
+                    GameViewModel(
+                        playerRepo = PlayerRepository(db),
+                        roomRepo = OnlineRoomRepository(db),
+                        deviceSettingsStore = DeviceSettingsStore(app),
+                        localSaveStore = localStore,
+                        offlineMode = false,
+                        currentUserId = currentUserId,
+                        initialDisplayName = initialDisplayName,
+                        initialPhotoUrl = initialPhotoUrl,
+                        initialProviders = initialProviders,
+                        initialFacebookId = initialFacebookId
+                    )
+                }
             }
         }
     )
@@ -225,6 +280,7 @@ private fun AuthenticatedGameShell(
                                 MainTab.HOME -> HomeScreen(
                                     profile = p,
                                     canClaimDaily = vm.canClaimDaily(),
+                                    offlineMode = offlineMode,
                                     onClaimDaily = vm::claimDailyReward,
                                     onPlayCurrentStage = { vm.launchStage(p.highestStage.toInt()) },
                                     onNavigateTab = { currentTab = it }
@@ -248,12 +304,16 @@ private fun AuthenticatedGameShell(
                                 )
                                 MainTab.INVENTORY -> InventoryAndCraftScreen(
                                     profile = p,
-                                    onCraft = vm::craft
+                                    onCraft = vm::craft,
+                                    onEquipWeaponInSlot = vm::equipWeaponInSlot,
+                                    onSwapWeaponSlot = vm::swapActiveWeaponSlot,
+                                    onDiscardItem = vm::discardItem
                                 )
                                 MainTab.ONLINE -> OnlineScreen(
                                     profile = p,
                                     onlineState = onlineState,
                                     currentUserId = currentUserId,
+                                    offlineMode = offlineMode,
                                     onCreateRoom = vm::createOnlineRoom,
                                     onJoinRoom = vm::joinOnlineRoom,
                                     onLeaveRoom = vm::leaveOnlineRoom,
@@ -264,6 +324,13 @@ private fun AuthenticatedGameShell(
                                     onDisconnectServer = vm::disconnectGameServer,
                                     onSelectRegion = vm::selectServerRegion,
                                     onAddFriendCode = vm::addFriendByCode,
+                                    onSendFriendRequest = vm::sendFriendRequestByPlayerId,
+                                    onAcceptFriendRequest = vm::acceptFriendRequest,
+                                    onRejectFriendRequest = vm::rejectFriendRequest,
+                                    onRemoveFriend = vm::removeFriend,
+                                    onInviteFriend = vm::inviteFriendToRoom,
+                                    onRespondInvite = vm::respondRoomInvite,
+                                    onMatchmake = vm::requestMatchmake,
                                     onJoinInviteCode = vm::joinServerByInviteCode
                                 )
                                 MainTab.SETTINGS -> SettingsAndAchievementsScreen(
@@ -286,8 +353,21 @@ private fun AuthenticatedGameShell(
                                     onToggleSound = vm::toggleSound,
                                     onToggleVibration = vm::toggleVibration,
                                     onLanguageChanged = vm::setLanguage,
+                                    onFacebookLinked = { fbToken ->
+                                        val u = Firebase.auth.currentUser
+                                        if (u != null) {
+                                            vm.syncLinkedAccount(
+                                                displayName = u.displayName ?: p.displayName,
+                                                photoUrl = u.photoUrl?.toString().orEmpty(),
+                                                providers = currentProviderIds(u),
+                                                facebookId = currentFacebookId(u),
+                                                fbAccessToken = fbToken
+                                            )
+                                        }
+                                    },
                                     onSignOut = {
-                                        signOutUser(credentialManager, scope, onSignedOut)
+                                        if (offlineMode) onSignedOut()
+                                        else signOutUser(credentialManager, scope, onSignedOut)
                                     }
                                 )
                             }

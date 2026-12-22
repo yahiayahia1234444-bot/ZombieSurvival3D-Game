@@ -12,3 +12,7 @@ services:
         value: /app/data
       - key: ALLOWED_ORIGIN
         value: "*"
+      - key: FACEBOOK_APP_ID
+        sync: false
+      - key: FACEBOOK_APP_SECRET
+        sync: false

@@ -108,3 +108,140 @@ test("multiplayer server auth, economy, invite rooms, zombie sync & replay rule"
   ws2.close();
   await app.close();
 });
+
+test("facebook login verifies token, keeps immutable playerId, restores progress, and prevents duplicates", async () => {
+  const mockFetch = async (url) => {
+    if (url.includes("debug_token")) {
+      const valid = url.includes("valid_fb_token_1234567890");
+      return {
+        ok: true,
+        json: async () => ({
+          data: valid
+            ? { is_valid: true, app_id: "123456789012345", user_id: "9988776655" }
+            : { is_valid: false },
+        }),
+      };
+    }
+    return {
+      ok: true,
+      json: async () => ({
+        id: "9988776655",
+        name: "Fares Meta",
+        picture: { data: { url: "https://graph.facebook.com/9988776655/picture?type=large" } },
+      }),
+    };
+  };
+
+  const app = createServerApp({
+    persist: false,
+    fetchFn: mockFetch,
+    facebookAppId: "123456789012345",
+    facebookAppSecret: "server_only_test_secret",
+  });
+  await new Promise((resolve) => app.httpServer.listen(0, "127.0.0.1", resolve));
+  const wsUrl = `ws://127.0.0.1:${app.httpServer.address().port}`;
+
+  const wsA = new WebSocket(wsUrl);
+  await new Promise((r) => wsA.once("open", r));
+  const auth1P = waitForMsg(wsA, (m) => m.type === "auth_ok");
+  wsA.send(JSON.stringify({ type: "auth_facebook", accessToken: "valid_fb_token_1234567890" }));
+  const auth1 = await auth1P;
+  assert.equal(auth1.isNewAccount, true);
+  assert.match(auth1.playerId, /^ZS-[A-Z2-9]{8}$/);
+  assert.equal(auth1.facebookId, "9988776655");
+
+  // Progress update on first login
+  const clearP = waitForMsg(wsA, (m) => m.type === "stage_reward");
+  wsA.send(JSON.stringify({ type: "stage_clear", stage: 1 }));
+  const cleared = await clearP;
+  assert.equal(cleared.replay, false);
+  wsA.close();
+
+  // Repeat login restores exact same playerId and progress without duplicates
+  const wsB = new WebSocket(wsUrl);
+  await new Promise((r) => wsB.once("open", r));
+  const auth2P = waitForMsg(wsB, (m) => m.type === "auth_ok");
+  wsB.send(JSON.stringify({ type: "auth_facebook", accessToken: "valid_fb_token_1234567890" }));
+  const auth2 = await auth2P;
+  assert.equal(auth2.isNewAccount, false);
+  assert.equal(auth2.playerId, auth1.playerId);
+  assert.equal(auth2.cash, cleared.cash);
+  wsB.close();
+
+  // Different player trying to link already-bound Facebook account is rejected
+  const wsC = new WebSocket(wsUrl);
+  await new Promise((r) => wsC.once("open", r));
+  const authCP = waitForMsg(wsC, (m) => m.type === "auth_ok");
+  wsC.send(JSON.stringify({ type: "auth", uid: "google_other_user" }));
+  await authCP;
+  const linkErrP = waitForMsg(wsC, (m) => m.type === "tx_rejected");
+  wsC.send(JSON.stringify({ type: "link_facebook", accessToken: "valid_fb_token_1234567890" }));
+  const linkErr = await linkErrP;
+  assert.equal(linkErr.code, "FB_ALREADY_LINKED");
+  wsC.close();
+
+  await app.close();
+});
+
+test("friend requests by Player ID, real presence, offline invite rejection, matchmaking, and PvP zero zombies", async () => {
+  const app = createServerApp({ persist: false, tickIntervalMs: 80, disconnectGraceMs: 250 });
+  await new Promise((resolve) => app.httpServer.listen(0, "127.0.0.1", resolve));
+  const wsUrl = `ws://127.0.0.1:${app.httpServer.address().port}`;
+
+  const ws1 = new WebSocket(wsUrl);
+  const ws2 = new WebSocket(wsUrl);
+  await Promise.all([
+    new Promise((r) => ws1.once("open", r)),
+    new Promise((r) => ws2.once("open", r)),
+  ]);
+
+  const auth1P = waitForMsg(ws1, (m) => m.type === "auth_ok");
+  ws1.send(JSON.stringify({ type: "auth", uid: "friend_a_01", displayName: "Fares" }));
+  const auth1 = await auth1P;
+
+  const auth2P = waitForMsg(ws2, (m) => m.type === "auth_ok");
+  ws2.send(JSON.stringify({ type: "auth", uid: "friend_b_02", displayName: "Salma" }));
+  const auth2 = await auth2P;
+
+  // Send friend request by Player ID & accept
+  const reqSentP = waitForMsg(ws1, (m) => m.type === "friend_request_sent");
+  const reqRecvP = waitForMsg(ws2, (m) => m.type === "friends_update" && m.incomingRequests.length === 1);
+  ws1.send(JSON.stringify({ type: "send_friend_request", targetPlayerId: auth2.playerId }));
+  await Promise.all([reqSentP, reqRecvP]);
+
+  const accept1P = waitForMsg(ws1, (m) => m.type === "friends_update" && m.friends.length === 1);
+  const accept2P = waitForMsg(ws2, (m) => m.type === "friends_update" && m.friends.length === 1);
+  ws2.send(JSON.stringify({ type: "accept_friend_request", fromUid: "friend_a_01" }));
+  const [f1] = await Promise.all([accept1P, accept2P]);
+  assert.equal(f1.friends[0].status, "ONLINE");
+
+  // PvP matchmaking matches both players with ZERO zombies
+  const qP = waitForMsg(ws1, (m) => m.type === "matchmake_status" && m.status === "QUEUED");
+  ws1.send(JSON.stringify({ type: "matchmake", mode: "PVP", stage: 1 }));
+  await qP;
+
+  const matchSnap1P = waitForMsg(ws1, (m) => m.type === "room_snapshot" && m.mode === "PVP" && m.players.length === 2);
+  const matchSnap2P = waitForMsg(ws2, (m) => m.type === "room_snapshot" && m.mode === "PVP" && m.players.length === 2);
+  ws2.send(JSON.stringify({ type: "matchmake", mode: "PVP", stage: 1 }));
+  const [pvpSnap] = await Promise.all([matchSnap1P, matchSnap2P]);
+  assert.equal(pvpSnap.status, "PLAYING");
+  assert.equal(pvpSnap.zombies.length, 0);
+
+  // Offline friend invite must be explicitly rejected (never faked)
+  ws2.close();
+  await new Promise((r) => setTimeout(r, 80));
+  const invErrP = waitForMsg(ws1, (m) => m.type === "tx_rejected" && m.code === "FRIEND_OFFLINE");
+  ws1.send(JSON.stringify({ type: "invite_friend", targetUid: "friend_b_02" }));
+  await invErrP;
+
+  // Stage 400 validation works
+  const clear400P = waitForMsg(ws1, (m) => m.type === "stage_reward" && m.stage === 400);
+  ws1.send(JSON.stringify({ type: "stage_clear", stage: 400 }));
+  const cleared400 = await clear400P;
+  assert.equal(cleared400.replay, false);
+
+  ws1.close();
+  await app.close();
+});
+
+

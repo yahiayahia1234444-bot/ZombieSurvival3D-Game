@@ -2,6 +2,7 @@ package com.example.engine
 
 import com.example.game.model.BiomeFamily
 import com.example.game.model.BossArchetype
+import com.example.game.model.CampaignCatalog
 import com.example.game.model.CharacterPreset
 import com.example.game.model.ControlAndGraphicsSettings
 import com.example.game.model.GraphicsQuality
@@ -422,7 +423,8 @@ class GameSimulation(
             profile = p
             stageNumber = stage.coerceAtLeast(1)
             isReplay = replay
-            isBossStage = stageNumber % 5 == 0
+            val stageDef = CampaignCatalog.stage(stageNumber)
+            isBossStage = stageDef.isBossStage
             isOnlineRoom = onlineRoom
             isPvpMode = onlineRoom && pvpMode
             isCoopMode = onlineRoom && !pvpMode
@@ -430,7 +432,7 @@ class GameSimulation(
             localTeam = if (team == "B") "B" else "A"
             soundEngine.enabled = p.soundEnabled
 
-            activeZone = ZoneId.forStage(stageNumber)
+            activeZone = stageDef.zone
             playerCharacter = p.characterPreset()
             playerGender = playerCharacter.gender
             playerX = activeZone.centerX
@@ -450,10 +452,14 @@ class GameSimulation(
             headshotBannerTimer = 0f
             targetLocked = false
 
-            ownedWeapons = p.ownedWeapons.mapNotNull { raw ->
+            val allOwned = p.ownedWeapons.mapNotNull { raw ->
                 enumValues<WeaponId>().firstOrNull { it.name == raw }
             }.ifEmpty { listOf(WeaponId.RED9) }
-            equippedWeapon = if (ownedWeapons.contains(p.weaponEnum())) p.weaponEnum() else ownedWeapons.first()
+            // Strict 2-weapon combat loadout (Slot 1 + Slot 2 only)
+            ownedWeapons = p.loadoutWeapons().filter { allOwned.contains(it) }.take(2).ifEmpty { listOf(allOwned.first()) }
+            equippedWeapon = if (p.activeSlot == 2 && ownedWeapons.size >= 2) ownedWeapons[1]
+                else if (ownedWeapons.contains(p.weaponEnum())) p.weaponEnum()
+                else ownedWeapons.first()
 
             magAmmo.clear()
             reserveAmmo.clear()
@@ -481,7 +487,7 @@ class GameSimulation(
 
             wave = 1
             totalWaves = if (isBossStage) 3 else 2 + (stageNumber / 4).coerceAtMost(2)
-            pendingSpawns = (4 + stageNumber * 2).coerceAtMost(28)
+            pendingSpawns = if (isPvpMode) 0 else (4 + stageNumber * 2).coerceAtMost(28)
             spawnTimer = 0.7f
             bossSpawned = false
             bossDefeated = false

@@ -59,24 +59,62 @@ class PlayerRepository(
         )
     }
 
-    suspend fun ensureProfile(userId: String, defaultName: String): Result<PlayerProfile> {
+    suspend fun ensureProfile(
+        userId: String,
+        defaultName: String,
+        defaultPhotoUrl: String = "",
+        providers: List<String> = emptyList(),
+        facebookId: String = ""
+    ): Result<PlayerProfile> {
         val path = "players/$userId"
         return try {
             val uid = requireUserId()
             check(uid == userId) { "Signed-in user mismatch" }
             val ref = db.collection("players").document(userId)
             val snap = ref.get().await()
+            val cleanProviders = providers.filter { it.isNotBlank() }.distinct().take(6)
+            val cleanPhoto = defaultPhotoUrl.trim().take(500)
+            val cleanFbId = facebookId.trim().take(64)
             if (snap.exists()) {
                 val existing = snap.toObject(
                     PlayerProfile::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 )
-                if (existing != null) return Result.success(existing)
+                if (existing != null) {
+                    val stablePid = existing.playerId.ifBlank { generateStablePlayerId(uid) }
+                    val mergedProviders = (existing.authProviders + cleanProviders).distinct().take(6)
+                    val mergedFb = existing.facebookId.ifBlank { cleanFbId }
+                    val mergedPhoto = existing.photoUrl.ifBlank { cleanPhoto }
+                    val mergedName = if (existing.displayName.isBlank() || existing.displayName == "Survivor") {
+                        defaultName.trim().ifBlank { "Survivor" }.take(40)
+                    } else existing.displayName
+                    if (stablePid != existing.playerId ||
+                        mergedProviders != existing.authProviders ||
+                        mergedFb != existing.facebookId ||
+                        mergedPhoto != existing.photoUrl ||
+                        mergedName != existing.displayName
+                    ) {
+                        val updated = existing.copy(
+                            playerId = stablePid,
+                            displayName = mergedName,
+                            photoUrl = mergedPhoto,
+                            facebookId = mergedFb,
+                            authProviders = mergedProviders
+                        )
+                        ref.update(toUpdatePayload(updated, allowInitialPlayerId = existing.playerId.isBlank())).await()
+                        return Result.success(updated)
+                    }
+                    return Result.success(existing)
+                }
             }
             val safeName = defaultName.trim().ifBlank { "Survivor" }.take(40)
             val starter = PlayerProfile(
                 userId = uid,
-                displayName = safeName
+                playerId = generateStablePlayerId(uid),
+                displayName = safeName,
+                photoUrl = cleanPhoto,
+                facebookId = cleanFbId,
+                authProviders = cleanProviders
             )
             val payload = toCreatePayload(starter)
             ref.set(payload).await()
@@ -95,7 +133,7 @@ class PlayerRepository(
             val uid = requireUserId()
             check(uid == profile.userId) { "Refusing cross-user profile write" }
             val ref = db.collection("players").document(uid)
-            val payload = toUpdatePayload(profile)
+            val payload = toUpdatePayload(profile, allowInitialPlayerId = false)
             ref.update(payload).await()
             Result.success(Unit)
         } catch (e: CancellationException) {
@@ -108,16 +146,23 @@ class PlayerRepository(
 
     private fun toCreatePayload(p: PlayerProfile): Map<String, Any> = mapOf(
         "userId" to p.userId,
+        "playerId" to p.playerId.ifBlank { generateStablePlayerId(p.userId) }.take(24),
         "displayName" to p.displayName.take(40).ifBlank { "Survivor" },
+        "photoUrl" to p.photoUrl.take(500),
+        "facebookId" to p.facebookId.take(64),
+        "authProviders" to p.authProviders.distinct().take(6),
         "selectedGender" to p.selectedGender,
         "selectedCharacter" to p.selectedCharacter,
         "cash" to p.cash.coerceIn(0L, 99999999L),
         "gems" to p.gems.coerceIn(0L, 9999999L),
-        "highestStage" to p.highestStage.coerceIn(1L, 100L),
-        "clearedStages" to p.clearedStages.distinct().take(100),
-        "bossDefeatedStages" to p.bossDefeatedStages.distinct().take(25),
+        "highestStage" to p.highestStage.coerceIn(1L, 400L),
+        "clearedStages" to p.clearedStages.distinct().take(400),
+        "bossDefeatedStages" to p.bossDefeatedStages.distinct().take(80),
         "ownedWeapons" to p.ownedWeapons.distinct().take(12).ifEmpty { listOf("RED9") },
         "equippedWeapon" to p.equippedWeapon,
+        "primaryWeaponSlot" to p.primaryWeaponSlot.ifBlank { p.equippedWeapon },
+        "secondaryWeaponSlot" to p.secondaryWeaponSlot,
+        "activeSlot" to p.activeSlot.coerceIn(1, 2).toLong(),
         "weaponUpgrades" to p.weaponUpgrades,
         "backpackTier" to p.backpackTier.coerceIn(1L, 4L),
         "medkits" to p.medkits.coerceIn(0L, 500L),
@@ -144,39 +189,51 @@ class PlayerRepository(
         "updatedAt" to FieldValue.serverTimestamp()
     )
 
-    private fun toUpdatePayload(p: PlayerProfile): Map<String, Any> = mapOf(
-        "displayName" to p.displayName.take(40).ifBlank { "Survivor" },
-        "selectedGender" to p.selectedGender,
-        "selectedCharacter" to p.selectedCharacter,
-        "cash" to p.cash.coerceIn(0L, 99999999L),
-        "gems" to p.gems.coerceIn(0L, 9999999L),
-        "highestStage" to p.highestStage.coerceIn(1L, 100L),
-        "clearedStages" to p.clearedStages.distinct().take(100),
-        "bossDefeatedStages" to p.bossDefeatedStages.distinct().take(25),
-        "ownedWeapons" to p.ownedWeapons.distinct().take(12).ifEmpty { listOf("RED9") },
-        "equippedWeapon" to p.equippedWeapon,
-        "weaponUpgrades" to p.weaponUpgrades,
-        "backpackTier" to p.backpackTier.coerceIn(1L, 4L),
-        "medkits" to p.medkits.coerceIn(0L, 500L),
-        "grenades" to p.grenades.coerceIn(0L, 500L),
-        "ammoReserve" to p.ammoReserve,
-        "scrap" to p.scrap.coerceIn(0L, 9999L),
-        "gunpowder" to p.gunpowder.coerceIn(0L, 9999L),
-        "herbs" to p.herbs.coerceIn(0L, 9999L),
-        "electronics" to p.electronics.coerceIn(0L, 9999L),
-        "rareParts" to p.rareParts.coerceIn(0L, 9999L),
-        "treasures" to p.treasures,
-        "achievements" to p.achievements.distinct().take(50),
-        "dailyStreak" to p.dailyStreak.coerceIn(0L, 3650L),
-        "lastDailyClaimDay" to p.lastDailyClaimDay.coerceAtLeast(0L),
-        "totalKills" to p.totalKills.coerceIn(0L, 10000000L),
-        "bossesDefeated" to p.bossesDefeated.coerceIn(0L, 100000L),
-        "pvpWins" to p.pvpWins.coerceIn(0L, 100000L),
-        "pvpScore" to p.pvpScore.coerceIn(0L, 10000000L),
-        "graphicsQuality" to p.graphicsQuality,
-        "soundEnabled" to p.soundEnabled,
-        "vibrationEnabled" to p.vibrationEnabled,
-        "language" to p.language,
-        "updatedAt" to FieldValue.serverTimestamp()
-    )
+    private fun toUpdatePayload(p: PlayerProfile, allowInitialPlayerId: Boolean = false): Map<String, Any> {
+        val map = mutableMapOf<String, Any>(
+            "displayName" to p.displayName.take(40).ifBlank { "Survivor" },
+            "photoUrl" to p.photoUrl.take(500),
+            "facebookId" to p.facebookId.take(64),
+            "authProviders" to p.authProviders.distinct().take(6),
+            "selectedGender" to p.selectedGender,
+            "selectedCharacter" to p.selectedCharacter,
+            "cash" to p.cash.coerceIn(0L, 99999999L),
+            "gems" to p.gems.coerceIn(0L, 9999999L),
+            "highestStage" to p.highestStage.coerceIn(1L, 400L),
+            "clearedStages" to p.clearedStages.distinct().take(400),
+            "bossDefeatedStages" to p.bossDefeatedStages.distinct().take(80),
+            "ownedWeapons" to p.ownedWeapons.distinct().take(12).ifEmpty { listOf("RED9") },
+            "equippedWeapon" to p.equippedWeapon,
+            "primaryWeaponSlot" to p.primaryWeaponSlot.ifBlank { p.equippedWeapon },
+            "secondaryWeaponSlot" to p.secondaryWeaponSlot,
+            "activeSlot" to p.activeSlot.coerceIn(1, 2).toLong(),
+            "weaponUpgrades" to p.weaponUpgrades,
+            "backpackTier" to p.backpackTier.coerceIn(1L, 4L),
+            "medkits" to p.medkits.coerceIn(0L, 500L),
+            "grenades" to p.grenades.coerceIn(0L, 500L),
+            "ammoReserve" to p.ammoReserve,
+            "scrap" to p.scrap.coerceIn(0L, 9999L),
+            "gunpowder" to p.gunpowder.coerceIn(0L, 9999L),
+            "herbs" to p.herbs.coerceIn(0L, 9999L),
+            "electronics" to p.electronics.coerceIn(0L, 9999L),
+            "rareParts" to p.rareParts.coerceIn(0L, 9999L),
+            "treasures" to p.treasures,
+            "achievements" to p.achievements.distinct().take(50),
+            "dailyStreak" to p.dailyStreak.coerceIn(0L, 3650L),
+            "lastDailyClaimDay" to p.lastDailyClaimDay.coerceAtLeast(0L),
+            "totalKills" to p.totalKills.coerceIn(0L, 10000000L),
+            "bossesDefeated" to p.bossesDefeated.coerceIn(0L, 100000L),
+            "pvpWins" to p.pvpWins.coerceIn(0L, 100000L),
+            "pvpScore" to p.pvpScore.coerceIn(0L, 10000000L),
+            "graphicsQuality" to p.graphicsQuality,
+            "soundEnabled" to p.soundEnabled,
+            "vibrationEnabled" to p.vibrationEnabled,
+            "language" to p.language,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        if (allowInitialPlayerId && p.playerId.isNotBlank()) {
+            map["playerId"] = p.playerId.take(24)
+        }
+        return map
+    }
 }

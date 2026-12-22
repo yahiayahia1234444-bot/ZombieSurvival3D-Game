@@ -28,6 +28,8 @@ const DATA_DIR = path.resolve(process.env.DATA_DIR || path.join(__dirname, "data
 const STATE_FILE = path.resolve(DATA_DIR, "state.json");
 const DISCONNECT_GRACE_MS = parseInt(process.env.DISCONNECT_GRACE_MS || "20000", 10);
 const TICK_INTERVAL_MS = parseInt(process.env.TICK_INTERVAL_MS || "250", 10);
+const FACEBOOK_APP_ID = (process.env.FACEBOOK_APP_ID || "").trim();
+const FACEBOOK_APP_SECRET = (process.env.FACEBOOK_APP_SECRET || "").trim();
 const RATE_LIMIT_WINDOW_MS = 1000;
 const RATE_LIMIT_MAX_MSGS = 45;
 const WORLD_MIN_X = -320;
@@ -35,7 +37,7 @@ const WORLD_MAX_X = 440;
 const WORLD_MIN_Z = -320;
 const WORLD_MAX_Z = 320;
 const MAX_ROOM_PLAYERS = 4;
-const MAX_STAGE = 40;
+const MAX_STAGE = 400;
 
 const REGIONS = ["eu-west", "us-east", "me-central", "ap-south"];
 
@@ -143,14 +145,100 @@ function makeCode(len = 6) {
   return out;
 }
 
+function generateStablePlayerId(seed) {
+  const digest = crypto.createHash("sha256").update(String(seed), "utf8").digest();
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  let out = "ZS-";
+  for (let i = 0; i < 8; i++) {
+    out += chars[digest[i] % chars.length];
+  }
+  return out;
+}
+
+function sanitizePhotoUrl(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim().slice(0, 500);
+  if (!trimmed) return "";
+  return /^https:\/\/[^\s<>]+$/i.test(trimmed) ? trimmed : "";
+}
+
+/**
+ * Verifies a Meta Facebook OAuth user access token strictly server-side using
+ * Graph API `debug_token` and `/me`. Requires FACEBOOK_APP_ID and FACEBOOK_APP_SECRET
+ * in environment variables (never hardcoded or shipped to client apps).
+ */
+async function verifyFacebookAccessToken(accessToken, fetchFn, appId, appSecret) {
+  if (!appId || !appSecret) {
+    return {
+      ok: false,
+      code: "FB_NOT_CONFIGURED",
+      message: "Server FACEBOOK_APP_ID / FACEBOOK_APP_SECRET are not configured.",
+    };
+  }
+  if (typeof accessToken !== "string" || accessToken.trim().length < 20) {
+    return { ok: false, code: "FB_INVALID_TOKEN", message: "Invalid Facebook access token." };
+  }
+  if (typeof fetchFn !== "function") {
+    return { ok: false, code: "FB_FETCH_UNAVAILABLE", message: "HTTP fetch unavailable on server runtime." };
+  }
+  try {
+    const appAccessToken = `${appId}|${appSecret}`;
+    const debugUrl =
+      `https://graph.facebook.com/debug_token?input_token=${encodeURIComponent(accessToken.trim())}` +
+      `&access_token=${encodeURIComponent(appAccessToken)}`;
+    const debugRes = await fetchFn(debugUrl);
+    if (!debugRes || !debugRes.ok) {
+      return { ok: false, code: "FB_VERIFY_FAILED", message: "Meta debug_token verification failed." };
+    }
+    const debugJson = await debugRes.json();
+    const debugData = debugJson && debugJson.data;
+    if (!debugData || !debugData.is_valid || String(debugData.app_id) !== String(appId)) {
+      return { ok: false, code: "FB_TOKEN_INVALID", message: "Facebook token is invalid, expired, or for a different app." };
+    }
+    const fbUserId = sanitizeText(String(debugData.user_id || ""), "", 64);
+    if (!fbUserId || !/^[0-9]+$/.test(fbUserId)) {
+      return { ok: false, code: "FB_BAD_USER_ID", message: "Invalid Facebook user ID returned by Meta." };
+    }
+
+    const meUrl =
+      `https://graph.facebook.com/me?fields=id,name,picture.type(large)` +
+      `&access_token=${encodeURIComponent(accessToken.trim())}`;
+    const meRes = await fetchFn(meUrl);
+    if (!meRes || !meRes.ok) {
+      return { ok: false, code: "FB_PROFILE_FAILED", message: "Could not read authorized Facebook profile." };
+    }
+    const meJson = await meRes.json();
+    if (String(meJson.id || "") !== fbUserId) {
+      return { ok: false, code: "FB_USER_MISMATCH", message: "Facebook token user mismatch." };
+    }
+    const name = sanitizeText(meJson.name, "Survivor", 40);
+    const photoUrl = sanitizePhotoUrl(meJson.picture && meJson.picture.data && meJson.picture.data.url);
+    return { ok: true, facebookId: fbUserId, name, photoUrl };
+  } catch (err) {
+    return { ok: false, code: "FB_VERIFY_ERROR", message: err.message || "Facebook verification error." };
+  }
+}
+
 function createServerApp(options = {}) {
   const persistEnabled = options.persist !== false;
   const tickIntervalMs = options.tickIntervalMs ?? TICK_INTERVAL_MS;
   const disconnectGraceMs = options.disconnectGraceMs ?? DISCONNECT_GRACE_MS;
+  const fetchFn = options.fetchFn || globalThis.fetch;
+  const fbAppId = options.facebookAppId ?? FACEBOOK_APP_ID;
+  const fbAppSecret = options.facebookAppSecret ?? FACEBOOK_APP_SECRET;
 
   const rooms = new Map();
   const inviteIndex = new Map(); // inviteCode -> roomId
   const friendCodeIndex = new Map(); // friendCode -> uid
+  const playerIdIndex = new Map(); // playerId -> uid
+  const facebookIndex = new Map(); // facebookId -> uid
+  const onlineSockets = new Map(); // uid -> ws
+  const userCurrentRoom = new Map(); // uid -> roomId
+  const pendingInvites = new Map(); // inviteId -> { id, fromUid, toUid, roomId, inviteCode, mode, stage, createdAt }
+  const matchmakeQueues = {
+    COOP: [], // [{ uid, ws, stage, weaponId, name }]
+    PVP: [],
+  };
   const ledgers = new Map(); // uid -> ledger
   const disconnectTimers = new Map(); // `${roomId}:${uid}` -> Timeout
   let nextZombieId = 1;
@@ -160,10 +248,19 @@ function createServerApp(options = {}) {
       let fc = makeCode(6);
       while (friendCodeIndex.has(fc)) fc = makeCode(6);
       friendCodeIndex.set(fc, uid);
+      const pid = generateStablePlayerId(uid);
+      playerIdIndex.set(pid, uid);
       ledgers.set(uid, {
         uid,
+        playerId: pid,
+        displayName: "Survivor",
+        photoUrl: "",
+        facebookId: "",
+        authProviders: new Set(),
         friendCode: fc,
         friends: new Set(),
+        incomingRequests: new Set(),
+        outgoingRequests: new Set(),
         selectedCharacter: "FARES_TACTICAL",
         cash: 500,
         gems: 5,
@@ -173,7 +270,60 @@ function createServerApp(options = {}) {
         clearedStages: new Set(),
       });
     }
-    return ledgers.get(uid);
+    const l = ledgers.get(uid);
+    if (l.playerId && !playerIdIndex.has(l.playerId)) playerIdIndex.set(l.playerId, uid);
+    return l;
+  }
+
+  function presenceStatusFor(uid) {
+    if (!onlineSockets.has(uid)) return "OFFLINE";
+    const rid = userCurrentRoom.get(uid);
+    if (rid && rooms.has(rid)) {
+      return rooms.get(rid).status === "PLAYING" ? "IN_MATCH" : "IN_ROOM";
+    }
+    return "ONLINE";
+  }
+
+  function buildFriendsPayload(ledger) {
+    const friendsList = Array.from(ledger.friends)
+      .map((fUid) => {
+        const fl = ledgers.get(fUid);
+        if (!fl) return null;
+        return {
+          uid: fl.uid,
+          playerId: fl.playerId,
+          displayName: fl.displayName,
+          status: presenceStatusFor(fl.uid),
+        };
+      })
+      .filter(Boolean);
+    const incoming = Array.from(ledger.incomingRequests)
+      .map((rUid) => {
+        const rl = ledgers.get(rUid);
+        if (!rl) return null;
+        return { uid: rl.uid, playerId: rl.playerId, displayName: rl.displayName };
+      })
+      .filter(Boolean);
+    const outgoing = Array.from(ledger.outgoingRequests)
+      .map((rUid) => {
+        const rl = ledgers.get(rUid);
+        if (!rl) return null;
+        return { uid: rl.uid, playerId: rl.playerId, displayName: rl.displayName };
+      })
+      .filter(Boolean);
+    return {
+      friends: friendsList,
+      friendUids: Array.from(ledger.friends),
+      incomingRequests: incoming,
+      outgoingRequests: outgoing,
+    };
+  }
+
+  function sendFriendsUpdate(uid) {
+    const ws = onlineSockets.get(uid);
+    const l = ledgers.get(uid);
+    if (!ws || !l) return;
+    send(ws, { type: "friends_update", ...buildFriendsPayload(l) });
   }
 
   function loadState() {
@@ -186,10 +336,21 @@ function createServerApp(options = {}) {
         if (!cleanUid) continue;
         const fc = sanitizeText(data.friendCode, makeCode(6), 8);
         friendCodeIndex.set(fc, cleanUid);
+        const fbId = sanitizeText(data.facebookId || "", "", 64);
+        if (fbId) facebookIndex.set(fbId, cleanUid);
+        const pid = sanitizeText(data.playerId, generateStablePlayerId(cleanUid), 24);
+        playerIdIndex.set(pid, cleanUid);
         ledgers.set(cleanUid, {
           uid: cleanUid,
+          playerId: pid,
+          displayName: sanitizeText(data.displayName, "Survivor", 40),
+          photoUrl: sanitizePhotoUrl(data.photoUrl),
+          facebookId: fbId,
+          authProviders: new Set(Array.isArray(data.authProviders) ? data.authProviders.slice(0, 6) : []),
           friendCode: fc,
           friends: new Set(Array.isArray(data.friends) ? data.friends : []),
+          incomingRequests: new Set(Array.isArray(data.incomingRequests) ? data.incomingRequests : []),
+          outgoingRequests: new Set(Array.isArray(data.outgoingRequests) ? data.outgoingRequests : []),
           selectedCharacter: VALID_CHARACTERS.has(data.selectedCharacter) ? data.selectedCharacter : "FARES_TACTICAL",
           cash: Math.max(0, Number(data.cash) || 0),
           gems: Math.max(0, Number(data.gems) || 0),
@@ -219,8 +380,15 @@ function createServerApp(options = {}) {
         const out = { ledgers: {} };
         for (const [uid, l] of ledgers.entries()) {
           out.ledgers[uid] = {
+            playerId: l.playerId,
+            displayName: l.displayName,
+            photoUrl: l.photoUrl,
+            facebookId: l.facebookId,
+            authProviders: Array.from(l.authProviders),
             friendCode: l.friendCode,
             friends: Array.from(l.friends),
+            incomingRequests: Array.from(l.incomingRequests),
+            outgoingRequests: Array.from(l.outgoingRequests),
             selectedCharacter: l.selectedCharacter,
             cash: l.cash,
             gems: l.gems,
@@ -310,6 +478,7 @@ function createServerApp(options = {}) {
       disconnectTimers.delete(key);
     }
     room.players.delete(uid);
+    if (userCurrentRoom.get(uid) === room.id) userCurrentRoom.delete(uid);
     if (room.players.size === 0) {
       inviteIndex.delete(room.inviteCode);
       rooms.delete(room.id);
@@ -380,6 +549,11 @@ function createServerApp(options = {}) {
     const dt = tickIntervalMs / 1000;
     for (const room of rooms.values()) {
       if (room.status !== "PLAYING" || room.players.size === 0) continue;
+      if (room.mode === "PVP") {
+        // PvP matches strictly contain ZERO zombies
+        if (room.zombies.length > 0) room.zombies = [];
+        continue;
+      }
       if (room.mode === "COOP" && room.zombies.length < 6) {
         const isBossWave = room.stage % 5 === 0 && room.zombies.length === 0;
         spawnRoomZombie(room, isBossWave);
@@ -413,7 +587,36 @@ function createServerApp(options = {}) {
     let msgWindowStart = Date.now();
     let msgCount = 0;
 
-    ws.on("message", (buffer) => {
+    function sendAuthOk(ws, ledger, extra = {}) {
+      onlineSockets.set(ledger.uid, ws);
+      const token = signSessionToken(ledger.uid);
+      const friendsPayload = buildFriendsPayload(ledger);
+      send(ws, {
+        type: "auth_ok",
+        uid: ledger.uid,
+        playerId: ledger.playerId,
+        displayName: ledger.displayName,
+        photoUrl: ledger.photoUrl,
+        facebookId: ledger.facebookId,
+        authProviders: Array.from(ledger.authProviders),
+        sessionToken: token,
+        friendCode: ledger.friendCode,
+        friends: friendsPayload.friendUids,
+        friendsList: friendsPayload.friends,
+        incomingRequests: friendsPayload.incomingRequests,
+        outgoingRequests: friendsPayload.outgoingRequests,
+        regions: REGIONS,
+        selectedCharacter: ledger.selectedCharacter,
+        cash: ledger.cash,
+        gems: ledger.gems,
+        highestStage: ledger.highestStage,
+        ownedWeapons: Array.from(ledger.ownedWeapons),
+        upgrades: ledger.upgrades,
+        ...extra,
+      });
+    }
+
+    ws.on("message", async (buffer) => {
       const now = Date.now();
       if (now - msgWindowStart > RATE_LIMIT_WINDOW_MS) {
         msgWindowStart = now;
@@ -459,22 +662,48 @@ function createServerApp(options = {}) {
         if (VALID_CHARACTERS.has(msg.selectedCharacter)) {
           ledger.selectedCharacter = msg.selectedCharacter;
         }
-        const token = signSessionToken(sessionUid);
+        if (typeof msg.displayName === "string" && msg.displayName.trim()) {
+          ledger.displayName = sanitizeText(msg.displayName, ledger.displayName, 40);
+        }
+        if (typeof msg.photoUrl === "string" && msg.photoUrl.trim()) {
+          const cleanPhoto = sanitizePhotoUrl(msg.photoUrl);
+          if (cleanPhoto) ledger.photoUrl = cleanPhoto;
+        }
+        if (Array.isArray(msg.providers)) {
+          for (const pr of msg.providers.slice(0, 6)) {
+            if (typeof pr === "string" && pr.trim()) ledger.authProviders.add(pr.trim().slice(0, 32));
+          }
+        }
         scheduleSave();
-        send(ws, {
-          type: "auth_ok",
-          uid: sessionUid,
-          sessionToken: token,
-          friendCode: ledger.friendCode,
-          friends: Array.from(ledger.friends),
-          regions: REGIONS,
-          selectedCharacter: ledger.selectedCharacter,
-          cash: ledger.cash,
-          gems: ledger.gems,
-          highestStage: ledger.highestStage,
-          ownedWeapons: Array.from(ledger.ownedWeapons),
-          upgrades: ledger.upgrades,
-        });
+        sendAuthOk(ws, ledger);
+        return;
+      }
+
+      if (msg.type === "auth_facebook") {
+        const verified = await verifyFacebookAccessToken(msg.accessToken, fetchFn, fbAppId, fbAppSecret);
+        if (!verified.ok) {
+          send(ws, { type: "auth_error", code: verified.code, message: verified.message });
+          return;
+        }
+        const existingUid = facebookIndex.get(verified.facebookId);
+        const uid = existingUid || sanitizeUid(`fb_${verified.facebookId}`);
+        const isNewAccount = !existingUid && !ledgers.has(uid);
+        sessionUid = uid;
+        const ledger = ensureLedger(uid);
+        ledger.facebookId = verified.facebookId;
+        facebookIndex.set(verified.facebookId, uid);
+        ledger.authProviders.add("facebook.com");
+        if (isNewAccount || ledger.displayName === "Survivor") {
+          ledger.displayName = verified.name;
+        }
+        if (verified.photoUrl) {
+          ledger.photoUrl = verified.photoUrl;
+        }
+        if (VALID_CHARACTERS.has(msg.selectedCharacter)) {
+          ledger.selectedCharacter = msg.selectedCharacter;
+        }
+        scheduleSave();
+        sendAuthOk(ws, ledger, { isNewAccount });
         return;
       }
 
@@ -483,6 +712,38 @@ function createServerApp(options = {}) {
         return;
       }
       const ledger = ensureLedger(sessionUid);
+
+      if (msg.type === "link_facebook") {
+        const verified = await verifyFacebookAccessToken(msg.accessToken, fetchFn, fbAppId, fbAppSecret);
+        if (!verified.ok) {
+          send(ws, { type: "tx_rejected", code: verified.code, reason: verified.message });
+          return;
+        }
+        const boundUid = facebookIndex.get(verified.facebookId);
+        if (boundUid && boundUid !== sessionUid) {
+          send(ws, {
+            type: "tx_rejected",
+            code: "FB_ALREADY_LINKED",
+            reason: "This Facebook account is already linked to another player.",
+          });
+          return;
+        }
+        ledger.facebookId = verified.facebookId;
+        facebookIndex.set(verified.facebookId, sessionUid);
+        ledger.authProviders.add("facebook.com");
+        if (ledger.displayName === "Survivor") ledger.displayName = verified.name;
+        if (verified.photoUrl && !ledger.photoUrl) ledger.photoUrl = verified.photoUrl;
+        scheduleSave();
+        send(ws, {
+          type: "account_linked",
+          provider: "facebook.com",
+          playerId: ledger.playerId,
+          facebookId: ledger.facebookId,
+          photoUrl: ledger.photoUrl,
+          authProviders: Array.from(ledger.authProviders),
+        });
+        return;
+      }
 
       if (msg.type === "list_rooms") {
         const regionFilter = REGIONS.includes(msg.region) ? msg.region : null;
@@ -494,16 +755,238 @@ function createServerApp(options = {}) {
       }
 
       if (msg.type === "add_friend") {
-        const code = sanitizeText(msg.friendCode, "", 10).toUpperCase();
-        const targetUid = friendCodeIndex.get(code);
+        const code = sanitizeText(msg.friendCode, "", 16).toUpperCase();
+        const targetUid = friendCodeIndex.get(code) || playerIdIndex.get(code);
         if (!targetUid || targetUid === sessionUid) {
-          send(ws, { type: "tx_rejected", reason: "Friend code not found" });
+          send(ws, { type: "tx_rejected", reason: "Friend code or Player ID not found" });
           return;
         }
         ledger.friends.add(targetUid);
         ensureLedger(targetUid).friends.add(sessionUid);
         scheduleSave();
-        send(ws, { type: "friend_added", friendUid: targetUid, friends: Array.from(ledger.friends) });
+        send(ws, { type: "friend_added", friendUid: targetUid, ...buildFriendsPayload(ledger), friends: Array.from(ledger.friends) });
+        sendFriendsUpdate(targetUid);
+        return;
+      }
+
+      if (msg.type === "list_friends") {
+        send(ws, { type: "friends_update", ...buildFriendsPayload(ledger) });
+        return;
+      }
+
+      if (msg.type === "send_friend_request") {
+        const pid = sanitizeText(msg.targetPlayerId || msg.playerId, "", 24).toUpperCase();
+        const targetUid = playerIdIndex.get(pid) || friendCodeIndex.get(pid);
+        if (!targetUid) {
+          send(ws, { type: "tx_rejected", code: "PLAYER_NOT_FOUND", reason: "No player found with that Player ID" });
+          return;
+        }
+        if (targetUid === sessionUid) {
+          send(ws, { type: "tx_rejected", code: "SELF_REQUEST", reason: "Cannot send a friend request to yourself" });
+          return;
+        }
+        if (ledger.friends.has(targetUid)) {
+          send(ws, { type: "tx_rejected", code: "ALREADY_FRIENDS", reason: "Already friends" });
+          return;
+        }
+        const targetLedger = ensureLedger(targetUid);
+        ledger.outgoingRequests.add(targetUid);
+        targetLedger.incomingRequests.add(sessionUid);
+        scheduleSave();
+        send(ws, { type: "friend_request_sent", targetPlayerId: targetLedger.playerId, ...buildFriendsPayload(ledger) });
+        sendFriendsUpdate(targetUid);
+        return;
+      }
+
+      if (msg.type === "accept_friend_request") {
+        const targetUid = sanitizeUid(msg.fromUid) || playerIdIndex.get(sanitizeText(msg.fromPlayerId, "", 24).toUpperCase());
+        if (!targetUid || !ledger.incomingRequests.has(targetUid)) {
+          send(ws, { type: "tx_rejected", reason: "Friend request not found" });
+          return;
+        }
+        const fromLedger = ensureLedger(targetUid);
+        ledger.incomingRequests.delete(targetUid);
+        fromLedger.outgoingRequests.delete(sessionUid);
+        ledger.friends.add(targetUid);
+        fromLedger.friends.add(sessionUid);
+        scheduleSave();
+        send(ws, { type: "friends_update", ...buildFriendsPayload(ledger) });
+        sendFriendsUpdate(targetUid);
+        return;
+      }
+
+      if (msg.type === "reject_friend_request") {
+        const targetUid = sanitizeUid(msg.fromUid) || playerIdIndex.get(sanitizeText(msg.fromPlayerId, "", 24).toUpperCase());
+        if (!targetUid || !ledger.incomingRequests.has(targetUid)) {
+          send(ws, { type: "tx_rejected", reason: "Friend request not found" });
+          return;
+        }
+        const fromLedger = ensureLedger(targetUid);
+        ledger.incomingRequests.delete(targetUid);
+        fromLedger.outgoingRequests.delete(sessionUid);
+        scheduleSave();
+        send(ws, { type: "friends_update", ...buildFriendsPayload(ledger) });
+        sendFriendsUpdate(targetUid);
+        return;
+      }
+
+      if (msg.type === "remove_friend") {
+        const targetUid = sanitizeUid(msg.friendUid) || playerIdIndex.get(sanitizeText(msg.playerId, "", 24).toUpperCase());
+        if (!targetUid || !ledger.friends.has(targetUid)) {
+          send(ws, { type: "tx_rejected", reason: "Friend not found" });
+          return;
+        }
+        ledger.friends.delete(targetUid);
+        ensureLedger(targetUid).friends.delete(sessionUid);
+        scheduleSave();
+        send(ws, { type: "friends_update", ...buildFriendsPayload(ledger) });
+        sendFriendsUpdate(targetUid);
+        return;
+      }
+
+      if (msg.type === "invite_friend") {
+        const targetUid = sanitizeUid(msg.targetUid) || playerIdIndex.get(sanitizeText(msg.targetPlayerId, "", 24).toUpperCase());
+        if (!targetUid || !ledger.friends.has(targetUid)) {
+          send(ws, { type: "tx_rejected", code: "NOT_FRIEND", reason: "Target player is not in your friends list" });
+          return;
+        }
+        if (!currentRoomId || !rooms.has(currentRoomId)) {
+          send(ws, { type: "tx_rejected", code: "NO_ACTIVE_ROOM", reason: "Create or join a room before inviting a friend" });
+          return;
+        }
+        const targetWs = onlineSockets.get(targetUid);
+        if (!targetWs || targetWs.readyState !== 1) {
+          send(ws, { type: "tx_rejected", code: "FRIEND_OFFLINE", reason: "Friend is currently offline" });
+          return;
+        }
+        const room = rooms.get(currentRoomId);
+        const inviteId = `inv_${crypto.randomBytes(4).toString("hex")}`;
+        const invite = {
+          inviteId,
+          fromUid: sessionUid,
+          fromPlayerId: ledger.playerId,
+          fromName: ledger.displayName,
+          toUid: targetUid,
+          roomId: room.id,
+          inviteCode: room.inviteCode,
+          mode: room.mode,
+          stage: room.stage,
+          createdAt: now,
+        };
+        pendingInvites.set(inviteId, invite);
+        send(targetWs, { type: "room_invite_received", ...invite });
+        send(ws, { type: "invite_sent", inviteId, toPlayerId: ensureLedger(targetUid).playerId, inviteCode: room.inviteCode });
+        return;
+      }
+
+      if (msg.type === "respond_invite") {
+        const inviteId = sanitizeText(msg.inviteId, "", 40);
+        const invite = pendingInvites.get(inviteId);
+        if (!invite || invite.toUid !== sessionUid) {
+          send(ws, { type: "tx_rejected", reason: "Invite not found or expired" });
+          return;
+        }
+        pendingInvites.delete(inviteId);
+        if (!msg.accept) {
+          const senderWs = onlineSockets.get(invite.fromUid);
+          if (senderWs) send(senderWs, { type: "invite_declined", inviteId, byName: ledger.displayName });
+          send(ws, { type: "invite_response_ok", inviteId, accepted: false });
+          return;
+        }
+        const room = rooms.get(invite.roomId);
+        if (!room || room.players.size >= MAX_ROOM_PLAYERS) {
+          send(ws, { type: "tx_rejected", reason: "Room is no longer available or full" });
+          return;
+        }
+        if (currentRoomId && rooms.has(currentRoomId)) {
+          removePlayerFromRoom(rooms.get(currentRoomId), sessionUid);
+        }
+        currentRoomId = room.id;
+        userCurrentRoom.set(sessionUid, room.id);
+        const weaponId = ledger.ownedWeapons.has(msg.weaponId) ? msg.weaponId : "RED9";
+        const idx = room.players.size;
+        room.players.set(sessionUid, {
+          uid: sessionUid,
+          playerId: ledger.playerId,
+          name: ledger.displayName,
+          photoUrl: ledger.photoUrl,
+          characterId: ledger.selectedCharacter,
+          weaponId,
+          teamIndex: idx,
+          team: room.pvpFormat === "TEAM" && idx % 2 === 1 ? "B" : "A",
+          x: 0, y: 0, z: 0, yaw: 0, hp: 100, score: 0, connected: true, lastMoveAt: now, ws,
+        });
+        broadcast(room, roomSnapshot(room));
+        return;
+      }
+
+      if (msg.type === "matchmake") {
+        const mode = msg.mode === "PVP" ? "PVP" : "COOP";
+        const queue = matchmakeQueues[mode];
+        // Remove stale entries for this user
+        for (let i = queue.length - 1; i >= 0; i--) {
+          if (queue[i].uid === sessionUid || queue[i].ws.readyState !== 1) queue.splice(i, 1);
+        }
+        if (msg.cancel) {
+          send(ws, { type: "matchmake_status", mode, status: "CANCELLED", queueSize: queue.length });
+          return;
+        }
+        const opponent = queue.shift();
+        if (opponent && opponent.uid !== sessionUid) {
+          const room = createRoom({
+            region: msg.region || REGIONS[0],
+            mode,
+            pvpFormat: "SOLO",
+            stage: mode === "PVP" ? 1 : clamp(parseInt(msg.stage || "1", 10), 1, MAX_STAGE),
+            hostUid: opponent.uid,
+          });
+          const oppLedger = ensureLedger(opponent.uid);
+          const p1Weapon = oppLedger.ownedWeapons.has(opponent.weaponId) ? opponent.weaponId : "RED9";
+          const p2Weapon = ledger.ownedWeapons.has(msg.weaponId) ? msg.weaponId : "RED9";
+          room.players.set(opponent.uid, {
+            uid: opponent.uid,
+            playerId: oppLedger.playerId,
+            name: opponent.name || oppLedger.displayName,
+            photoUrl: oppLedger.photoUrl,
+            characterId: oppLedger.selectedCharacter,
+            weaponId: p1Weapon,
+            teamIndex: 0, team: "A",
+            x: mode === "PVP" ? -8 : 0, y: 0, z: 0, yaw: 0, hp: 100, score: 0,
+            connected: true, lastMoveAt: now, ws: opponent.ws,
+          });
+          room.players.set(sessionUid, {
+            uid: sessionUid,
+            playerId: ledger.playerId,
+            name: sanitizeText(msg.name, ledger.displayName, 32),
+            photoUrl: ledger.photoUrl,
+            characterId: ledger.selectedCharacter,
+            weaponId: p2Weapon,
+            teamIndex: 1, team: mode === "PVP" ? "B" : "A",
+            x: mode === "PVP" ? 8 : 2, y: 0, z: 0, yaw: 180, hp: 100, score: 0,
+            connected: true, lastMoveAt: now, ws,
+          });
+          userCurrentRoom.set(opponent.uid, room.id);
+          userCurrentRoom.set(sessionUid, room.id);
+          currentRoomId = room.id;
+          room.status = "PLAYING";
+          if (mode === "COOP") {
+            for (let i = 0; i < 4; i++) spawnRoomZombie(room, false);
+          } else {
+            room.zombies = [];
+          }
+          broadcast(room, roomSnapshot(room));
+          send(opponent.ws, { type: "matchmake_status", mode, status: "MATCHED", roomId: room.id, inviteCode: room.inviteCode });
+          send(ws, { type: "matchmake_status", mode, status: "MATCHED", roomId: room.id, inviteCode: room.inviteCode });
+        } else {
+          queue.push({
+            uid: sessionUid,
+            ws,
+            stage: clamp(parseInt(msg.stage || "1", 10), 1, MAX_STAGE),
+            weaponId: ledger.ownedWeapons.has(msg.weaponId) ? msg.weaponId : "RED9",
+            name: sanitizeText(msg.name, ledger.displayName, 32),
+          });
+          send(ws, { type: "matchmake_status", mode, status: "QUEUED", queueSize: queue.length });
+        }
         return;
       }
 
@@ -599,12 +1082,15 @@ function createServerApp(options = {}) {
           disconnectTimers.delete(timerKey);
         }
         currentRoomId = room.id;
+        userCurrentRoom.set(sessionUid, room.id);
         const existing = room.players.get(sessionUid);
         const weaponId = ledger.ownedWeapons.has(msg.weaponId) ? msg.weaponId : "RED9";
         const idx = existing ? existing.teamIndex : room.players.size;
         room.players.set(sessionUid, {
           uid: sessionUid,
-          name: sanitizeText(msg.name, existing?.name || "Survivor", 32),
+          playerId: ledger.playerId,
+          name: sanitizeText(msg.name, existing?.name || ledger.displayName || "Survivor", 32),
+          photoUrl: ledger.photoUrl,
           characterId: ledger.selectedCharacter,
           weaponId,
           teamIndex: idx,
@@ -630,7 +1116,9 @@ function createServerApp(options = {}) {
           return;
         }
         room.status = "PLAYING";
-        if (room.mode === "COOP" && room.zombies.length === 0) {
+        if (room.mode === "PVP") {
+          room.zombies = [];
+        } else if (room.mode === "COOP" && room.zombies.length === 0) {
           for (let i = 0; i < 4; i++) spawnRoomZombie(room, false);
         }
         broadcast(room, roomSnapshot(room));
@@ -743,6 +1231,15 @@ function createServerApp(options = {}) {
     });
 
     ws.on("close", () => {
+      if (sessionUid && onlineSockets.get(sessionUid) === ws) {
+        onlineSockets.delete(sessionUid);
+      }
+      for (const mode of ["COOP", "PVP"]) {
+        const q = matchmakeQueues[mode];
+        for (let i = q.length - 1; i >= 0; i--) {
+          if (q[i].ws === ws) q.splice(i, 1);
+        }
+      }
       if (!currentRoomId || !rooms.has(currentRoomId) || !sessionUid) return;
       const room = rooms.get(currentRoomId);
       const player = room.players.get(sessionUid);
@@ -783,4 +1280,11 @@ if (require.main === module) {
   });
 }
 
-module.exports = { createServerApp, WEAPON_PRICES, UPGRADE_BASE_COSTS, REGIONS };
+module.exports = {
+  createServerApp,
+  verifyFacebookAccessToken,
+  generateStablePlayerId,
+  WEAPON_PRICES,
+  UPGRADE_BASE_COSTS,
+  REGIONS,
+};

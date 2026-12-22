@@ -4,14 +4,17 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.GameServerClient
+import com.example.data.LocalSaveStore
 import com.example.data.OnlineRoomRepository
 import com.example.data.PlayerRepository
+import com.example.data.generateStablePlayerId
 import com.example.engine.GameSimulation
 import com.example.engine.HudSnapshot
 import com.example.engine.SimMatchSummary
 import com.example.engine.SoundEngine
 import com.example.game.model.AppLanguage
 import com.example.game.model.BackpackTier
+import com.example.game.model.CampaignCatalog
 import com.example.game.model.CharacterPreset
 import com.example.game.model.ControlAndGraphicsSettings
 import com.example.game.model.CraftRecipeId
@@ -45,11 +48,16 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 class GameViewModel(
-    private val playerRepo: PlayerRepository,
-    private val roomRepo: OnlineRoomRepository,
+    private val playerRepo: PlayerRepository?,
+    private val roomRepo: OnlineRoomRepository?,
     private val deviceSettingsStore: DeviceSettingsStore,
+    private val localSaveStore: LocalSaveStore? = null,
+    val offlineMode: Boolean = false,
     val currentUserId: String,
-    initialDisplayName: String
+    initialDisplayName: String,
+    initialPhotoUrl: String = "",
+    initialProviders: List<String> = emptyList(),
+    initialFacebookId: String = ""
 ) : ViewModel() {
 
     val deviceCapabilities: DeviceCapabilities = deviceSettingsStore.capabilities
@@ -87,47 +95,95 @@ class GameViewModel(
     private var activeRoomJob: Job? = null
     private var roomSyncJob: Job? = null
     private var lastProcessedEventIds = mutableSetOf<String>()
-    private var latestProfile: PlayerProfile = PlayerProfile(userId = currentUserId, displayName = initialDisplayName)
+    private var latestProfile: PlayerProfile = (localSaveStore?.load(currentUserId) ?: PlayerProfile(
+        userId = currentUserId,
+        playerId = generateStablePlayerId(currentUserId),
+        displayName = initialDisplayName,
+        photoUrl = initialPhotoUrl,
+        facebookId = initialFacebookId,
+        authProviders = initialProviders
+    )).let { loaded ->
+        if (loaded.playerId.isBlank()) loaded.copy(playerId = generateStablePlayerId(currentUserId)) else loaded
+    }
 
-    val profileState: StateFlow<UiState<PlayerProfile>> = playerRepo.observeProfile(currentUserId)
-        .map<PlayerProfile?, UiState<PlayerProfile>> { prof ->
-            if (prof != null) {
-                latestProfile = prof
-                soundEngine.enabled = prof.soundEnabled
-                UiState.Success(prof)
-            } else {
-                UiState.Success(latestProfile)
+    private val _offlineProfileState = MutableStateFlow<UiState<PlayerProfile>>(UiState.Success(latestProfile))
+
+    val profileState: StateFlow<UiState<PlayerProfile>> = if (offlineMode || playerRepo == null) {
+        _offlineProfileState.asStateFlow()
+    } else {
+        playerRepo.observeProfile(currentUserId)
+            .map<PlayerProfile?, UiState<PlayerProfile>> { prof ->
+                if (prof != null) {
+                    latestProfile = prof
+                    localSaveStore?.save(prof, pendingSync = false)
+                    soundEngine.enabled = prof.soundEnabled
+                    UiState.Success(prof)
+                } else {
+                    UiState.Success(latestProfile)
+                }
             }
-        }
-        .catch { error ->
-            val fsError = generateSequence(error) { it.cause }
-                .filterIsInstance<FirebaseFirestoreException>()
-                .firstOrNull()
-            if (fsError == null && error is CancellationException) throw error
-            Log.w(TAG, "Profile observe error", fsError ?: error)
-            emit(UiState.Error((fsError ?: error).message ?: "Failed to load cloud profile"))
-        }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000L),
-            initialValue = UiState.Loading
-        )
+            .catch { error ->
+                val fsError = generateSequence(error) { it.cause }
+                    .filterIsInstance<FirebaseFirestoreException>()
+                    .firstOrNull()
+                if (fsError == null && error is CancellationException) throw error
+                Log.w(TAG, "Profile observe error (falling back to local save)", fsError ?: error)
+                val cached = localSaveStore?.load(currentUserId)
+                if (cached != null) {
+                    latestProfile = cached
+                    emit(UiState.Success(cached))
+                } else {
+                    emit(UiState.Error((fsError ?: error).message ?: "Failed to load cloud profile"))
+                }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000L),
+                initialValue = UiState.Loading
+            )
+    }
 
     init {
         simulation.onPvpHit = { targetUid, damage ->
             val room = _onlineState.value.activeRoom
-            if (room != null && room.mode == "PVP") {
+            if (room != null && room.mode == "PVP" && roomRepo != null) {
                 viewModelScope.launch {
                     roomRepo.sendRoomEvent(room, "PVP_HIT", targetUid, damage)
                 }
             }
         }
-        viewModelScope.launch {
-            val res = playerRepo.ensureProfile(currentUserId, initialDisplayName)
-            res.onSuccess { latestProfile = it }
-                .onFailure { emitToast("تعذر مزامنة الملف السحابي: ${it.localizedMessage}", isError = true) }
+        if (offlineMode || playerRepo == null) {
+            localSaveStore?.save(latestProfile, pendingSync = true)
+            soundEngine.enabled = latestProfile.soundEnabled
+            _onlineState.update {
+                it.copy(connected = false, error = "وضع اللعب الفردي بدون إنترنت (Solo Offline)")
+            }
+        } else {
+            viewModelScope.launch {
+                val res = playerRepo.ensureProfile(
+                    userId = currentUserId,
+                    defaultName = initialDisplayName,
+                    defaultPhotoUrl = initialPhotoUrl,
+                    providers = initialProviders,
+                    facebookId = initialFacebookId
+                )
+                res.onSuccess { cloud ->
+                    val localPending = localSaveStore?.takeIf { it.hasPendingSync(currentUserId) }?.load(currentUserId)
+                    if (localPending != null) {
+                        val merged = LocalSaveStore.mergeOfflineAndCloud(localPending, cloud)
+                        latestProfile = merged
+                        playerRepo.updateProfile(merged)
+                        localSaveStore.save(merged, pendingSync = false)
+                    } else {
+                        latestProfile = cloud
+                        localSaveStore?.save(cloud, pendingSync = false)
+                    }
+                }.onFailure {
+                    emitToast("تعذر مزامنة الملف السحابي — يعمل بالحفظ المحلي مؤقتاً", isError = true)
+                }
+            }
+            observeWaitingRooms()
         }
-        observeWaitingRooms()
         viewModelScope.launch {
             gameServerClient.state.collect { s ->
                 _onlineState.update { it.copy(serverState = s) }
@@ -136,8 +192,9 @@ class GameViewModel(
     }
 
     private fun observeWaitingRooms() {
+        val repo = roomRepo ?: return
         viewModelScope.launch {
-            roomRepo.observeWaitingRooms()
+            repo.observeWaitingRooms()
                 .catch { error ->
                     val fsError = generateSequence(error) { it.cause }
                         .filterIsInstance<FirebaseFirestoreException>()
@@ -171,19 +228,25 @@ class GameViewModel(
     private fun ar(): Boolean = latestProfile.languageEnum() == AppLanguage.AR
 
     private fun persist(next: PlayerProfile, okMsgAr: String? = null, okMsgEn: String? = null) {
-        val prev = latestProfile
         latestProfile = next
+        localSaveStore?.save(next, pendingSync = true)
+        _offlineProfileState.value = UiState.Success(next)
+        if (offlineMode || playerRepo == null) {
+            val m = if (ar()) okMsgAr else okMsgEn
+            if (!m.isNullOrBlank()) emitToast(m)
+            return
+        }
         viewModelScope.launch {
             playerRepo.updateProfile(next)
                 .onSuccess {
+                    localSaveStore?.markSynced(currentUserId)
                     val m = if (ar()) okMsgAr else okMsgEn
                     if (!m.isNullOrBlank()) emitToast(m)
                 }
                 .onFailure {
-                    latestProfile = prev
                     emitToast(
-                        if (ar()) "فشل الحفظ السحابي (تم التراجع): ${it.localizedMessage}" else "Cloud save failed (reverted): ${it.localizedMessage}",
-                        isError = true
+                        if (ar()) "تم الحفظ محلياً (تعذرت المزامنة السحابية الآن)" else "Saved locally (cloud sync pending)",
+                        isError = false
                     )
                 }
         }
@@ -245,7 +308,7 @@ class GameViewModel(
 
         val nextHighest = if (summary.victory && !summary.isReplay && summary.stage >= p.highestStage.toInt()) {
             val canAdvance = !summary.isBossStage || summary.bossDefeated
-            if (canAdvance) (summary.stage + 1L).coerceAtMost(100L) else p.highestStage
+            if (canAdvance) (summary.stage + 1L).coerceAtMost(CampaignCatalog.TOTAL_STAGES.toLong()) else p.highestStage
         } else p.highestStage
 
         val updatedTreasures = p.treasures.toMutableMap()
@@ -315,8 +378,10 @@ class GameViewModel(
         next = checkAchievements(next)
         persist(next)
         activeRoom?.let { room ->
-            viewModelScope.launch {
-                roomRepo.finishRoomMatch(room.id, computedWinnerUid, computedSharedScore)
+            roomRepo?.let { repo ->
+                viewModelScope.launch {
+                    repo.finishRoomMatch(room.id, computedWinnerUid, computedSharedScore)
+                }
             }
         }
     }
@@ -496,12 +561,64 @@ class GameViewModel(
     }
 
     fun equipWeapon(weapon: WeaponId) {
+        equipWeaponInSlot(weapon, latestProfile.activeSlot)
+    }
+
+    /** Strictly enforces a 2-weapon combat loadout (Slot 1 & Slot 2 only; never a 3rd). */
+    fun equipWeaponInSlot(weapon: WeaponId, slot: Int) {
         val p = latestProfile
         if (!p.ownsWeapon(weapon)) {
             emitToast(if (ar()) "يجب شراء السلاح أولاً" else "Buy this weapon first", true)
             return
         }
-        persist(p.copy(equippedWeapon = weapon.name), "تم تجهيز ${weapon.nameAr}", "Equipped ${weapon.nameEn}")
+        val targetSlot = slot.coerceIn(1, 2)
+        val curPrimary = p.primaryWeaponSlot.ifBlank { p.equippedWeapon }
+        val curSecondary = p.secondaryWeaponSlot
+        val nextPrimary: String
+        val nextSecondary: String
+        if (targetSlot == 1) {
+            nextPrimary = weapon.name
+            nextSecondary = if (curSecondary == weapon.name) curPrimary.takeIf { it != weapon.name }.orEmpty() else curSecondary
+        } else {
+            nextPrimary = if (curPrimary == weapon.name) curSecondary.ifBlank { weapon.name } else curPrimary
+            nextSecondary = if (nextPrimary == weapon.name) "" else weapon.name
+        }
+        persist(
+            p.copy(
+                equippedWeapon = weapon.name,
+                primaryWeaponSlot = nextPrimary,
+                secondaryWeaponSlot = nextSecondary,
+                activeSlot = targetSlot
+            ),
+            "تم تجهيز ${weapon.nameAr} في الخانة $targetSlot",
+            "Equipped ${weapon.nameEn} in Slot $targetSlot"
+        )
+    }
+
+    fun swapActiveWeaponSlot() {
+        val p = latestProfile
+        val nextSlot = if (p.activeSlot == 1) 2 else 1
+        val target = p.slotWeapon(nextSlot) ?: p.slotWeapon(1) ?: return
+        persist(
+            p.copy(equippedWeapon = target.name, activeSlot = if (p.slotWeapon(nextSlot) != null) nextSlot else 1),
+            "تم التبديل إلى ${target.nameAr}",
+            "Switched to ${target.nameEn}"
+        )
+    }
+
+    fun discardItem(itemKey: String, amount: Int = 1) {
+        val p = latestProfile
+        val qty = amount.coerceAtLeast(1).toLong()
+        val next = when (itemKey) {
+            "MEDKIT" -> p.copy(medkits = (p.medkits - qty).coerceAtLeast(0L))
+            "GRENADE" -> p.copy(grenades = (p.grenades - qty).coerceAtLeast(0L))
+            "SCRAP" -> p.copy(scrap = (p.scrap - qty).coerceAtLeast(0L))
+            "GUNPOWDER" -> p.copy(gunpowder = (p.gunpowder - qty).coerceAtLeast(0L))
+            "HERBS" -> p.copy(herbs = (p.herbs - qty).coerceAtLeast(0L))
+            "ELECTRONICS" -> p.copy(electronics = (p.electronics - qty).coerceAtLeast(0L))
+            else -> return
+        }
+        persist(next, "تم التخلص من $qty عنصر", "Discarded $qty item(s)")
     }
 
     fun upgradeWeaponStat(weapon: WeaponId, stat: UpgradeStat) {
@@ -647,9 +764,13 @@ class GameViewModel(
 
     // --- Online Co-op & PvP ---
     fun createOnlineRoom(mode: String, pvpFormat: String, stage: Int) {
+        val repo = roomRepo ?: run {
+            emitToast(if (ar()) "سجّل الدخول أو اتصل بالإنترنت لإنشاء غرفة" else "Sign in to create an online room", true)
+            return
+        }
         val zone = ZoneId.forStage(stage)
         viewModelScope.launch {
-            roomRepo.createRoom(latestProfile.displayName, mode, pvpFormat, stage, zone, 4)
+            repo.createRoom(latestProfile.displayName, mode, pvpFormat, stage, zone, 4)
                 .onSuccess { roomId ->
                     attachRoom(roomId)
                     emitToast(if (ar()) "تم إنشاء الغرفة" else "Room created")
@@ -661,8 +782,9 @@ class GameViewModel(
     }
 
     fun joinOnlineRoom(room: OnlineRoom) {
+        val repo = roomRepo ?: return
         viewModelScope.launch {
-            roomRepo.joinRoom(room, latestProfile.displayName)
+            repo.joinRoom(room, latestProfile.displayName)
                 .onSuccess {
                     attachRoom(room.id)
                     emitToast(if (ar()) "تم الانضمام للغرفة" else "Joined room")
@@ -675,18 +797,20 @@ class GameViewModel(
 
     fun leaveOnlineRoom() {
         val room = _onlineState.value.activeRoom ?: return
+        val repo = roomRepo ?: return
         activeRoomJob?.cancel()
         roomSyncJob?.cancel()
         viewModelScope.launch {
-            roomRepo.leaveRoom(room)
+            repo.leaveRoom(room)
             _onlineState.update { it.copy(activeRoom = null, roomStates = emptyList(), roomEvents = emptyList()) }
         }
     }
 
     fun startOnlineRoom() {
         val room = _onlineState.value.activeRoom ?: return
+        val repo = roomRepo ?: return
         viewModelScope.launch {
-            roomRepo.startRoomMatch(room.id).onSuccess {
+            repo.startRoomMatch(room.id).onSuccess {
                 launchStage(room.stageNumber.toInt(), roomId = room.id)
             }
         }
@@ -694,18 +818,20 @@ class GameViewModel(
 
     fun sendAllyHealGift() {
         val room = _onlineState.value.activeRoom ?: return
+        val repo = roomRepo ?: return
         if (latestProfile.medkits <= 0) {
             emitToast(if (ar()) "لا تملك علاجاً للإرسال" else "No medkits to gift", true); return
         }
         persist(latestProfile.copy(medkits = latestProfile.medkits - 1))
         viewModelScope.launch {
-            roomRepo.sendRoomEvent(room, "HEAL_GIFT", "", 40)
+            repo.sendRoomEvent(room, "HEAL_GIFT", "", 40)
                 .onSuccess { emitToast(if (ar()) "تم إرسال العلاج للفريق!" else "Heal sent to squad!") }
         }
     }
 
     fun sendAllyAmmoGift() {
         val room = _onlineState.value.activeRoom ?: return
+        val repo = roomRepo ?: return
         val w = latestProfile.weaponEnum()
         val curAmmo = latestProfile.ammoFor(w)
         if (curAmmo < 12) {
@@ -716,14 +842,51 @@ class GameViewModel(
         }
         persist(latestProfile.copy(ammoReserve = nextAmmo))
         viewModelScope.launch {
-            roomRepo.sendRoomEvent(room, "AMMO_GIFT", "", 12)
+            repo.sendRoomEvent(room, "AMMO_GIFT", "", 12)
                 .onSuccess { emitToast(if (ar()) "تم إرسال +12 ذخيرة للفريق!" else "Sent +12 ammo to squad!") }
+        }
+    }
+
+    fun syncLinkedAccount(
+        displayName: String,
+        photoUrl: String,
+        providers: List<String>,
+        facebookId: String,
+        fbAccessToken: String = ""
+    ) {
+        val p = latestProfile
+        val mergedProviders = (p.authProviders + providers).filter { it.isNotBlank() }.distinct().take(6)
+        val mergedFbId = p.facebookId.ifBlank { facebookId.trim().take(64) }
+        val mergedPhoto = p.photoUrl.ifBlank { photoUrl.trim().take(500) }
+        val mergedName = if (p.displayName.isBlank() || p.displayName == "Survivor") {
+            displayName.trim().ifBlank { "Survivor" }.take(40)
+        } else p.displayName
+        persist(
+            p.copy(
+                displayName = mergedName,
+                photoUrl = mergedPhoto,
+                facebookId = mergedFbId,
+                authProviders = mergedProviders
+            ),
+            "تم ربط حساب Facebook بنفس معرّف اللاعب!",
+            "Facebook account linked to your Player ID!"
+        )
+        if (fbAccessToken.isNotBlank()) {
+            gameServerClient.linkFacebook(fbAccessToken)
         }
     }
 
     // --- Optional Dedicated WebSocket Server ---
     fun connectGameServer(url: String) {
-        gameServerClient.connect(url, currentUserId, latestProfile.selectedCharacter)
+        val p = latestProfile
+        gameServerClient.connect(
+            rawUrl = url,
+            uid = currentUserId,
+            selectedCharacter = p.selectedCharacter,
+            displayName = p.displayName,
+            photoUrl = p.photoUrl,
+            providers = p.authProviders
+        )
     }
 
     fun disconnectGameServer() {
@@ -738,16 +901,65 @@ class GameViewModel(
         gameServerClient.addFriendByCode(code)
     }
 
+    fun sendFriendRequestByPlayerId(targetPlayerId: String) {
+        if (!gameServerClient.state.value.connected) {
+            emitToast(
+                if (ar()) "اتصل بالخادم المخصص لإرسال طلبات الصداقة الحقيقية" else "Connect to the dedicated server to send real friend requests",
+                isError = true
+            )
+            return
+        }
+        gameServerClient.sendFriendRequestByPlayerId(targetPlayerId)
+    }
+
+    fun acceptFriendRequest(fromUid: String) {
+        gameServerClient.acceptFriendRequest(fromUid)
+    }
+
+    fun rejectFriendRequest(fromUid: String) {
+        gameServerClient.rejectFriendRequest(fromUid)
+    }
+
+    fun removeFriend(friendUid: String) {
+        gameServerClient.removeFriend(friendUid)
+    }
+
+    fun inviteFriendToRoom(targetUid: String) {
+        gameServerClient.inviteFriend(targetUid)
+    }
+
+    fun respondRoomInvite(inviteId: String, accept: Boolean) {
+        gameServerClient.respondInvite(inviteId, accept, latestProfile.equippedWeapon)
+    }
+
+    fun requestMatchmake(mode: String, cancel: Boolean = false) {
+        if (!gameServerClient.state.value.connected) {
+            emitToast(
+                if (ar()) "البحث العشوائي (Matchmaking) يحتاج اتصالاً بخادم اللعب الجماعي المنشور" else "Matchmaking requires a live dedicated server connection",
+                isError = true
+            )
+            return
+        }
+        gameServerClient.requestMatchmake(
+            mode = mode,
+            stage = latestProfile.highestStage.toInt(),
+            weaponId = latestProfile.equippedWeapon,
+            name = latestProfile.displayName,
+            cancel = cancel
+        )
+    }
+
     fun joinServerByInviteCode(code: String) {
         gameServerClient.joinByInviteCode(code, latestProfile.equippedWeapon, latestProfile.displayName)
     }
 
     private fun attachRoom(roomId: String) {
+        val repo = roomRepo ?: return
         activeRoomJob?.cancel()
         lastProcessedEventIds.clear()
         activeRoomJob = viewModelScope.launch {
             launch {
-                roomRepo.observeRoom(roomId)
+                repo.observeRoom(roomId)
                     .catch { Log.w(TAG, "room observe err", it) }
                     .collect { r ->
                         _onlineState.update { it.copy(activeRoom = r) }
@@ -757,7 +969,7 @@ class GameViewModel(
                     }
             }
             launch {
-                roomRepo.observeRoomStates(roomId, currentUserId)
+                repo.observeRoomStates(roomId, currentUserId)
                     .catch { Log.w(TAG, "room states err", it) }
                     .collect { states ->
                         _onlineState.update { it.copy(roomStates = states) }
@@ -765,7 +977,7 @@ class GameViewModel(
                     }
             }
             launch {
-                roomRepo.observeRoomEvents(roomId, currentUserId)
+                repo.observeRoomEvents(roomId, currentUserId)
                     .catch { Log.w(TAG, "room events err", it) }
                     .collect { events ->
                         _onlineState.update { it.copy(roomEvents = events) }
@@ -786,6 +998,7 @@ class GameViewModel(
     }
 
     private fun startRoomSyncLoop() {
+        val repo = roomRepo ?: return
         roomSyncJob?.cancel()
         roomSyncJob = viewModelScope.launch {
             while (true) {
@@ -794,7 +1007,7 @@ class GameViewModel(
                 val snap = _hudState.value
                 val idx = room.memberUids.indexOf(currentUserId).coerceAtLeast(0)
                 val team = if (room.pvpFormat == "TEAM" && idx % 2 == 1) "B" else "A"
-                roomRepo.syncPlayerState(
+                repo.syncPlayerState(
                     room,
                     RoomPlayerState(
                         userId = currentUserId,

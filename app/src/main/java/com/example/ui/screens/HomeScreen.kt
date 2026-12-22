@@ -67,6 +67,7 @@ import com.example.viewmodel.MainTab
 fun HomeScreen(
     profile: PlayerProfile,
     canClaimDaily: Boolean,
+    offlineMode: Boolean = false,
     onClaimDaily: () -> Unit,
     onPlayCurrentStage: () -> Unit,
     onNavigateTab: (MainTab) -> Unit
@@ -120,7 +121,11 @@ fun HomeScreen(
                         color = Color.White
                     )
                     Text(
-                        text = if (isAr) "المنطقة الحالية: ${nextZone.nameAr}" else "Current Zone: ${nextZone.nameEn}",
+                        text = if (isAr) {
+                            "المرحلة $currentStage/400 • ${nextZone.nameAr}" + if (offlineMode) " • بدون إنترنت" else ""
+                        } else {
+                            "Stage $currentStage/400 • ${nextZone.nameEn}" + if (offlineMode) " • Offline" else ""
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = HazardAmber
                     )
@@ -248,7 +253,7 @@ fun HomeScreen(
             Row(modifier = Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 QuickTile(
                     title = if (isAr) "المتجر والتطوير" else "Shop & Upgrades",
-                    subtitle = if (isAr) "6 أسلحة" else "6 Weapons",
+                    subtitle = if (isAr) "10 أسلحة" else "10 Weapons",
                     icon = Icons.Default.Storefront,
                     accent = HazardAmber,
                     modifier = Modifier.weight(1f).testTag("home_shop_tile")

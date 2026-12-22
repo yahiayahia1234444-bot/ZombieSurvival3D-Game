@@ -1,68 +1,39 @@
 # Zombie Survival 3D
 
-لعبة بقاء ثلاثية الأبعاد (Kotlin + Jetpack Compose + OpenGL ES 2.0 + Firebase + Node.js WebSocket Server).
+**Zombie Survival 3D** is an open-world 3D survival shooter built natively for Android (**Kotlin + Jetpack Compose + OpenGL ES 2.0 + Firebase Auth/Firestore**) with an optional authoritative **Node.js WebSocket multiplayer server** in `server/`.
 
-A native Android 3D open-world zombie survival shooter built with Kotlin, Jetpack Compose, custom OpenGL ES 2.0 rendering, Firebase Auth/Firestore, and an optional self-hosted authoritative Node.js WebSocket multiplayer server.
+> **Engine Status (Honest Report):** This build environment contains the Android SDK, Gradle, and Node.js — it does **not** have the Unity Editor or `.NET/mono` installed. Therefore, no fake C# stubs pretending to be Unity were created. All requested gameplay, progression, loadout, offline, and server systems are implemented directly inside the real, executable Android + Node.js codebase.
 
----
+## Implemented Systems
 
-## المميزات / Features
+- **8 Chapters × 50 Stages = 400 Distinct Stages** (`CampaignCatalog` in `CampaignModels.kt`) with 9 varied objective types (`ELIMINATE`, `SCAVENGE`, `DEFEND`, `RESCUE`, `ACTIVATE`, `ESCAPE`, `PROTECT`, `REACH`, `BOSS_FIGHT`), mid-bosses every 5th stage, and **8 unique chapter finale bosses** (`BossArchetype`).
+- **30 Open-World 3D Zones** across urban, forest, lab, military, hospital, industrial, village, desert, snow, coast, and restricted regions.
+- **6 Playable Characters** (male/female, military/civilian), **10 Zombie Types**, and **10 Weapons** with 5 rarity tiers and 8 categories.
+- **Strict 2-Weapon Combat Loadout** (`Slot 1` & `Slot 2` only — a 3rd weapon cannot be equipped simultaneously) with active-slot swapping and simulation enforcement.
+- **Non-Destructive Backpack Overflow Handling**: warns clearly when `used > capacity`, never auto-deletes player items, and includes explicit manual **Discard (-1)** buttons.
+- **Solo Offline Mode & Safe Cloud Merge** (`LocalSaveStore`): play without login or internet using `SharedPreferences` + JSON persistence; automatically merges cleared stages, owned weapons, and upgrades cleanly with cloud saves on the next sign-in without duplicating stage rewards.
+- **Authentication**: Google Sign-In (`CredentialManager`), Meta **Facebook Login** (`com.facebook.android:facebook-login:19.0.1`), immutable `Player ID` (`ZS-XXXXXXXX`), Google↔Facebook account linking, and server-side Meta Graph API token verification.
+- **Co-op & PvP Multiplayer**: Firestore Real-Time rooms + dedicated WebSocket server (`server/index.js`) with **zero zombies in PvP**, Player ID friend requests (send/accept/reject/remove), live presence (`ONLINE`/`OFFLINE`/`IN_ROOM`/`IN_MATCH`), room invites (explicitly rejecting offline targets), and random Co-op / PvP 1v1 matchmaking queues.
 
-- **30 منطقة ثلاثية الأبعاد متصلة (6×5)** مع طقس ديناميكي (مطر، ثلج، عواصف رملية، ضباب، أبواغ، رماد) ودورة ليل/نهار.
-  - 30 interconnected 3D open-world zones with dynamic weather and a gentle day/night lighting cycle.
-- **6 شخصيات ثلاثية الأبعاد قابلة للعب** بما فيها **نوفا فانغارد (`CYBER_VANGUARD`)** بدرع مستقبلي مضاء.
-  - 6 playable 3D character presets including the original armored sci-fi hero `CYBER_VANGUARD`.
-- **10 أنواع زومبي** منها المدرّع (`ARMORED`)، المتحوّل السريع (`MUTANT`)، والرامي بحمض (`RANGED`)، بالإضافة للزعماء.
-  - 10 zombie archetypes including `ARMORED` (35% body damage reduction, full headshot damage), `MUTANT`, `RANGED` (acid spit projectiles), and stage bosses.
-- **10 أسلحة قابلة للشراء والتطوير** مع شريط اختيار سريع وأيقونات بأسلوب Free Fire.
-  - 10 weapons with 4 upgradeable stats (Power, Fire Rate, Magazine, Reload Speed) and a compact bottom weapon bar.
-- **40 مرحلة** مع زعماء في المراحل 5، 10، 15، 20، 25، 30، 35، 40 وقاعدة 0 مكافآت عند إعادة المرحلة المنتهية.
-  - 40 stages with bosses every 5th stage and zero extra rewards on replay.
-- **تحكم هاتفي متكامل** وقائمة إيقاف مؤقت تتضمن إعدادات الصوت، جودة الرسومات، وضع الأداء، وحساسية الكاميرا.
-  - Mobile TPS controls and an upgraded Pause Menu with live audio, graphics tier, performance mode, and sensitivity controls.
-- **أونلاين حقيقي بطريقتين**:
-  - **Firebase Firestore Real-Time** (مفعّل افتراضياً).
-  - **خادم Node.js WebSocket مستقل (`server/`)** يدعم المناطق، أكواد الدعوة، أكواد الأصدقاء، مزامنة الزومبي، حماية الغش، وفترة سماح إعادة الاتصال (20 ثانية).
+## Project Structure
 
----
+- `app/` — Native Android application (Kotlin, Jetpack Compose, OpenGL ES 2.0, Firebase Auth/Firestore).
+- `server/` — Authoritative Node.js WebSocket server (`index.js`, `test/server.test.js`, `DATABASE_SCHEMA.md`).
+- `firestore.rules` — Zero-trust Firestore security rules updated for 400 stages and 2-weapon slots.
 
-## بناء تطبيق أندرويد / Android Build
+## Verification & Local Run
 
 ```bash
-./gradlew :app:testDebugUnitTest --no-daemon
-./gradlew :app:assembleDebug --no-daemon
-```
+# Android unit tests + debug APK
+./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
 
-APK output: `app/build/outputs/apk/debug/app-debug.apk`.
-
----
-
-## تشغيل ونشر الخادم / Multiplayer Server (`server/`)
-
-### Local Run & Tests
-```bash
-cd server
-cp .env.example .env
-npm install
+# Dedicated server (requires npm install for `ws`)
+cd server && npm install && npm start
 npm test
-npm start
 ```
 
-### Deploy Options (included in `server/`)
-- **Render**: Use `server/render.yaml` (Docker blueprint, auto-generates `SESSION_SECRET`).
-- **Fly.io**: `cd server && fly launch --copy-config && fly secrets set SESSION_SECRET=$(openssl rand -hex 32) && fly deploy`.
-- **Docker**:
-  ```bash
-  cd server
-  docker build -t zombie-survival-3d-server .
-  docker run -p 8090:8090 -e SESSION_SECRET=$(openssl rand -hex 32) zombie-survival-3d-server
-  ```
+## External Setup Required for Live Production
 
-After deploying, open the **Online** tab inside the app and enter your `wss://your-server-domain` URL (or set `GAME_SERVER_URL` in your environment).
-
----
-
-## النسخ الاحتياطي عبر GitHub / GitHub Sync
-
-Use the **GitHub** integration button in AI Studio to connect and push this repository as `ZombieSurvival3D`.
-Never commit `.env`, `google-services.json`, keystores (`*.keystore`), or built archives (`*.apk`, `*.zip`).
+1. **Meta Facebook Login**: Set your Meta App ID & Client Token in Android configuration and `FACEBOOK_APP_ID` / `FACEBOOK_APP_SECRET` on your server environment only (never commit secrets).
+2. **Dedicated Server Hosting**: Deploy `server/` to Render / Fly.io and enter the live `wss://` endpoint in the Online screen for cross-network Friends & Matchmaking.
+3. **Unity Port (Optional)**: Requires a local workstation with Unity Editor + Android Build Support.

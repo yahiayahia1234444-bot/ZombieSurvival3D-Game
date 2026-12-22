@@ -11,7 +11,11 @@ import com.google.firebase.firestore.ServerTimestamp
 data class PlayerProfile(
     @DocumentId val id: String = "",
     val userId: String = "",
+    val playerId: String = "",
     val displayName: String = "Survivor",
+    val photoUrl: String = "",
+    val facebookId: String = "",
+    val authProviders: List<String> = emptyList(),
     val selectedGender: String = SurvivorGender.BOY.name,
     val selectedCharacter: String = CharacterPreset.FARES_TACTICAL.name,
     val cash: Long = 600L,
@@ -21,6 +25,9 @@ data class PlayerProfile(
     val bossDefeatedStages: List<Long> = emptyList(),
     val ownedWeapons: List<String> = listOf(WeaponId.RED9.name),
     val equippedWeapon: String = WeaponId.RED9.name,
+    val primaryWeaponSlot: String = WeaponId.RED9.name,
+    val secondaryWeaponSlot: String = "",
+    val activeSlot: Int = 1,
     val weaponUpgrades: Map<String, Map<String, Long>> = mapOf(
         WeaponId.RED9.name to defaultStatMap()
     ),
@@ -89,6 +96,24 @@ data class PlayerProfile(
 
     fun remainingBackpackSlots(): Int = (backpack().capacity - usedBackpackSlots()).coerceAtLeast(0)
 
+    fun isBackpackOverCapacity(): Boolean = usedBackpackSlots() > backpack().capacity
+
+    fun slotWeapon(slot: Int): WeaponId? {
+        val raw = if (slot == 1) primaryWeaponSlot.ifBlank { equippedWeapon } else secondaryWeaponSlot
+        if (raw.isBlank()) return null
+        val w = enumValues<WeaponId>().firstOrNull { it.name == raw } ?: return null
+        return if (ownsWeapon(w)) w else null
+    }
+
+    /** Strict 2-weapon loadout enforced during combat (no 3rd slot allowed). */
+    fun loadoutWeapons(): List<WeaponId> {
+        val s1 = slotWeapon(1) ?: weaponEnum()
+        val s2 = slotWeapon(2)?.takeIf { it != s1 }
+        return listOfNotNull(s1, s2)
+    }
+
+    fun isWeaponInLoadout(w: WeaponId): Boolean = loadoutWeapons().contains(w)
+
     fun isStageBossBlocked(stage: Int): Boolean {
         val requiredBossStage = ((stage - 1) / 5) * 5
         return requiredBossStage >= 5 && !bossDefeatedStages.contains(requiredBossStage.toLong())
@@ -96,6 +121,7 @@ data class PlayerProfile(
 
     fun isStageUnlocked(stage: Int): Boolean {
         if (stage <= 1) return true
+        if (stage > CampaignCatalog.TOTAL_STAGES) return false
         return stage <= highestStage.toInt() && !isStageBossBlocked(stage)
     }
 

@@ -2,8 +2,10 @@ package com.example
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import com.example.data.isFacebookConfigured
 import com.example.engine.GlbModelLoader
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -56,5 +58,11 @@ class ExampleRobolectricTest {
     assertNotNull("Expected valid parsed GLB model", parsed)
     assertEquals("tri_test", parsed!!.nodeName)
     assertEquals(3, parsed.mesh.vertexCount)
+  }
+
+  @Test
+  fun `isFacebookConfigured returns false on blank Meta placeholders`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    assertFalse("Expected unconfigured Meta App ID / Client Token to return false safely", isFacebookConfigured(context))
   }
 }

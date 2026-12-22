@@ -465,8 +465,7 @@ enum class ZoneId(
 
     companion object {
         fun forStage(stage: Int): ZoneId {
-            val all = entries
-            return all[(stage - 1).coerceAtLeast(0) % all.size]
+            return CampaignCatalog.stage(stage).zone
         }
 
         fun nearestTo(x: Float, z: Float): ZoneId {
@@ -501,7 +500,9 @@ enum class WeaponId(
     val ammoWeight: Float,
     val recoilPitch: Float = 1.6f,
     val recoilKick: Float = 0.45f,
-    val isEnergy: Boolean = false
+    val isEnergy: Boolean = false,
+    val rarity: WeaponRarity = WeaponRarity.COMMON,
+    val category: WeaponCategory = WeaponCategory.PISTOL
 ) {
     RED9(
         nameAr = "ريد 9", nameEn = "Red9",
@@ -510,7 +511,8 @@ enum class WeaponId(
         price = 0, baseDamage = 26f, baseFireRate = 3.2f, baseMagSize = 12,
         baseReloadSec = 1.4f, upgradeBaseCost = 140, range = 55f,
         colorRgb = floatArrayOf(0.55f, 0.34f, 0.18f), startingReserve = 84, ammoWeight = 0.15f,
-        recoilPitch = 1.25f, recoilKick = 0.40f
+        recoilPitch = 1.25f, recoilKick = 0.40f,
+        rarity = WeaponRarity.COMMON, category = WeaponCategory.PISTOL
     ),
     SMG(
         nameAr = "رشاش خفيف", nameEn = "SMG MP-X",
@@ -519,7 +521,8 @@ enum class WeaponId(
         price = 750, baseDamage = 17f, baseFireRate = 10.5f, baseMagSize = 32,
         baseReloadSec = 1.65f, upgradeBaseCost = 220, range = 42f, spread = 0.055f,
         colorRgb = floatArrayOf(0.24f, 0.27f, 0.32f), startingReserve = 160, ammoWeight = 0.10f,
-        recoilPitch = 0.90f, recoilKick = 0.30f
+        recoilPitch = 0.90f, recoilKick = 0.30f,
+        rarity = WeaponRarity.UNCOMMON, category = WeaponCategory.SMG
     ),
     SHOTGUN(
         nameAr = "شوت جن", nameEn = "Shotgun",
@@ -528,7 +531,8 @@ enum class WeaponId(
         price = 950, baseDamage = 21f, baseFireRate = 1.25f, baseMagSize = 6,
         baseReloadSec = 2.0f, upgradeBaseCost = 260, range = 28f, pellets = 5, spread = 0.14f,
         colorRgb = floatArrayOf(0.32f, 0.35f, 0.38f), startingReserve = 36, ammoWeight = 0.35f,
-        recoilPitch = 3.4f, recoilKick = 0.92f
+        recoilPitch = 3.4f, recoilKick = 0.92f,
+        rarity = WeaponRarity.UNCOMMON, category = WeaponCategory.SHOTGUN
     ),
     MAGNUM(
         nameAr = "ماجنوم", nameEn = "Magnum",
@@ -537,7 +541,8 @@ enum class WeaponId(
         price = 1200, baseDamage = 78f, baseFireRate = 1.4f, baseMagSize = 6,
         baseReloadSec = 1.9f, upgradeBaseCost = 300, range = 65f, spread = 0.01f,
         colorRgb = floatArrayOf(0.75f, 0.78f, 0.82f), startingReserve = 36, ammoWeight = 0.3f,
-        recoilPitch = 2.8f, recoilKick = 0.72f
+        recoilPitch = 2.8f, recoilKick = 0.72f,
+        rarity = WeaponRarity.RARE, category = WeaponCategory.PISTOL
     ),
     ASSAULT_RIFLE(
         nameAr = "بندقية M4", nameEn = "M4 Rifle",
@@ -546,7 +551,8 @@ enum class WeaponId(
         price = 1550, baseDamage = 31f, baseFireRate = 6.8f, baseMagSize = 30,
         baseReloadSec = 1.95f, upgradeBaseCost = 340, range = 72f, spread = 0.025f,
         colorRgb = floatArrayOf(0.22f, 0.25f, 0.27f), startingReserve = 120, ammoWeight = 0.14f,
-        recoilPitch = 1.35f, recoilKick = 0.45f
+        recoilPitch = 1.35f, recoilKick = 0.45f,
+        rarity = WeaponRarity.RARE, category = WeaponCategory.ASSAULT_RIFLE
     ),
     TACTICAL_SHOTGUN(
         nameAr = "شوت جن تكتيكي", nameEn = "Tac Shotgun",
@@ -555,7 +561,8 @@ enum class WeaponId(
         price = 1750, baseDamage = 25f, baseFireRate = 2.35f, baseMagSize = 8,
         baseReloadSec = 1.9f, upgradeBaseCost = 360, range = 34f, pellets = 6, spread = 0.10f,
         colorRgb = floatArrayOf(0.20f, 0.22f, 0.26f), startingReserve = 48, ammoWeight = 0.32f,
-        recoilPitch = 2.9f, recoilKick = 0.80f
+        recoilPitch = 2.9f, recoilKick = 0.80f,
+        rarity = WeaponRarity.RARE, category = WeaponCategory.SHOTGUN
     ),
     MACHINE_GUN(
         nameAr = "رشاش ثقيل", nameEn = "Machine Gun",
@@ -564,7 +571,8 @@ enum class WeaponId(
         price = 1850, baseDamage = 20f, baseFireRate = 8.5f, baseMagSize = 36,
         baseReloadSec = 2.3f, upgradeBaseCost = 390, range = 60f, spread = 0.045f,
         colorRgb = floatArrayOf(0.24f, 0.28f, 0.25f), startingReserve = 144, ammoWeight = 0.12f,
-        recoilPitch = 1.15f, recoilKick = 0.42f
+        recoilPitch = 1.15f, recoilKick = 0.42f,
+        rarity = WeaponRarity.EPIC, category = WeaponCategory.MACHINE_GUN
     ),
     SNIPER(
         nameAr = "قناصة", nameEn = "Sniper",
@@ -573,7 +581,8 @@ enum class WeaponId(
         price = 2400, baseDamage = 135f, baseFireRate = 0.85f, baseMagSize = 5,
         baseReloadSec = 2.5f, upgradeBaseCost = 500, range = 110f, spread = 0.002f, piercing = true,
         colorRgb = floatArrayOf(0.18f, 0.32f, 0.24f), startingReserve = 25, ammoWeight = 0.45f,
-        recoilPitch = 3.0f, recoilKick = 0.85f
+        recoilPitch = 3.0f, recoilKick = 0.85f,
+        rarity = WeaponRarity.EPIC, category = WeaponCategory.SNIPER
     ),
     PLASMA_RIFLE(
         nameAr = "بندقية بلازما", nameEn = "Plasma Rifle",
@@ -582,7 +591,8 @@ enum class WeaponId(
         price = 3400, baseDamage = 64f, baseFireRate = 3.6f, baseMagSize = 18,
         baseReloadSec = 2.1f, upgradeBaseCost = 620, range = 88f, spread = 0.008f, piercing = true,
         colorRgb = floatArrayOf(0.12f, 0.78f, 0.98f), startingReserve = 72, ammoWeight = 0.22f,
-        recoilPitch = 1.0f, recoilKick = 0.36f, isEnergy = true
+        recoilPitch = 1.0f, recoilKick = 0.36f, isEnergy = true,
+        rarity = WeaponRarity.LEGENDARY, category = WeaponCategory.SPECIAL
     ),
     BAZOOKA(
         nameAr = "بازوكا", nameEn = "Bazooka",
@@ -591,7 +601,8 @@ enum class WeaponId(
         price = 4200, baseDamage = 230f, baseFireRate = 0.48f, baseMagSize = 1,
         baseReloadSec = 3.0f, upgradeBaseCost = 760, range = 80f, explosiveRadius = 7.5f,
         colorRgb = floatArrayOf(0.32f, 0.38f, 0.20f), startingReserve = 8, ammoWeight = 1.6f,
-        recoilPitch = 4.2f, recoilKick = 1.0f
+        recoilPitch = 4.2f, recoilKick = 1.0f,
+        rarity = WeaponRarity.LEGENDARY, category = WeaponCategory.HEAVY
     );
 
     fun title(lang: AppLanguage): String = if (lang == AppLanguage.AR) nameAr else nameEn
@@ -669,10 +680,12 @@ enum class BossArchetype(
     val scale: Float
 ) {
     IRON_WARDEN("حارس الحديد", "Iron Warden", floatArrayOf(0.32f, 0.36f, 0.40f), floatArrayOf(0.95f, 0.55f, 0.12f), "موجة صدمية مدرعة", "Armored Shockwave", 2.1f),
-    FOREST_ALPHA("ألفا الغابة", "Forest Alpha", floatArrayOf(0.16f, 0.34f, 0.22f), floatArrayOf(0.20f, 0.90f, 0.48f), "قفزة سريعة سامة", "Toxic Leap", 2.0f),
-    BIO_COLOSSUS("عملاق المختبر", "Bio Colossus", floatArrayOf(0.18f, 0.36f, 0.44f), floatArrayOf(0.15f, 0.88f, 0.96f), "انبعاث طاقة حيوية", "Bio Pulse", 2.25f),
-    SIEGE_TYRANT("طاغية القاعدة", "Siege Tyrant", floatArrayOf(0.42f, 0.36f, 0.24f), floatArrayOf(0.96f, 0.78f, 0.18f), "اندفاع ثقيل", "Heavy Charge", 2.35f),
     PLAGUE_DOCTOR("طبيب الوباء", "Plague Herald", floatArrayOf(0.36f, 0.22f, 0.26f), floatArrayOf(0.96f, 0.28f, 0.32f), "استدعاء زومبي", "Minion Summon", 2.15f),
+    FOREST_ALPHA("ألفا الغابة", "Forest Alpha", floatArrayOf(0.16f, 0.34f, 0.22f), floatArrayOf(0.20f, 0.90f, 0.48f), "قفزة سريعة سامة", "Toxic Leap", 2.0f),
+    RUST_JUGGERNAUT("عملاق الصدأ", "Rust Juggernaut", floatArrayOf(0.46f, 0.28f, 0.18f), floatArrayOf(1.0f, 0.46f, 0.14f), "مطرقة صناعية ثقيلة", "Forge Slam", 2.3f),
+    SIEGE_TYRANT("طاغية القاعدة", "Siege Tyrant", floatArrayOf(0.42f, 0.36f, 0.24f), floatArrayOf(0.96f, 0.78f, 0.18f), "اندفاع ثقيل", "Heavy Charge", 2.35f),
+    BIO_COLOSSUS("عملاق المختبر", "Bio Colossus", floatArrayOf(0.18f, 0.36f, 0.44f), floatArrayOf(0.15f, 0.88f, 0.96f), "انبعاث طاقة حيوية", "Bio Pulse", 2.25f),
+    STORM_REAVER("كاسر العاصفة", "Storm Reaver", floatArrayOf(0.26f, 0.30f, 0.42f), floatArrayOf(0.42f, 0.86f, 1.0f), "عاصفة حمضية", "Acid Tempest", 2.4f),
     APEX_OVERLORD("سيد المنطقة المحظورة", "Apex Overlord", floatArrayOf(0.30f, 0.14f, 0.18f), floatArrayOf(0.98f, 0.20f, 0.30f), "زئير نووي وموجات", "Nova Roar", 2.55f);
 
     fun title(lang: AppLanguage): String = if (lang == AppLanguage.AR) nameAr else nameEn

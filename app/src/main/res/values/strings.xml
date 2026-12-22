@@ -1,3 +1,7 @@
 <resources>
     <string name="app_name">Zombie Survival 3D</string>
+    <!-- Replace with your real Meta Developers App ID & Client Token (NEVER put App Secret in Android!) -->
+    <string name="facebook_app_id" translatable="false"></string>
+    <string name="facebook_client_token" translatable="false"></string>
+    <string name="fb_login_protocol_scheme" translatable="false">fb000000000000000</string>
 </resources>

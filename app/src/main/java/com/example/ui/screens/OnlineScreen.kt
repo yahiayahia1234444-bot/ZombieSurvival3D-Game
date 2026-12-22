@@ -19,10 +19,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Groups
+import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material3.Button
@@ -31,6 +36,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -44,7 +50,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.game.model.AppLanguage
@@ -62,6 +70,7 @@ fun OnlineScreen(
     profile: PlayerProfile,
     onlineState: OnlineLobbyState,
     currentUserId: String,
+    offlineMode: Boolean = false,
     onCreateRoom: (mode: String, pvpFormat: String, stage: Int) -> Unit,
     onJoinRoom: (OnlineRoom) -> Unit,
     onLeaveRoom: () -> Unit,
@@ -72,15 +81,24 @@ fun OnlineScreen(
     onDisconnectServer: () -> Unit = {},
     onSelectRegion: (String) -> Unit = {},
     onAddFriendCode: (String) -> Unit = {},
+    onSendFriendRequest: (String) -> Unit = {},
+    onAcceptFriendRequest: (String) -> Unit = {},
+    onRejectFriendRequest: (String) -> Unit = {},
+    onRemoveFriend: (String) -> Unit = {},
+    onInviteFriend: (String) -> Unit = {},
+    onRespondInvite: (String, Boolean) -> Unit = { _, _ -> },
+    onMatchmake: (String, Boolean) -> Unit = { _, _ -> },
     onJoinInviteCode: (String) -> Unit = {}
 ) {
     val lang = profile.languageEnum()
     val isAr = lang == AppLanguage.AR
+    val clipboard = LocalClipboardManager.current
     var selectedMode by remember { mutableStateOf("COOP") }
     var selectedPvpFormat by remember { mutableStateOf("SOLO") }
     var serverUrlInput by remember { mutableStateOf(onlineState.serverState.serverUrl) }
     var friendCodeInput by remember { mutableStateOf("") }
     var inviteCodeInput by remember { mutableStateOf("") }
+    var copiedId by remember { mutableStateOf(false) }
     val active = onlineState.activeRoom
     val srv = onlineState.serverState
 
@@ -123,24 +141,44 @@ fun OnlineScreen(
                         )
                         Column {
                             Text(
-                                if (onlineState.connected) {
-                                    if (isAr) "متصل بالخادم السحابي (Firestore Live)" else "Connected to Cloud Server (Live)"
-                                } else {
-                                    if (isAr) "غير متصل بالخادم — الأونلاين متوقف مؤقتاً" else "Disconnected — Online Unavailable"
+                                when {
+                                    offlineMode -> if (isAr) "وضع اللعب الفردي بدون إنترنت — الأونلاين متوقف" else "Solo Offline Mode — Online Disabled"
+                                    onlineState.connected -> if (isAr) "متصل بالخادم السحابي (Firestore Live)" else "Connected to Cloud Server (Live)"
+                                    else -> if (isAr) "غير متصل بالخادم — الأونلاين متوقف مؤقتاً" else "Disconnected — Online Unavailable"
                                 },
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (onlineState.connected) EmeraldBio else AlertCrimson
+                                color = if (onlineState.connected && !offlineMode) EmeraldBio else AlertCrimson
                             )
                             Text(
                                 onlineState.error ?: if (isAr) {
-                                    "الغرف المباشرة تعمل عبر Firestore Real-Time. خادم WebSocket المستقل (server/index.js) مرفق للتشغيل الذاتي."
+                                    "الغرف المباشرة تعمل عبر Firestore Real-Time. خادم WebSocket المستقل (server/index.js) يوفر الأصدقاء والبحث العشوائي."
                                 } else {
-                                    "Live rooms sync via Firestore Real-Time. Optional WebSocket server (server/index.js) included."
+                                    "Live rooms sync via Firestore Real-Time. Dedicated WebSocket server (server/index.js) provides Friends & Matchmaking."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 2
                             )
+                            if (profile.playerId.isNotBlank()) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "Player ID: ${profile.playerId}" + if (copiedId) (if (isAr) " (تم النسخ)" else " (Copied)") else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = SignalCyan,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.testTag("online_player_id")
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            clipboard.setText(AnnotatedString(profile.playerId))
+                                            copiedId = true
+                                        },
+                                        modifier = Modifier.testTag("copy_player_id_button")
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy Player ID", tint = SignalCyan, modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -255,7 +293,7 @@ fun OnlineScreen(
                                     FilterChip(
                                         selected = selectedPvpFormat == "SOLO",
                                         onClick = { selectedPvpFormat = "SOLO" },
-                                        label = { Text(if (isAr) "فردي" else "Solo") }
+                                        label = { Text(if (isAr) "1 ضد 1 (بدون زومبي)" else "1v1 (No Zombies)") }
                                     )
                                     FilterChip(
                                         selected = selectedPvpFormat == "TEAM",
@@ -265,14 +303,14 @@ fun OnlineScreen(
                                 }
                             }
                             Text(
-                                if (isAr) "ستدخل بسلاحك المملوك وتطويراتك الحالية فقط: ${profile.weaponEnum().nameAr}"
-                                else "You enter with owned weapon & upgrades only: ${profile.weaponEnum().nameEn}",
+                                if (isAr) "تجهيزك الحالي (خانتان كحد أقصى): ${profile.weaponEnum().nameAr}"
+                                else "Active loadout (max 2 slots): ${profile.weaponEnum().nameEn}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = HazardAmber
                             )
                             Button(
                                 onClick = { onCreateRoom(selectedMode, selectedPvpFormat, profile.highestStage.toInt()) },
-                                enabled = onlineState.connected,
+                                enabled = onlineState.connected && !offlineMode,
                                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldBio, contentColor = ObsidianNight),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -282,6 +320,34 @@ fun OnlineScreen(
                                 Icon(Icons.Default.Add, null)
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (isAr) "إنشاء الغرفة" else "Create Room")
+                            }
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val isQueuedCoop = srv.matchmakingStatus == "QUEUED" && srv.matchmakingMode == "COOP"
+                                val isQueuedPvp = srv.matchmakingStatus == "QUEUED" && srv.matchmakingMode == "PVP"
+                                OutlinedButton(
+                                    onClick = { onMatchmake("COOP", isQueuedCoop) },
+                                    enabled = srv.connected,
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("matchmake_coop_button")
+                                ) {
+                                    Text(
+                                        if (isQueuedCoop) (if (isAr) "إلغاء البحث..." else "Cancel Co-op")
+                                        else (if (isAr) "بحث Co-op" else "Find Co-op"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { onMatchmake("PVP", isQueuedPvp) },
+                                    enabled = srv.connected,
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("matchmake_pvp_button")
+                                ) {
+                                    Text(
+                                        if (isQueuedPvp) (if (isAr) "إلغاء PvP..." else "Cancel PvP")
+                                        else (if (isAr) "بحث PvP 1v1" else "Find PvP 1v1"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
@@ -383,7 +449,7 @@ fun OnlineScreen(
             }
         }
 
-        // Right column: Available Waiting Rooms
+        // Right column: Friends System (Real Presence + Requests + Invites) & Available Waiting Rooms
         LazyColumn(
             modifier = Modifier
                 .weight(1.05f)
@@ -391,6 +457,136 @@ fun OnlineScreen(
             contentPadding = PaddingValues(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            if (isAr) "الأصدقاء والطلبات (Player ID)" else "Friends & Requests (Player ID)",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = SignalCyan,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (!srv.connected) {
+                            Text(
+                                if (isAr) "اتصل بخادم اللعب الجماعي (wss://) لإرسال طلبات الصداقة الحقيقية ومعرفة حالة الاتصال. لا يتم عرض أي أصدقاء وهميين."
+                                else "Connect to the dedicated WebSocket server (wss://) for real friend requests and live presence. No fake friends are shown.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = friendCodeInput,
+                                    onValueChange = { friendCodeInput = it.uppercase().take(16) },
+                                    singleLine = true,
+                                    label = { Text(if (isAr) "Player ID (مثل ZS-XXXX)" else "Player ID (ZS-XXXX)") },
+                                    modifier = Modifier.weight(1f).testTag("friend_player_id_input")
+                                )
+                                Button(
+                                    onClick = { onSendFriendRequest(friendCodeInput); friendCodeInput = "" },
+                                    enabled = friendCodeInput.length >= 4,
+                                    modifier = Modifier.height(48.dp).testTag("send_friend_request_button")
+                                ) {
+                                    Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(if (isAr) "طلب" else "Add")
+                                }
+                            }
+                            if (srv.incomingRequests.isNotEmpty()) {
+                                Text(
+                                    if (isAr) "طلبات واردة (${srv.incomingRequests.size})" else "Incoming (${srv.incomingRequests.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = HazardAmber
+                                )
+                                srv.incomingRequests.forEach { req ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("${req.displayName} (${req.playerId})", color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                        Row {
+                                            IconButton(onClick = { onAcceptFriendRequest(req.uid) }) {
+                                                Icon(Icons.Default.Check, contentDescription = "Accept", tint = EmeraldBio)
+                                            }
+                                            IconButton(onClick = { onRejectFriendRequest(req.uid) }) {
+                                                Icon(Icons.Default.Close, contentDescription = "Reject", tint = AlertCrimson)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (srv.pendingInvites.isNotEmpty()) {
+                                Text(
+                                    if (isAr) "دعوات الغرف (${srv.pendingInvites.size})" else "Room Invites (${srv.pendingInvites.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = EmeraldBio
+                                )
+                                srv.pendingInvites.forEach { inv ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text("${inv.fromName} • ${inv.mode} S${inv.stage}", color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                        Row {
+                                            IconButton(onClick = { onRespondInvite(inv.inviteId, true) }) {
+                                                Icon(Icons.Default.Check, contentDescription = "Accept Invite", tint = EmeraldBio)
+                                            }
+                                            IconButton(onClick = { onRespondInvite(inv.inviteId, false) }) {
+                                                Icon(Icons.Default.Close, contentDescription = "Decline Invite", tint = AlertCrimson)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (srv.friendsList.isEmpty()) {
+                                Text(
+                                    if (isAr) "لا يوجد أصدقاء بعد." else "No friends yet.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                srv.friendsList.forEach { fr ->
+                                    val statusColor = when (fr.status) {
+                                        "ONLINE" -> EmeraldBio
+                                        "IN_ROOM", "IN_MATCH" -> HazardAmber
+                                        else -> Color.Gray
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text("${fr.displayName} (${fr.playerId})", color = Color.White, style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                                            Text(fr.status, color = statusColor, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            OutlinedButton(
+                                                onClick = { onInviteFriend(fr.uid) },
+                                                enabled = fr.status == "ONLINE" && srv.activeInviteCode.isNotBlank(),
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                                modifier = Modifier.height(48.dp)
+                                            ) {
+                                                Text(if (isAr) "دعوة" else "Invite", style = MaterialTheme.typography.labelSmall)
+                                            }
+                                            IconButton(onClick = { onRemoveFriend(fr.uid) }) {
+                                                Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Friend", tint = AlertCrimson, modifier = Modifier.size(18.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 Text(
                     if (isAr) "الغرف المتاحة الآن (${onlineState.waitingRooms.size})" else "Available Rooms (${onlineState.waitingRooms.size})",

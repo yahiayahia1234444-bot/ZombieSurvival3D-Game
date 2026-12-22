@@ -23,7 +23,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.RestartAlt
@@ -42,12 +44,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.onFacebookSignInClicked
 import com.example.game.model.AppLanguage
 import com.example.game.model.ControlAndGraphicsSettings
 import com.example.game.model.DeviceCapabilities
@@ -82,10 +91,17 @@ fun SettingsAndAchievementsScreen(
     onToggleSound: (Boolean) -> Unit,
     onToggleVibration: (Boolean) -> Unit,
     onLanguageChanged: (AppLanguage) -> Unit,
+    onFacebookLinked: (String) -> Unit = {},
     onSignOut: () -> Unit
 ) {
     val lang = profile.languageEnum()
     val isAr = lang == AppLanguage.AR
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var linkingFb by remember { mutableStateOf(false) }
+    var linkError by remember { mutableStateOf<String?>(null) }
+    val fbLinked = profile.authProviders.contains("facebook.com") || profile.facebookId.isNotBlank()
+    val googleLinked = profile.authProviders.contains("google.com")
 
     Row(
         modifier = Modifier
@@ -509,6 +525,107 @@ fun SettingsAndAchievementsScreen(
             contentPadding = PaddingValues(bottom = 14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, SignalCyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.Badge, null, tint = SignalCyan, modifier = Modifier.size(18.dp))
+                            Text(
+                                if (isAr) "هوية اللاعب والحساب المرتبط" else "Player Identity & Linked Account",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            "Player ID: ${profile.playerId.ifBlank { "—" }}",
+                            color = EmeraldBio,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.testTag("settings_player_id")
+                        )
+                        Text(
+                            if (isAr) {
+                                "الحسابات المرتبطة: " + listOfNotNull(
+                                    if (googleLinked) "Google" else null,
+                                    if (fbLinked) "Facebook" else null
+                                ).ifEmpty { listOf("Firebase") }.joinToString(" • ")
+                            } else {
+                                "Linked: " + listOfNotNull(
+                                    if (googleLinked) "Google" else null,
+                                    if (fbLinked) "Facebook" else null
+                                ).ifEmpty { listOf("Firebase") }.joinToString(" • ")
+                            },
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                        if (linkError != null) {
+                            Text(
+                                text = linkError ?: "",
+                                color = AlertCrimson,
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        }
+                        if (!fbLinked) {
+                            Button(
+                                onClick = {
+                                    linkError = null
+                                    linkingFb = true
+                                    onFacebookSignInClicked(
+                                        context = context,
+                                        scope = scope,
+                                        linkToCurrentUser = true,
+                                        onAuthSuccess = { fbToken ->
+                                            linkingFb = false
+                                            onFacebookLinked(fbToken)
+                                        },
+                                        onAuthError = { msg ->
+                                            linkingFb = false
+                                            linkError = msg
+                                        },
+                                        onAuthCancelled = {
+                                            linkingFb = false
+                                        }
+                                    )
+                                },
+                                enabled = !linkingFb,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF1877F2),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("link_facebook_button")
+                            ) {
+                                Icon(Icons.Default.Link, null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    when {
+                                        linkingFb -> if (isAr) "جاري الربط..." else "Linking..."
+                                        isAr -> "ربط حساب Facebook"
+                                        else -> "Link Facebook Account"
+                                    }
+                                )
+                            }
+                        } else {
+                            Text(
+                                if (isAr) "تم ربط حساب Facebook بنفس معرّف اللاعب."
+                                else "Facebook account is linked to this Player ID.",
+                                color = EmeraldBio,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        }
+                    }
+                }
+            }
             item {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),

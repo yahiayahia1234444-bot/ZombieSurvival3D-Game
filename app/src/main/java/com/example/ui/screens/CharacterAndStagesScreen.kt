@@ -30,11 +30,16 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -46,15 +51,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.game.model.AppLanguage
-import com.example.game.model.BossArchetype
+import com.example.game.model.CampaignCatalog
+import com.example.game.model.ChapterId
 import com.example.game.model.CharacterPreset
 import com.example.game.model.PlayerProfile
+import com.example.game.model.StageObjectiveType
 import com.example.game.model.ZoneId
 import com.example.ui.AssetIcons
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.EmeraldBio
 import com.example.ui.theme.HazardAmber
 import com.example.ui.theme.ObsidianNight
+import com.example.ui.theme.SignalCyan
 
 @Composable
 fun CharacterAndStagesScreen(
@@ -64,7 +72,14 @@ fun CharacterAndStagesScreen(
 ) {
     val lang = profile.languageEnum()
     val isAr = lang == AppLanguage.AR
-    val stages = (1..40).toList()
+    var selectedChapter by remember {
+        mutableStateOf(ChapterId.forStage(profile.highestStage.toInt()))
+    }
+    val chapterStages = remember(selectedChapter) {
+        CampaignCatalog.stagesInChapter(selectedChapter)
+    }
+    val clearedInChapter = chapterStages.count { profile.isStageCleared(it.stageNumber) }
+    val zoneCount = ZoneId.entries.size
 
     Row(
         modifier = Modifier
@@ -103,13 +118,13 @@ fun CharacterAndStagesScreen(
                     ) {
                         Column {
                             Text(
-                                if (isAr) "الشخصية والمراحل (10 مناطق)" else "Survivor & Stages (10 Zones)",
+                                if (isAr) "8 فصول • 400 مرحلة • $zoneCount منطقة" else "8 Chapters • 400 Stages • $zoneCount Zones",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                if (isAr) "زعيم كل 5 مراحل • إعادة اللعب بدون مكافآت اقتصادية" else "Boss every 5 stages • Replay gives 0 rewards",
+                                if (isAr) "زعيم كل 5 مراحل + زعيم فصل • إعادة اللعب = 0 مكافآت" else "Boss every 5 stages + Chapter boss • Replay = 0 rewards",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = HazardAmber,
                                 maxLines = 1
@@ -144,7 +159,7 @@ fun CharacterAndStagesScreen(
 
             item {
                 Text(
-                    if (isAr) "مناطق العالم المفتوح (10)" else "Open World Zones (10)",
+                    if (isAr) "مناطق العالم المفتوح ($zoneCount)" else "Open World Zones ($zoneCount)",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -192,7 +207,7 @@ fun CharacterAndStagesScreen(
             }
         }
 
-        // Right column: Scrollable 40-Stage Progression List
+        // Right column: 8-Chapter Selector + 50-Stage List per Chapter (400 total)
         LazyColumn(
             modifier = Modifier
                 .weight(1.1f)
@@ -201,25 +216,95 @@ fun CharacterAndStagesScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
-                Text(
-                    if (isAr) "قائمة المراحل (1 - 40)" else "Stage Progression (1 - 40)",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Bold
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        if (isAr) "الفصول (8 فصول • 400 مرحلة)" else "Chapters (8 Chapters • 400 Stages)",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.Bold
+                    )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(ChapterId.entries) { ch ->
+                            val chCleared = CampaignCatalog.stagesInChapter(ch).count { profile.isStageCleared(it.stageNumber) }
+                            FilterChip(
+                                selected = selectedChapter == ch,
+                                onClick = { selectedChapter = ch },
+                                modifier = Modifier.testTag("chapter_chip_${ch.number}"),
+                                label = {
+                                    Text(
+                                        if (isAr) "ف${ch.number} ($chCleared/50)" else "Ch.${ch.number} ($chCleared/50)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                }
+                            )
+                        }
+                    }
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, SignalCyan.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    if (isAr) "الفصل ${selectedChapter.number}: ${selectedChapter.titleAr}"
+                                    else "Chapter ${selectedChapter.number}: ${selectedChapter.titleEn}",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = SignalCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    "$clearedInChapter / 50",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = EmeraldBio,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Text(
+                                selectedChapter.story(lang),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2
+                            )
+                            Text(
+                                if (isAr) "زعيم الفصل (${selectedChapter.endStage}): ${selectedChapter.boss.nameAr} • المراحل ${selectedChapter.startStage}-${selectedChapter.endStage}"
+                                else "Chapter Boss (${selectedChapter.endStage}): ${selectedChapter.boss.nameEn} • Stages ${selectedChapter.startStage}-${selectedChapter.endStage}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AlertCrimson,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
             }
 
-            items(stages) { stage ->
+            items(chapterStages, key = { it.stageNumber }) { st ->
+                val stage = st.stageNumber
                 val unlocked = profile.isStageUnlocked(stage)
                 val cleared = profile.isStageCleared(stage)
-                val isBoss = stage % 5 == 0
-                val zone = ZoneId.forStage(stage)
-                val boss = if (isBoss) BossArchetype.forBossStage(stage) else null
+                val isBoss = st.isBossStage
+                val boss = st.bossArchetype
+                val badgeColor = when {
+                    st.isChapterBoss -> AlertCrimson
+                    st.isMidBoss -> HazardAmber
+                    st.objectiveType == StageObjectiveType.RESCUE || st.objectiveType == StageObjectiveType.PROTECT -> SignalCyan
+                    else -> EmeraldBio
+                }
 
                 Card(
                     colors = CardDefaults.cardColors(
                         containerColor = when {
-                            isBoss && unlocked -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.45f)
+                            st.isChapterBoss && unlocked -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                            isBoss && unlocked -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
                             unlocked -> MaterialTheme.colorScheme.surfaceVariant
                             else -> MaterialTheme.colorScheme.surface
                         }
@@ -229,7 +314,7 @@ fun CharacterAndStagesScreen(
                         .fillMaxWidth()
                         .border(
                             1.dp,
-                            if (isBoss) AlertCrimson.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline,
+                            if (isBoss) badgeColor.copy(alpha = 0.7f) else MaterialTheme.colorScheme.outline,
                             RoundedCornerShape(12.dp)
                         )
                 ) {
@@ -239,9 +324,9 @@ fun CharacterAndStagesScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Surface(
-                            color = if (isBoss) AlertCrimson else if (cleared) EmeraldBio else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            color = if (isBoss) badgeColor else if (cleared) EmeraldBio else MaterialTheme.colorScheme.surfaceContainerHigh,
                             shape = RoundedCornerShape(9.dp),
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(44.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Text(
@@ -261,13 +346,9 @@ fun CharacterAndStagesScreen(
                                 horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
                                 Text(
-                                    if (isBoss) {
-                                        if (isAr) "مرحلة زعيم: ${boss?.nameAr}" else "BOSS: ${boss?.nameEn}"
-                                    } else {
-                                        if (isAr) "المرحلة $stage" else "Stage $stage"
-                                    },
+                                    st.title(lang),
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = if (isBoss) AlertCrimson else MaterialTheme.colorScheme.onSurface,
+                                    color = if (isBoss) badgeColor else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 1
                                 )
                                 if (cleared) Icon(
@@ -284,9 +365,21 @@ fun CharacterAndStagesScreen(
                                 )
                             }
                             Text(
-                                zone.title(lang) + (if (cleared) (if (isAr) " • إعادة بدون مكافآت" else " • Replay (0 rewards)") else ""),
+                                "${st.objectiveDesc(lang)} • ${st.zone.title(lang)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1
+                            )
+                            Text(
+                                if (cleared) {
+                                    if (isAr) "إعادة - 0 مكافآت" else "Replay - 0 rewards"
+                                } else {
+                                    val rewardSuffix = if (st.rewardGems > 0) " • +${st.rewardGems} 💎" else ""
+                                    val bossTag = if (boss != null) (if (isAr) " • زعيم" else " • Boss") else ""
+                                    "+${st.rewardCash}$ $rewardSuffix$bossTag"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (cleared) MaterialTheme.colorScheme.onSurfaceVariant else HazardAmber,
                                 maxLines = 1
                             )
                         }

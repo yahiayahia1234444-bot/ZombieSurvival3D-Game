@@ -12,14 +12,46 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
+data class FriendSummary(
+    val uid: String,
+    val playerId: String,
+    val displayName: String,
+    val status: String
+)
+
+data class FriendRequestSummary(
+    val uid: String,
+    val playerId: String,
+    val displayName: String
+)
+
+data class RoomInviteSummary(
+    val inviteId: String,
+    val fromPlayerId: String,
+    val fromName: String,
+    val inviteCode: String,
+    val mode: String,
+    val stage: Int
+)
+
 data class ServerConnectionState(
     val serverUrl: String = "",
     val connected: Boolean = false,
     val connecting: Boolean = false,
     val pingMs: Int = -1,
     val sessionToken: String = "",
+    val playerId: String = "",
+    val photoUrl: String = "",
+    val facebookId: String = "",
+    val authProviders: List<String> = emptyList(),
     val friendCode: String = "",
     val friends: List<String> = emptyList(),
+    val friendsList: List<FriendSummary> = emptyList(),
+    val incomingRequests: List<FriendRequestSummary> = emptyList(),
+    val outgoingRequests: List<FriendRequestSummary> = emptyList(),
+    val pendingInvites: List<RoomInviteSummary> = emptyList(),
+    val matchmakingStatus: String = "",
+    val matchmakingMode: String = "",
     val regions: List<String> = listOf("eu-west", "us-east", "me-central", "ap-south"),
     val selectedRegion: String = "eu-west",
     val activeInviteCode: String = "",
@@ -56,7 +88,14 @@ class GameServerClient(
         _state.value = _state.value.copy(selectedRegion = region)
     }
 
-    fun connect(rawUrl: String, uid: String, selectedCharacter: String) {
+    fun connect(
+        rawUrl: String,
+        uid: String,
+        selectedCharacter: String,
+        displayName: String = "",
+        photoUrl: String = "",
+        providers: List<String> = emptyList()
+    ) {
         val url = rawUrl.trim()
         if (!isValidServerUrl(url)) {
             _state.value = _state.value.copy(
@@ -75,6 +114,9 @@ class GameServerClient(
                     put("type", "auth")
                     put("uid", uid)
                     put("selectedCharacter", selectedCharacter)
+                    if (displayName.isNotBlank()) put("displayName", displayName)
+                    if (photoUrl.isNotBlank()) put("photoUrl", photoUrl)
+                    if (providers.isNotEmpty()) put("providers", JSONArray(providers))
                     val existingToken = _state.value.sessionToken
                     if (existingToken.isNotBlank()) put("sessionToken", existingToken)
                 }
@@ -115,6 +157,82 @@ class GameServerClient(
         val clean = code.trim().uppercase()
         if (clean.length < 4) return
         sendJson(JSONObject().put("type", "add_friend").put("friendCode", clean))
+    }
+
+    fun sendFriendRequestByPlayerId(targetPlayerId: String) {
+        val clean = targetPlayerId.trim().uppercase()
+        if (clean.length < 4) return
+        sendJson(JSONObject().put("type", "send_friend_request").put("targetPlayerId", clean))
+    }
+
+    fun acceptFriendRequest(fromUid: String) {
+        if (fromUid.isBlank()) return
+        sendJson(JSONObject().put("type", "accept_friend_request").put("fromUid", fromUid))
+    }
+
+    fun rejectFriendRequest(fromUid: String) {
+        if (fromUid.isBlank()) return
+        sendJson(JSONObject().put("type", "reject_friend_request").put("fromUid", fromUid))
+    }
+
+    fun removeFriend(friendUid: String) {
+        if (friendUid.isBlank()) return
+        sendJson(JSONObject().put("type", "remove_friend").put("friendUid", friendUid))
+    }
+
+    fun refreshFriends() {
+        if (!_state.value.connected) return
+        sendJson(JSONObject().put("type", "list_friends"))
+    }
+
+    fun inviteFriend(targetUid: String) {
+        if (!_state.value.connected || targetUid.isBlank()) return
+        sendJson(JSONObject().put("type", "invite_friend").put("targetUid", targetUid))
+    }
+
+    fun respondInvite(inviteId: String, accept: Boolean, weaponId: String) {
+        if (!_state.value.connected || inviteId.isBlank()) return
+        sendJson(
+            JSONObject()
+                .put("type", "respond_invite")
+                .put("inviteId", inviteId)
+                .put("accept", accept)
+                .put("weaponId", weaponId)
+        )
+        _state.value = _state.value.copy(
+            pendingInvites = _state.value.pendingInvites.filterNot { it.inviteId == inviteId }
+        )
+    }
+
+    fun requestMatchmake(mode: String, stage: Int, weaponId: String, name: String, cancel: Boolean = false) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "matchmake")
+                .put("mode", mode)
+                .put("region", _state.value.selectedRegion)
+                .put("stage", stage)
+                .put("weaponId", weaponId)
+                .put("name", name)
+                .put("cancel", cancel)
+        )
+    }
+
+    /** Sends a Meta OAuth user access token to be verified strictly server-side. */
+    fun authWithFacebook(accessToken: String, selectedCharacter: String) {
+        if (accessToken.isBlank()) return
+        sendJson(
+            JSONObject()
+                .put("type", "auth_facebook")
+                .put("accessToken", accessToken)
+                .put("selectedCharacter", selectedCharacter)
+        )
+    }
+
+    /** Links a verified Meta Facebook account to the current authenticated server session. */
+    fun linkFacebook(accessToken: String) {
+        if (!_state.value.connected || accessToken.isBlank()) return
+        sendJson(JSONObject().put("type", "link_facebook").put("accessToken", accessToken))
     }
 
     fun createServerRoom(mode: String, pvpFormat: String, stage: Int, weaponId: String, name: String) {
@@ -172,13 +290,33 @@ class GameServerClient(
                 } else {
                     _state.value.regions
                 }
+                val providersArr = msg.optJSONArray("authProviders") ?: JSONArray()
+                val providers = (0 until providersArr.length()).mapNotNull { providersArr.optString(it).takeIf(String::isNotBlank) }
                 _state.value = _state.value.copy(
                     connected = true,
                     connecting = false,
                     sessionToken = msg.optString("sessionToken"),
+                    playerId = msg.optString("playerId", _state.value.playerId),
+                    photoUrl = msg.optString("photoUrl", _state.value.photoUrl),
+                    facebookId = msg.optString("facebookId", _state.value.facebookId),
+                    authProviders = providers,
                     friendCode = msg.optString("friendCode"),
                     friends = friends,
+                    friendsList = parseFriendsList(msg.optJSONArray("friendsList")),
+                    incomingRequests = parseRequests(msg.optJSONArray("incomingRequests")),
+                    outgoingRequests = parseRequests(msg.optJSONArray("outgoingRequests")),
                     regions = regions,
+                    lastError = null
+                )
+            }
+            "account_linked" -> {
+                val providersArr = msg.optJSONArray("authProviders") ?: JSONArray()
+                val providers = (0 until providersArr.length()).mapNotNull { providersArr.optString(it).takeIf(String::isNotBlank) }
+                _state.value = _state.value.copy(
+                    playerId = msg.optString("playerId", _state.value.playerId),
+                    facebookId = msg.optString("facebookId", _state.value.facebookId),
+                    photoUrl = msg.optString("photoUrl", _state.value.photoUrl),
+                    authProviders = providers,
                     lastError = null
                 )
             }
@@ -189,10 +327,40 @@ class GameServerClient(
                     _state.value = _state.value.copy(pingMs = rtt)
                 }
             }
-            "friend_added" -> {
-                val friendsArr = msg.optJSONArray("friends") ?: JSONArray()
-                val friends = (0 until friendsArr.length()).mapNotNull { friendsArr.optString(it).takeIf(String::isNotBlank) }
-                _state.value = _state.value.copy(friends = friends, lastError = null)
+            "friend_added", "friends_update", "friend_request_sent" -> {
+                val friendUidsArr = msg.optJSONArray("friendUids")
+                val friendsArr = friendUidsArr ?: msg.optJSONArray("friends") ?: JSONArray()
+                val uids = (0 until friendsArr.length()).mapNotNull { friendsArr.optString(it).takeIf(String::isNotBlank) }
+                _state.value = _state.value.copy(
+                    friends = if (uids.isNotEmpty()) uids else _state.value.friends,
+                    friendsList = parseFriendsList(msg.optJSONArray("friendsList") ?: msg.optJSONArray("friends")),
+                    incomingRequests = parseRequests(msg.optJSONArray("incomingRequests")),
+                    outgoingRequests = parseRequests(msg.optJSONArray("outgoingRequests")),
+                    lastError = null
+                )
+            }
+            "room_invite_received" -> {
+                val invite = RoomInviteSummary(
+                    inviteId = msg.optString("inviteId"),
+                    fromPlayerId = msg.optString("fromPlayerId"),
+                    fromName = msg.optString("fromName", "Survivor"),
+                    inviteCode = msg.optString("inviteCode"),
+                    mode = msg.optString("mode", "COOP"),
+                    stage = msg.optInt("stage", 1)
+                )
+                if (invite.inviteId.isNotBlank()) {
+                    _state.value = _state.value.copy(
+                        pendingInvites = (_state.value.pendingInvites + invite).distinctBy { it.inviteId }
+                    )
+                }
+            }
+            "matchmake_status" -> {
+                _state.value = _state.value.copy(
+                    matchmakingMode = msg.optString("mode", _state.value.matchmakingMode),
+                    matchmakingStatus = msg.optString("status"),
+                    activeInviteCode = msg.optString("inviteCode", _state.value.activeInviteCode),
+                    lastError = null
+                )
             }
             "room_snapshot" -> {
                 _state.value = _state.value.copy(
@@ -207,10 +375,39 @@ class GameServerClient(
             "pvp_damage" -> {
                 onPvpDamage(msg.optInt("damage", 10))
             }
-            "error", "tx_rejected" -> {
+            "error", "auth_error", "tx_rejected" -> {
                 val err = msg.optString("message").ifBlank { msg.optString("reason", "Server error") }
                 _state.value = _state.value.copy(lastError = err)
             }
+        }
+    }
+
+    private fun parseFriendsList(arr: JSONArray?): List<FriendSummary> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val uid = obj.optString("uid")
+            if (uid.isBlank()) return@mapNotNull null
+            FriendSummary(
+                uid = uid,
+                playerId = obj.optString("playerId"),
+                displayName = obj.optString("displayName", "Survivor"),
+                status = obj.optString("status", "OFFLINE")
+            )
+        }
+    }
+
+    private fun parseRequests(arr: JSONArray?): List<FriendRequestSummary> {
+        if (arr == null) return emptyList()
+        return (0 until arr.length()).mapNotNull { i ->
+            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+            val uid = obj.optString("uid")
+            if (uid.isBlank()) return@mapNotNull null
+            FriendRequestSummary(
+                uid = uid,
+                playerId = obj.optString("playerId"),
+                displayName = obj.optString("displayName", "Survivor")
+            )
         }
     }
 

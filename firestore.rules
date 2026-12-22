@@ -38,17 +38,24 @@ service cloud.firestore {
 
     function isValidPlayerProfile(data) {
       return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             (!('playerId' in data) || (data.playerId is string && data.playerId.size() <= 24)) &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
+             (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 500)) &&
+             (!('facebookId' in data) || (data.facebookId is string && data.facebookId.size() <= 64)) &&
+             (!('authProviders' in data) || (data.authProviders is list && data.authProviders.size() <= 6 && (data.authProviders.size() == 0 || data.authProviders[0] is string))) &&
              isValidGender(data.selectedGender) &&
              (!('selectedCharacter' in data) || isValidCharacter(data.selectedCharacter)) &&
              data.cash is int && data.cash >= 0 && data.cash <= 99999999 &&
              data.gems is int && data.gems >= 0 && data.gems <= 9999999 &&
-             data.highestStage is int && data.highestStage >= 1 && data.highestStage <= 100 &&
-             (!('clearedStages' in data) || (data.clearedStages is list && data.clearedStages.size() <= 100 && (data.clearedStages.size() == 0 || data.clearedStages[0] is int))) &&
-             (!('bossDefeatedStages' in data) || (data.bossDefeatedStages is list && data.bossDefeatedStages.size() <= 25 && (data.bossDefeatedStages.size() == 0 || data.bossDefeatedStages[0] is int))) &&
+             data.highestStage is int && data.highestStage >= 1 && data.highestStage <= 400 &&
+             (!('clearedStages' in data) || (data.clearedStages is list && data.clearedStages.size() <= 400 && (data.clearedStages.size() == 0 || data.clearedStages[0] is int))) &&
+             (!('bossDefeatedStages' in data) || (data.bossDefeatedStages is list && data.bossDefeatedStages.size() <= 80 && (data.bossDefeatedStages.size() == 0 || data.bossDefeatedStages[0] is int))) &&
              data.ownedWeapons is list && data.ownedWeapons.size() >= 1 && data.ownedWeapons.size() <= 12 &&
              data.ownedWeapons[0] is string &&
              isValidWeapon(data.equippedWeapon) &&
+             (!('primaryWeaponSlot' in data) || isValidWeapon(data.primaryWeaponSlot)) &&
+             (!('secondaryWeaponSlot' in data) || data.secondaryWeaponSlot == '' || isValidWeapon(data.secondaryWeaponSlot)) &&
+             (!('activeSlot' in data) || (data.activeSlot is int && data.activeSlot >= 1 && data.activeSlot <= 2)) &&
              (!('weaponUpgrades' in data) || data.weaponUpgrades is map) &&
              data.backpackTier is int && data.backpackTier >= 1 && data.backpackTier <= 4 &&
              data.medkits is int && data.medkits >= 0 && data.medkits <= 500 &&
@@ -80,7 +87,7 @@ service cloud.firestore {
              data.hostName is string && data.hostName.size() >= 1 && data.hostName.size() <= 40 &&
              data.mode in ['COOP', 'PVP'] &&
              data.pvpFormat in ['SOLO', 'TEAM'] &&
-             data.stageNumber is int && data.stageNumber >= 1 && data.stageNumber <= 100 &&
+             data.stageNumber is int && data.stageNumber >= 1 && data.stageNumber <= 400 &&
              data.zoneId is string && data.zoneId.size() >= 1 && data.zoneId.size() <= 40 &&
              data.status in ['WAITING', 'PLAYING', 'FINISHED'] &&
              data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 4 &&
@@ -142,9 +149,11 @@ service cloud.firestore {
                          'soundEnabled', 'vibrationEnabled', 'language', 'createdAt', 'updatedAt'
                        ]) &&
                        incoming().keys().hasOnly([
-                         'userId', 'displayName', 'selectedGender', 'selectedCharacter', 'cash', 'gems',
+                         'userId', 'playerId', 'displayName', 'photoUrl', 'facebookId', 'authProviders',
+                         'selectedGender', 'selectedCharacter', 'cash', 'gems',
                          'highestStage', 'clearedStages', 'bossDefeatedStages',
-                         'ownedWeapons', 'equippedWeapon', 'weaponUpgrades', 'backpackTier',
+                         'ownedWeapons', 'equippedWeapon', 'primaryWeaponSlot', 'secondaryWeaponSlot', 'activeSlot',
+                         'weaponUpgrades', 'backpackTier',
                          'medkits', 'grenades', 'ammoReserve', 'scrap', 'gunpowder', 'herbs',
                          'electronics', 'rareParts', 'treasures', 'achievements',
                          'dailyStreak', 'lastDailyClaimDay', 'totalKills', 'bossesDefeated',
@@ -158,11 +167,14 @@ service cloud.firestore {
                        request.auth.uid == userId &&
                        isValidPlayerProfile(incoming()) &&
                        incoming().userId == existing().userId &&
+                       (!('playerId' in existing()) || existing().playerId == '' || incoming().playerId == existing().playerId) &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
-                         'displayName', 'selectedGender', 'selectedCharacter', 'cash', 'gems',
+                         'playerId', 'displayName', 'photoUrl', 'facebookId', 'authProviders',
+                         'selectedGender', 'selectedCharacter', 'cash', 'gems',
                          'highestStage', 'clearedStages', 'bossDefeatedStages',
-                         'ownedWeapons', 'equippedWeapon', 'weaponUpgrades', 'backpackTier',
+                         'ownedWeapons', 'equippedWeapon', 'primaryWeaponSlot', 'secondaryWeaponSlot', 'activeSlot',
+                         'weaponUpgrades', 'backpackTier',
                          'medkits', 'grenades', 'ammoReserve', 'scrap', 'gunpowder', 'herbs',
                          'electronics', 'rareParts', 'treasures', 'achievements',
                          'dailyStreak', 'lastDailyClaimDay', 'totalKills', 'bossesDefeated',
