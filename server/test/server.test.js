@@ -18,9 +18,14 @@ function waitForMsg(ws, predicate) {
   });
 }
 
-test("multiplayer server auth, economy, invite rooms, zombie sync & replay rule", async () => {
+test("multiplayer server auth, economy, invite rooms, zombie sync & replay rule", async (t) => {
   const app = createServerApp({ persist: false, tickIntervalMs: 80, disconnectGraceMs: 250 });
   await new Promise((resolve) => app.httpServer.listen(0, "127.0.0.1", resolve));
+  const openSockets = [];
+  t.after(async () => {
+    openSockets.forEach((s) => { try { s.close(); } catch {} });
+    await app.close();
+  });
   const addr = app.httpServer.address();
   const baseUrl = `http://127.0.0.1:${addr.port}`;
   const wsUrl = `ws://127.0.0.1:${addr.port}`;
@@ -33,6 +38,7 @@ test("multiplayer server auth, economy, invite rooms, zombie sync & replay rule"
 
   const ws1 = new WebSocket(wsUrl);
   const ws2 = new WebSocket(wsUrl);
+  openSockets.push(ws1, ws2);
   await Promise.all([
     new Promise((r) => ws1.once("open", r)),
     new Promise((r) => ws2.once("open", r)),
@@ -104,12 +110,9 @@ test("multiplayer server auth, economy, invite rooms, zombie sync & replay rule"
   assert.equal(gift.kind, "HEAL");
   assert.equal(gift.amount, 25);
 
-  ws1.close();
-  ws2.close();
-  await app.close();
 });
 
-test("facebook login verifies token, keeps immutable playerId, restores progress, and prevents duplicates", async () => {
+test("facebook login verifies token, keeps immutable playerId, restores progress, and prevents duplicates", async (t) => {
   const mockFetch = async (url) => {
     if (url.includes("debug_token")) {
       const valid = url.includes("valid_fb_token_1234567890");
@@ -139,9 +142,15 @@ test("facebook login verifies token, keeps immutable playerId, restores progress
     facebookAppSecret: "server_only_test_secret",
   });
   await new Promise((resolve) => app.httpServer.listen(0, "127.0.0.1", resolve));
+  const openSockets = [];
+  t.after(async () => {
+    openSockets.forEach((s) => { try { s.close(); } catch {} });
+    await app.close();
+  });
   const wsUrl = `ws://127.0.0.1:${app.httpServer.address().port}`;
 
   const wsA = new WebSocket(wsUrl);
+  openSockets.push(wsA);
   await new Promise((r) => wsA.once("open", r));
   const auth1P = waitForMsg(wsA, (m) => m.type === "auth_ok");
   wsA.send(JSON.stringify({ type: "auth_facebook", accessToken: "valid_fb_token_1234567890" }));
@@ -159,6 +168,7 @@ test("facebook login verifies token, keeps immutable playerId, restores progress
 
   // Repeat login restores exact same playerId and progress without duplicates
   const wsB = new WebSocket(wsUrl);
+  openSockets.push(wsB);
   await new Promise((r) => wsB.once("open", r));
   const auth2P = waitForMsg(wsB, (m) => m.type === "auth_ok");
   wsB.send(JSON.stringify({ type: "auth_facebook", accessToken: "valid_fb_token_1234567890" }));
@@ -170,6 +180,7 @@ test("facebook login verifies token, keeps immutable playerId, restores progress
 
   // Different player trying to link already-bound Facebook account is rejected
   const wsC = new WebSocket(wsUrl);
+  openSockets.push(wsC);
   await new Promise((r) => wsC.once("open", r));
   const authCP = waitForMsg(wsC, (m) => m.type === "auth_ok");
   wsC.send(JSON.stringify({ type: "auth", uid: "google_other_user" }));
@@ -178,18 +189,21 @@ test("facebook login verifies token, keeps immutable playerId, restores progress
   wsC.send(JSON.stringify({ type: "link_facebook", accessToken: "valid_fb_token_1234567890" }));
   const linkErr = await linkErrP;
   assert.equal(linkErr.code, "FB_ALREADY_LINKED");
-  wsC.close();
-
-  await app.close();
 });
 
-test("friend requests by Player ID, real presence, offline invite rejection, matchmaking, and PvP zero zombies", async () => {
+test("friend requests by Player ID, real presence, offline invite rejection, matchmaking, and PvP zero zombies", async (t) => {
   const app = createServerApp({ persist: false, tickIntervalMs: 80, disconnectGraceMs: 250 });
   await new Promise((resolve) => app.httpServer.listen(0, "127.0.0.1", resolve));
+  const openSockets = [];
+  t.after(async () => {
+    openSockets.forEach((s) => { try { s.close(); } catch {} });
+    await app.close();
+  });
   const wsUrl = `ws://127.0.0.1:${app.httpServer.address().port}`;
 
   const ws1 = new WebSocket(wsUrl);
   const ws2 = new WebSocket(wsUrl);
+  openSockets.push(ws1, ws2);
   await Promise.all([
     new Promise((r) => ws1.once("open", r)),
     new Promise((r) => ws2.once("open", r)),
@@ -227,9 +241,20 @@ test("friend requests by Player ID, real presence, offline invite rejection, mat
   assert.equal(pvpSnap.status, "PLAYING");
   assert.equal(pvpSnap.zombies.length, 0);
 
-  // Offline friend invite must be explicitly rejected (never faked)
+  // Verify queued player (ws1) can act inside matchmade PvP room (tests active room lookup fix)
+  const pvpDmgP = waitForMsg(ws2, (m) => m.type === "pvp_damage" && m.fromUid === "friend_a_01");
+  ws1.send(JSON.stringify({ type: "pvp_hit", targetUid: "friend_b_02", damage: 20 }));
+  const pvpDmg = await pvpDmgP;
+  assert.equal(pvpDmg.hp, 80);
+
+  // Offline friend presence update + explicit invite rejection (never faked)
+  const offlinePresenceP = waitForMsg(
+    ws1,
+    (m) => m.type === "friends_update" && m.friends.some((f) => f.uid === "friend_b_02" && f.status === "OFFLINE")
+  );
   ws2.close();
-  await new Promise((r) => setTimeout(r, 80));
+  await offlinePresenceP;
+
   const invErrP = waitForMsg(ws1, (m) => m.type === "tx_rejected" && m.code === "FRIEND_OFFLINE");
   ws1.send(JSON.stringify({ type: "invite_friend", targetUid: "friend_b_02" }));
   await invErrP;
@@ -239,17 +264,17 @@ test("friend requests by Player ID, real presence, offline invite rejection, mat
   ws1.send(JSON.stringify({ type: "stage_clear", stage: 400 }));
   const cleared400 = await clear400P;
   assert.equal(cleared400.replay, false);
-
-  ws1.close();
-  await app.close();
 });
 
-test("squad lobby enforces max 4 players, ready toggle, leader transfer, and kick", async () => {
+test("squad lobby enforces max 4 players, ready toggle, leader transfer, and kick", async (t) => {
   const app = createServerApp({ persist: false, tickIntervalMs: 120, disconnectGraceMs: 250 });
   await new Promise((resolve) => app.httpServer.listen(0, "127.0.0.1", resolve));
-  const wsUrl = `ws://127.0.0.1:${app.httpServer.address().port}`;
-
   const sockets = [];
+  t.after(async () => {
+    sockets.forEach((s) => { try { s.close(); } catch {} });
+    await app.close();
+  });
+  const wsUrl = `ws://127.0.0.1:${app.httpServer.address().port}`;
   for (let i = 1; i <= 5; i++) {
     const ws = new WebSocket(wsUrl);
     await new Promise((r) => ws.once("open", r));
@@ -291,8 +316,6 @@ test("squad lobby enforces max 4 players, ready toggle, leader transfer, and kic
   sockets[1].send(JSON.stringify({ type: "kick_member", targetUid: "squad_u_4" }));
   await Promise.all([kickedP, snapAfterKickP]);
 
-  sockets.forEach((s) => s.close());
-  await app.close();
 });
 
 

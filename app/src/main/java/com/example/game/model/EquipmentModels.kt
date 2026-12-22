@@ -7,6 +7,7 @@ enum class EquipmentCategory(val nameAr: String, val nameEn: String) {
     HELMET("خوذة", "Helmets"),
     ARMOR("سترة واقية", "Armor Vests"),
     BACKPACK("حقيبة", "Backpacks"),
+    BOOTS("أحذية تكتيكية", "Boots"),
     MEDKIT("إسعافات", "Medkits"),
     SURVIVAL("أدوات البقاء", "Survival"),
     EXPLORATION("الاستكشاف", "Exploration"),
@@ -109,6 +110,20 @@ enum class EquipmentId(
     ENGINEER_TOOLKIT(
         "حقيبة مهندس", "Engineer Toolkit", "أداة تفعيل الأجهزة والمهام (+10 سعة)", "Objective toolkit (+10 bag slots)",
         EquipmentCategory.MISSION, 1180, bagBonus = 10, reloadBonusPct = 0.05f
+    ),
+    // Boots
+    COMBAT_BOOTS(
+        "أحذية قتالية", "Combat Boots", "أحذية متينة تزيد سرعة الحركة +8% وتضيف +6 صحة", "Tactical boots (+8% speed, +6 HP)",
+        EquipmentCategory.BOOTS, 520, maxHpBonus = 6f, speedBonusPct = 0.08f
+    ),
+    ASSAULT_GREAVES(
+        "أحذية الاقتحام المدرعة", "Assault Greaves", "سرعة +12% وتخفيف ضرر 5% أثناء الاشتباك", "Armored combat boots (+12% speed, -5% dmg)",
+        EquipmentCategory.BOOTS, 1340, damageReductionPct = 0.05f, speedBonusPct = 0.12f
+    ),
+    // Protective Gear
+    RIOT_SHIELD_RIG(
+        "تجهيز الحماية الشامل", "Riot Protection Rig", "درع حماية جانبي يرفع الصحة +30 ويقلل الضرر 16%", "Heavy riot guard (+30 HP, -16% dmg)",
+        EquipmentCategory.ARMOR, 2150, maxHpBonus = 30f, damageReductionPct = 0.16f
     );
 
     fun title(lang: AppLanguage): String = if (lang == AppLanguage.AR) nameAr else nameEn

@@ -2,7 +2,7 @@
  * Zombie Survival 3D — Authoritative Multiplayer WebSocket Server (Co-op & PvP)
  *
  * Features:
- * - All 10 weapons & 6 characters matching Android GameModels.kt
+ * - All 50 weapons & 6 characters matching Android GameModels.kt
  * - Server-authoritative economy, weapon ownership, upgrades, and replay 0-reward rule
  * - Multi-region rooms (eu-west, us-east, me-central, ap-south), invite codes, and friend codes
  * - Server-authoritative zombie spawning, movement ticks, HP/damage validation & hit sync
@@ -667,8 +667,32 @@ function createServerApp(options = {}) {
     let msgWindowStart = Date.now();
     let msgCount = 0;
 
+    function getActiveRoom() {
+      const rid = (sessionUid ? userCurrentRoom.get(sessionUid) : null) || currentRoomId;
+      if (!rid) {
+        currentRoomId = null;
+        return null;
+      }
+      const r = rooms.get(rid);
+      if (!r || (sessionUid && !r.players.has(sessionUid))) {
+        if (currentRoomId === rid) currentRoomId = null;
+        return null;
+      }
+      currentRoomId = rid;
+      return r;
+    }
+
+    function notifyFriendsPresence(uid) {
+      const l = ledgers.get(uid);
+      if (!l) return;
+      for (const fUid of l.friends) {
+        sendFriendsUpdate(fUid);
+      }
+    }
+
     function sendAuthOk(ws, ledger, extra = {}) {
       onlineSockets.set(ledger.uid, ws);
+      notifyFriendsPresence(ledger.uid);
       const token = signSessionToken(ledger.uid);
       const friendsPayload = buildFriendsPayload(ledger);
       send(ws, {
@@ -930,7 +954,8 @@ function createServerApp(options = {}) {
           send(ws, { type: "tx_rejected", code: "NOT_FRIEND", reason: "Target player is not in your friends list" });
           return;
         }
-        if (!currentRoomId || !rooms.has(currentRoomId)) {
+        const room = getActiveRoom();
+        if (!room) {
           send(ws, { type: "tx_rejected", code: "NO_ACTIVE_ROOM", reason: "Create or join a room before inviting a friend" });
           return;
         }
@@ -939,7 +964,6 @@ function createServerApp(options = {}) {
           send(ws, { type: "tx_rejected", code: "FRIEND_OFFLINE", reason: "Friend is currently offline" });
           return;
         }
-        const room = rooms.get(currentRoomId);
         const inviteId = `inv_${crypto.randomBytes(4).toString("hex")}`;
         const invite = {
           inviteId,
@@ -978,8 +1002,9 @@ function createServerApp(options = {}) {
           send(ws, { type: "tx_rejected", reason: "Room is no longer available or full" });
           return;
         }
-        if (currentRoomId && rooms.has(currentRoomId)) {
-          removePlayerFromRoom(rooms.get(currentRoomId), sessionUid);
+        const prevRoom = getActiveRoom();
+        if (prevRoom) {
+          removePlayerFromRoom(prevRoom, sessionUid);
         }
         currentRoomId = room.id;
         userCurrentRoom.set(sessionUid, room.id);
@@ -1134,8 +1159,9 @@ function createServerApp(options = {}) {
       }
 
       if (msg.type === "create_room" || msg.type === "join_room") {
-        if (currentRoomId && rooms.has(currentRoomId)) {
-          removePlayerFromRoom(rooms.get(currentRoomId), sessionUid);
+        const prevRoom = getActiveRoom();
+        if (prevRoom) {
+          removePlayerFromRoom(prevRoom, sessionUid);
           currentRoomId = null;
         }
         let room = null;
@@ -1207,8 +1233,9 @@ function createServerApp(options = {}) {
         return;
       }
 
-      if (msg.type === "set_ready" && currentRoomId && rooms.has(currentRoomId)) {
-        const room = rooms.get(currentRoomId);
+      if (msg.type === "set_ready") {
+        const room = getActiveRoom();
+        if (!room) return;
         const player = room.players.get(sessionUid);
         if (!player) return;
         player.ready = Boolean(msg.ready);
@@ -1216,8 +1243,9 @@ function createServerApp(options = {}) {
         return;
       }
 
-      if (msg.type === "kick_member" && currentRoomId && rooms.has(currentRoomId)) {
-        const room = rooms.get(currentRoomId);
+      if (msg.type === "kick_member") {
+        const room = getActiveRoom();
+        if (!room) return;
         if (room.hostUid !== sessionUid) {
           send(ws, { type: "error", message: "Only host can kick members" });
           return;
@@ -1236,8 +1264,9 @@ function createServerApp(options = {}) {
         return;
       }
 
-      if (msg.type === "transfer_leader" && currentRoomId && rooms.has(currentRoomId)) {
-        const room = rooms.get(currentRoomId);
+      if (msg.type === "transfer_leader") {
+        const room = getActiveRoom();
+        if (!room) return;
         if (room.hostUid !== sessionUid) {
           send(ws, { type: "error", message: "Only host can transfer leadership" });
           return;
@@ -1252,8 +1281,9 @@ function createServerApp(options = {}) {
         return;
       }
 
-      if (msg.type === "start_room" && currentRoomId && rooms.has(currentRoomId)) {
-        const room = rooms.get(currentRoomId);
+      if (msg.type === "start_room") {
+        const room = getActiveRoom();
+        if (!room) return;
         if (room.hostUid !== sessionUid) {
           send(ws, { type: "error", message: "Only host can start" });
           return;
@@ -1268,15 +1298,18 @@ function createServerApp(options = {}) {
         return;
       }
 
-      if (msg.type === "leave_room" && currentRoomId && rooms.has(currentRoomId)) {
-        removePlayerFromRoom(rooms.get(currentRoomId), sessionUid);
+      if (msg.type === "leave_room") {
+        const room = getActiveRoom();
+        if (!room) return;
+        removePlayerFromRoom(room, sessionUid);
         currentRoomId = null;
         send(ws, { type: "left_room" });
         return;
       }
 
-      if (msg.type === "player_state" && currentRoomId && rooms.has(currentRoomId)) {
-        const room = rooms.get(currentRoomId);
+      if (msg.type === "player_state") {
+        const room = getActiveRoom();
+        if (!room) return;
         const player = room.players.get(sessionUid);
         if (!player) return;
         const nextX = clamp(msg.x, WORLD_MIN_X, WORLD_MAX_X);
@@ -1306,8 +1339,9 @@ function createServerApp(options = {}) {
         return;
       }
 
-      if (msg.type === "zombie_hit" && currentRoomId && rooms.has(currentRoomId)) {
-        const room = rooms.get(currentRoomId);
+      if (msg.type === "zombie_hit") {
+        const room = getActiveRoom();
+        if (!room) return;
         const zId = parseInt(msg.zombieId, 10);
         const dmg = clamp(msg.damage, 1, 500);
         const idx = room.zombies.findIndex((z) => z.id === zId);
@@ -1326,8 +1360,9 @@ function createServerApp(options = {}) {
         return;
       }
 
-      if (msg.type === "pvp_hit" && currentRoomId && rooms.has(currentRoomId)) {
-        const room = rooms.get(currentRoomId);
+      if (msg.type === "pvp_hit") {
+        const room = getActiveRoom();
+        if (!room) return;
         if (room.mode !== "PVP") return;
         const target = room.players.get(sanitizeUid(msg.targetUid));
         if (!target || target.uid === sessionUid) return;
@@ -1337,8 +1372,9 @@ function createServerApp(options = {}) {
         return;
       }
 
-      if (msg.type === "gift" && currentRoomId && rooms.has(currentRoomId)) {
-        const room = rooms.get(currentRoomId);
+      if (msg.type === "gift") {
+        const room = getActiveRoom();
+        if (!room) return;
         if (room.mode !== "COOP") return;
         const kind = msg.kind === "AMMO" ? "AMMO" : "HEAL";
         const amount = kind === "AMMO" ? clamp(msg.amount || 18, 1, 40) : clamp(msg.amount || 25, 1, 60);
@@ -1376,6 +1412,7 @@ function createServerApp(options = {}) {
     ws.on("close", () => {
       if (sessionUid && onlineSockets.get(sessionUid) === ws) {
         onlineSockets.delete(sessionUid);
+        notifyFriendsPresence(sessionUid);
       }
       for (const mode of ["COOP", "PVP"]) {
         const q = matchmakeQueues[mode];
@@ -1383,8 +1420,8 @@ function createServerApp(options = {}) {
           if (q[i].ws === ws) q.splice(i, 1);
         }
       }
-      if (!currentRoomId || !rooms.has(currentRoomId) || !sessionUid) return;
-      const room = rooms.get(currentRoomId);
+      const room = getActiveRoom();
+      if (!room || !sessionUid) return;
       const player = room.players.get(sessionUid);
       if (!player || player.ws !== ws) return;
       player.connected = false;

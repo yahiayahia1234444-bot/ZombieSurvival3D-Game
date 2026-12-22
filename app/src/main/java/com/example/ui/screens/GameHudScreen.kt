@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.GpsFixed
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.Refresh
@@ -696,6 +697,18 @@ fun GameHudScreen(
                             sizeDp = (48 * btnScale).dp,
                             testTag = "hud_jump_button"
                         ) { if (!editLayoutMode) simulation.jump() }
+                    }
+
+                    // Crouch (next to Jump — stealth posture, reduced recoil/spread & lowered eye height)
+                    Box(modifier = Modifier.align(Alignment.BottomStart).padding(start = 110.dp, bottom = 6.dp)) {
+                        HudActionBtn(
+                            icon = Icons.Default.KeyboardArrowDown,
+                            desc = if (isAr) "انحناء" else "Crouch",
+                            color = if (hud.isCrouching) HazardAmber else Color(0xFF28343A),
+                            iconTint = if (hud.isCrouching) ObsidianNight else Color.White,
+                            sizeDp = (48 * btnScale).dp,
+                            testTag = "hud_crouch_button"
+                        ) { if (!editLayoutMode) simulation.toggleCrouch() }
                     }
 
                     // Primary Fire Trigger (press-and-hold WITH drag-to-aim tracking like Free Fire!)

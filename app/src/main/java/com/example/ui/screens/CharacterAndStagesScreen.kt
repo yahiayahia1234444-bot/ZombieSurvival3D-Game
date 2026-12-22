@@ -49,15 +49,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.R
+import com.example.engine.CharacterPreviewSurface
+import com.example.engine.PreviewAnimState
 import com.example.game.model.AppLanguage
 import com.example.game.model.CampaignCatalog
 import com.example.game.model.ChapterId
 import com.example.game.model.CharacterPreset
 import com.example.game.model.PlayerProfile
 import com.example.game.model.StageObjectiveType
+import com.example.game.model.SurvivorGender
+import com.example.game.model.ZombieType
 import com.example.game.model.ZoneId
-import com.example.ui.AssetIcons
+import com.example.ui.components.CharacterAvatarBadge
+import com.example.ui.components.zombieAccentColor
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.EmeraldBio
 import com.example.ui.theme.HazardAmber
@@ -80,6 +84,11 @@ fun CharacterAndStagesScreen(
     }
     val clearedInChapter = chapterStages.count { profile.isStageCleared(it.stageNumber) }
     val zoneCount = ZoneId.entries.size
+    var previewZombies by remember { mutableStateOf(false) }
+    var selectedZombie by remember { mutableStateOf(ZombieType.EXPLOSIVE) }
+    var previewAnim by remember { mutableStateOf(PreviewAnimState.IDLE) }
+    val activePreset = profile.characterPreset()
+    val equippedWeapon = remember(profile.equippedWeapon) { profile.weaponEnum() }
 
     Row(
         modifier = Modifier
@@ -88,71 +97,213 @@ fun CharacterAndStagesScreen(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Left column: World Panorama + Boy/Girl Selection + 8 Open-World Zones
+        // Left column: Real Live 3D Turntable Viewer + 6 Humans (3M/3F) / 11 Zombies + Open-World Zones
         LazyColumn(
             modifier = Modifier
                 .weight(0.95f)
                 .fillMaxHeight(),
             contentPadding = PaddingValues(bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(92.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.img_world_banner_1797803492159),
-                        contentDescription = "Open world zones panorama",
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        FilterChip(
+                            selected = !previewZombies,
+                            onClick = { previewZombies = false },
+                            modifier = Modifier.testTag("preview_tab_survivors"),
+                            label = {
+                                Text(
+                                    if (isAr) "الشخصيات (6)" else "Survivors (6)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
+                            }
+                        )
+                        FilterChip(
+                            selected = previewZombies,
+                            onClick = { previewZombies = true },
+                            modifier = Modifier.testTag("preview_tab_zombies"),
+                            label = {
+                                Text(
+                                    if (isAr) "الزومبي (${ZombieType.entries.size})" else "Zombies (${ZombieType.entries.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1
+                                )
+                            }
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            if (isAr) "اسحب للدوران 360°" else "Drag 360°",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SignalCyan,
+                            maxLines = 1
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color(0x990A0F0E))
-                            .padding(10.dp),
-                        contentAlignment = Alignment.BottomStart
-                    ) {
-                        Column {
-                            Text(
-                                if (isAr) "8 فصول • 400 مرحلة • $zoneCount منطقة" else "8 Chapters • 400 Stages • $zoneCount Zones",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
+                            .fillMaxWidth()
+                            .height(176.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .border(
+                                1.dp,
+                                if (previewZombies) zombieAccentColor(selectedZombie).copy(alpha = 0.7f) else EmeraldBio.copy(alpha = 0.55f),
+                                RoundedCornerShape(14.dp)
                             )
+                    ) {
+                        CharacterPreviewSurface(
+                            characterPreset = activePreset,
+                            equippedWeapon = equippedWeapon,
+                            zombieType = if (previewZombies) selectedZombie else null,
+                            animState = previewAnim,
+                            modifier = Modifier.fillMaxSize().testTag("live_3d_preview_surface")
+                        )
+                        Surface(
+                            color = Color(0xAA0A0F14),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(8.dp)
+                        ) {
                             Text(
-                                if (isAr) "زعيم كل 5 مراحل + زعيم فصل • إعادة اللعب = 0 مكافآت" else "Boss every 5 stages + Chapter boss • Replay = 0 rewards",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = HazardAmber,
+                                text = if (previewZombies) {
+                                    selectedZombie.label(lang)
+                                } else {
+                                    val genderTag = if (activePreset.gender == SurvivorGender.GIRL) {
+                                        if (isAr) "أنثى" else "Female"
+                                    } else {
+                                        if (isAr) "ذكر" else "Male"
+                                    }
+                                    "${activePreset.label(lang)} • $genderTag • ${activePreset.role(lang)}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                                 maxLines = 1
+                            )
+                        }
+                        if (!previewZombies) {
+                            Surface(
+                                color = Color(0xAA0A0F14),
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier
+                                    .align(Alignment.BottomEnd)
+                                    .padding(8.dp)
+                            ) {
+                                Text(
+                                    text = equippedWeapon.title(lang),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = HazardAmber,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
+                    // Live Animation Toggles
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                        items(PreviewAnimState.entries) { anim ->
+                            FilterChip(
+                                selected = previewAnim == anim,
+                                onClick = { previewAnim = anim },
+                                modifier = Modifier.testTag("preview_anim_${anim.name.lowercase()}"),
+                                label = {
+                                    Text(
+                                        if (isAr) anim.labelAr else anim.labelEn,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1
+                                    )
+                                }
                             )
                         }
                     }
                 }
             }
 
-            item {
-                Text(
-                    if (isAr) "اختر شخصيتك (عسكري / مدني)" else "Choose Survivor (Military / Civilian)",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(6.dp))
-                val activePreset = profile.characterPreset()
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    items(CharacterPreset.entries) { preset ->
-                        CharacterPresetCard(
-                            preset = preset,
-                            selected = activePreset == preset,
-                            lang = lang,
-                            modifier = Modifier.testTag("select_char_${preset.name.lowercase()}")
-                        ) { onSelectCharacter(preset) }
+            if (!previewZombies) {
+                item {
+                    Text(
+                        if (isAr) "اختر شخصيتك (3 رجال • 3 نساء)" else "Choose Survivor (3 Male • 3 Female)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(CharacterPreset.entries) { preset ->
+                            CharacterPresetCard(
+                                preset = preset,
+                                selected = activePreset == preset,
+                                lang = lang,
+                                modifier = Modifier.testTag("select_char_${preset.name.lowercase()}")
+                            ) { onSelectCharacter(preset) }
+                        }
+                    }
+                }
+            } else {
+                item {
+                    Text(
+                        if (isAr) "أنواع الزومبي والزعماء (${ZombieType.entries.size})" else "Zombie & Boss Models (${ZombieType.entries.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(ZombieType.entries) { zt ->
+                            val zSelected = selectedZombie == zt
+                            val zColor = zombieAccentColor(zt)
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .size(width = 114.dp, height = 74.dp)
+                                    .border(
+                                        if (zSelected) 2.dp else 1.dp,
+                                        if (zSelected) zColor else zColor.copy(alpha = 0.4f),
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable { selectedZombie = zt }
+                                    .testTag("select_zombie_${zt.name.lowercase()}")
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(8.dp),
+                                    verticalArrangement = Arrangement.SpaceBetween,
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Surface(
+                                        color = zColor.copy(alpha = 0.25f),
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = zt.label(lang),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = zColor,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = if (zSelected) (if (isAr) "معروض 3D" else "Active 3D") else (if (isAr) "معاينة" else "Inspect"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (zSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -446,21 +597,16 @@ private fun CharacterPresetCard(
             modifier = Modifier.fillMaxSize().padding(7.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Box(
+            CharacterAvatarBadge(
+                preset = preset,
+                contentDesc = preset.label(lang),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(78.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(preset.outfitColorHex).copy(alpha = 0.35f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Image(
-                    painter = painterResource(AssetIcons.characterPortrait(preset)),
-                    contentDescription = preset.label(lang),
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = if (preset == CharacterPreset.FARES_TACTICAL || preset == CharacterPreset.SALMA_SURVIVOR) ContentScale.Crop else ContentScale.Fit
-                )
-            }
+                    .height(78.dp),
+                cornerRadius = 10.dp,
+                borderColor = if (selected) EmeraldBio.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.12f),
+                borderWidth = 1.dp
+            )
             Text(
                 text = preset.label(lang),
                 style = MaterialTheme.typography.titleSmall,

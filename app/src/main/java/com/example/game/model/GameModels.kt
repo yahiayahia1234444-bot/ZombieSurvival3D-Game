@@ -31,12 +31,12 @@ enum class CharacterPreset(
     val isMilitary: Boolean,
     val outfitColorHex: Long
 ) {
-    FARES_TACTICAL(SurvivorGender.BOY, "فارس", "Fares", "تكتيكي", "Tactical", true, 0xFF566B7A),
-    SALMA_SURVIVOR(SurvivorGender.GIRL, "سلمى", "Salma", "مدنية", "Civilian", false, 0xFF6B7B5C),
-    KAREEM_SWAT(SurvivorGender.BOY, "كريم", "Kareem", "SWAT عسكري", "SWAT", true, 0xFF2B3540),
-    NADA_RECON(SurvivorGender.GIRL, "ندى", "Nada", "استطلاع عسكري", "Recon", true, 0xFF2E5C4E),
-    OMAR_SCOUT(SurvivorGender.BOY, "عمر", "Omar", "مستكشف مدني", "Scout", false, 0xFF7D6344),
-    CYBER_VANGUARD(SurvivorGender.BOY, "نوفا فانغارد", "Nova Vanguard", "درع مستقبلي", "Sci-Fi Armor", true, 0xFF1F4E79);
+    FARES_TACTICAL(SurvivorGender.BOY, "فارس", "Fares", "جندي محترف", "Pro Soldier", true, 0xFF435362),
+    KAREEM_SWAT(SurvivorGender.BOY, "كريم", "Kareem", "قائد فريق", "Squad Leader", true, 0xFF3E4A36),
+    OMAR_SCOUT(SurvivorGender.BOY, "عمر", "Omar", "مقاتل خاص", "Special Ops", true, 0xFF1F1F24),
+    SALMA_SURVIVOR(SurvivorGender.GIRL, "سلمى", "Salma", "مستكشفة", "Explorer", false, 0xFF6B7B5C),
+    NADA_RECON(SurvivorGender.GIRL, "ندى", "Nada", "جندية هجومية", "Assault Soldier", true, 0xFF4C5944),
+    CYBER_VANGUARD(SurvivorGender.GIRL, "ليلى", "Layla", "خبيرة أسلحة", "Weapons Expert", false, 0xFF8C2F5A);
 
     fun label(lang: AppLanguage): String = if (lang == AppLanguage.AR) nameAr else nameEn
     fun role(lang: AppLanguage): String = if (lang == AppLanguage.AR) roleAr else roleEn
@@ -910,6 +910,7 @@ enum class ZombieType(val nameAr: String, val nameEn: String) {
     RANGED("زومبي قاذف", "Spitter"),
     BIOME("زومبي المنطقة", "Biome Infected"),
     HAZARD("زومبي كيميائي", "Hazard"),
+    EXPLOSIVE("زومبي متفجر", "Boomer"),
     GIANT("زومبي عملاق", "Titan"),
     BOSS("زعيم", "Boss");
 

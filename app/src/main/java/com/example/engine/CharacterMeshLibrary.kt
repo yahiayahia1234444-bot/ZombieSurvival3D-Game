@@ -665,78 +665,151 @@ object CharacterMeshLibrary {
         )
     }
 
-    // Specialized variants for FAST, STRONG, BIOME (preserving distinct enemy readability)
+    // Specialized distinct 3D silhouettes for FAST (sprinter) & STRONG (juggernaut) & BIOME
     private fun buildVariantZombie(type: ZombieType, highLod: Boolean): HumanoidMeshSet {
         val seg = if (highLod) 9 else 6
         val lat = if (highLod) 5 else 3
         val lon = if (highLod) 8 else 5
 
         val (skinR, skinG, skinB) = when (type) {
-            ZombieType.FAST -> Triple(0.46f, 0.52f, 0.39f)
-            ZombieType.STRONG -> Triple(0.40f, 0.44f, 0.34f)
+            ZombieType.FAST -> Triple(0.50f, 0.56f, 0.44f)
+            ZombieType.STRONG -> Triple(0.38f, 0.40f, 0.34f)
             ZombieType.BIOME -> Triple(0.28f, 0.50f, 0.46f)
             else -> Triple(0.44f, 0.48f, 0.40f)
         }
         val (shirtR, shirtG, shirtB) = when (type) {
-            ZombieType.FAST -> Triple(0.50f, 0.20f, 0.17f)
-            ZombieType.STRONG -> Triple(0.27f, 0.25f, 0.21f)
+            ZombieType.FAST -> Triple(0.54f, 0.16f, 0.15f)
+            ZombieType.STRONG -> Triple(0.24f, 0.22f, 0.19f)
             ZombieType.BIOME -> Triple(0.16f, 0.29f, 0.32f)
             else -> Triple(0.32f, 0.34f, 0.35f)
         }
         val bulk = when (type) {
-            ZombieType.FAST -> 0.86f
-            ZombieType.STRONG -> 1.24f
+            ZombieType.FAST -> 0.80f
+            ZombieType.STRONG -> 1.32f
             else -> 1.0f
         }
+        val headFwd = when (type) {
+            ZombieType.FAST -> 0.16f
+            ZombieType.STRONG -> 0.08f
+            else -> 0.10f
+        }
 
-        val torso = MeshBuilder(2048).apply {
+        val torso = MeshBuilder(2560).apply {
             addTaperedCylinderY(0f, 0.78f, 0f, 0.24f * bulk, 0.22f * bulk, 0.22f, seg, 0.16f, 0.18f, 0.20f, 1.1f, 0.82f)
             addTaperedCylinderY(0f, 0.96f, 0.04f, 0.23f * bulk, 0.35f * bulk, 0.62f, seg, shirtR, shirtG, shirtB, 1.15f, 0.78f)
-            addBox(0f, 1.25f, 0.21f * bulk, 0.22f * bulk, 0.22f, 0.06f, 0.46f, 0.09f, 0.09f)
-            if (type == ZombieType.STRONG) {
-                addEllipsoid(-0.34f * bulk, 1.56f, 0.04f, 0.19f * bulk, 0.16f * bulk, 0.19f * bulk, 4, 7, 0.24f, 0.22f, 0.22f)
-                addEllipsoid(0.34f * bulk, 1.56f, 0.04f, 0.19f * bulk, 0.16f * bulk, 0.19f * bulk, 4, 7, 0.24f, 0.22f, 0.22f)
+            when (type) {
+                ZombieType.FAST -> {
+                    // Lean hunched sprinter spine ridge & shredded racing-jacket stripes
+                    addBox(-0.14f, 1.28f, 0.12f, 0.06f, 0.44f, 0.06f, 0.86f, 0.84f, 0.78f)
+                    addBox(0.14f, 1.28f, 0.12f, 0.06f, 0.44f, 0.06f, 0.86f, 0.84f, 0.78f)
+                    addEllipsoid(0f, 1.50f, -0.06f, 0.22f, 0.14f, 0.18f, 4, 6, skinR, skinG, skinB)
+                }
+                ZombieType.STRONG -> {
+                    // Heavy armored shoulder pauldrons, thick ribcage straps & battered chest plate
+                    addBox(0f, 1.29f, 0.24f * bulk, 0.56f, 0.38f, 0.12f, 0.32f, 0.30f, 0.28f)
+                    addEllipsoid(-0.37f * bulk, 1.56f, 0.04f, 0.22f, 0.19f, 0.22f, 4, 7, 0.28f, 0.26f, 0.24f)
+                    addEllipsoid(0.37f * bulk, 1.56f, 0.04f, 0.22f, 0.19f, 0.22f, 4, 7, 0.28f, 0.26f, 0.24f)
+                    addOrientedSegment(-0.26f, 1.54f, 0.18f, 0.26f, 1.08f, 0.22f, 0.05f, 0.04f, 5, 0.42f, 0.34f, 0.24f)
+                }
+                ZombieType.BIOME -> {
+                    addTaperedCylinderY(0f, 1.48f, -0.22f, 0.09f, 0.02f, 0.40f, 5, 0.18f, 0.92f, 0.88f)
+                    addTaperedCylinderY(0.12f, 1.24f, -0.24f, 0.07f, 0.02f, 0.30f, 5, 0.18f, 0.92f, 0.88f)
+                    addTaperedCylinderY(-0.14f, 1.38f, -0.20f, 0.06f, 0.02f, 0.34f, 5, 0.18f, 0.92f, 0.88f)
+                }
+                else -> addBox(0f, 1.25f, 0.21f * bulk, 0.22f * bulk, 0.22f, 0.06f, 0.42f, 0.18f, 0.18f)
             }
-            if (type == ZombieType.BIOME) {
-                addTaperedCylinderY(0f, 1.48f, -0.22f, 0.09f, 0.02f, 0.40f, 5, 0.18f, 0.92f, 0.88f)
-                addTaperedCylinderY(0.12f, 1.24f, -0.24f, 0.07f, 0.02f, 0.30f, 5, 0.18f, 0.92f, 0.88f)
-            }
-            addTaperedCylinderY(0f, 1.56f, 0.06f, 0.11f * bulk, 0.095f * bulk, 0.16f, seg, skinR, skinG, skinB)
+            addTaperedCylinderY(0f, 1.56f, headFwd * 0.6f, 0.11f * bulk, 0.095f * bulk, 0.16f, seg, skinR, skinG, skinB)
         }.build()
 
         val head = MeshBuilder(1536).apply {
-            addEllipsoid(0f, 1.90f, 0.10f, 0.185f * bulk, 0.215f * bulk, 0.19f * bulk, lat, lon, skinR, skinG, skinB)
-            addBox(0f, 1.74f, 0.16f, 0.165f * bulk, 0.11f, 0.145f, skinR * 0.82f, skinG * 0.80f, skinB * 0.78f)
+            addEllipsoid(0f, 1.90f, headFwd, 0.18f * bulk, 0.215f * bulk, 0.19f * bulk, lat, lon, skinR, skinG, skinB)
+            addBox(0f, 1.74f, headFwd + 0.06f, 0.165f * bulk, 0.11f, 0.145f, skinR * 0.82f, skinG * 0.80f, skinB * 0.78f)
             if (highLod) {
-                addBox(0f, 1.79f, 0.24f * bulk, 0.12f * bulk, 0.055f, 0.04f, 0.14f, 0.04f, 0.04f)
-                addBox(0f, 1.81f, 0.25f * bulk, 0.095f * bulk, 0.018f, 0.03f, 0.84f, 0.80f, 0.68f)
-                addBox(0f, 1.96f, 0.23f * bulk, 0.21f * bulk, 0.04f, 0.06f, skinR * 0.78f, skinG * 0.78f, skinB * 0.76f)
+                addBox(0f, 1.79f, headFwd + 0.14f * bulk, 0.12f * bulk, 0.055f, 0.04f, 0.14f, 0.04f, 0.04f)
+                addBox(0f, 1.81f, headFwd + 0.15f * bulk, 0.095f * bulk, 0.018f, 0.03f, 0.84f, 0.80f, 0.68f)
+                addBox(0f, 1.96f, headFwd + 0.13f * bulk, 0.21f * bulk, 0.04f, 0.06f, skinR * 0.78f, skinG * 0.78f, skinB * 0.76f)
             }
             val (er, eg, eb) = when (type) {
                 ZombieType.FAST -> Triple(1.0f, 0.86f, 0.16f)
                 ZombieType.BIOME -> Triple(0.14f, 0.96f, 0.96f)
                 else -> Triple(0.96f, 0.28f, 0.16f)
             }
-            addBox(-0.07f * bulk, 1.92f, 0.255f * bulk, 0.055f * bulk, 0.035f * bulk, 0.03f, er, eg, eb)
-            addBox(0.07f * bulk, 1.92f, 0.255f * bulk, 0.055f * bulk, 0.035f * bulk, 0.03f, er, eg, eb)
+            addBox(-0.07f * bulk, 1.92f, headFwd + 0.155f * bulk, 0.055f * bulk, 0.035f * bulk, 0.03f, er, eg, eb)
+            addBox(0.07f * bulk, 1.92f, headFwd + 0.155f * bulk, 0.055f * bulk, 0.035f * bulk, 0.03f, er, eg, eb)
         }.build()
 
-        fun buildLeg(): SimpleMesh = MeshBuilder(512).apply {
+        fun buildLeg(): SimpleMesh = MeshBuilder(640).apply {
             addTaperedCylinderY(0f, -0.42f, 0f, 0.09f * bulk, 0.115f * bulk, 0.44f, seg, 0.18f, 0.20f, 0.22f)
+            if (type == ZombieType.STRONG) {
+                addBox(0f, -0.42f, 0.08f, 0.19f, 0.16f, 0.10f, 0.34f, 0.34f, 0.36f) // iron knee plates
+            }
             addTaperedCylinderY(0f, -0.74f, 0f, 0.07f * bulk, 0.09f * bulk, 0.34f, seg, 0.14f, 0.16f, 0.18f)
             addBox(0f, -0.78f, 0.05f, 0.155f * bulk, 0.12f, 0.25f * bulk, 0.12f, 0.11f, 0.10f)
         }.build()
 
-        fun buildArm(): SimpleMesh = MeshBuilder(768).apply {
+        fun buildArm(): SimpleMesh = MeshBuilder(896).apply {
             addEllipsoid(0f, 0f, 0f, 0.10f * bulk, 0.10f * bulk, 0.10f * bulk, 3, 6, shirtR, shirtG, shirtB)
             addEllipsoid(0f, -0.02f, 0.22f, 0.075f * bulk, 0.075f * bulk, 0.20f, 3, 6, skinR, skinG, skinB)
             addEllipsoid(0f, -0.04f, 0.48f, 0.068f * bulk, 0.068f * bulk, 0.19f, 3, 6, skinR * 0.90f, skinG * 0.88f, skinB * 0.84f)
-            if (highLod) {
-                addBox(0f, -0.05f, 0.68f, 0.09f * bulk, 0.04f, 0.10f, 0.26f, 0.14f, 0.14f)
+            if (type == ZombieType.STRONG) {
+                addBox(0f, -0.04f, 0.62f, 0.18f, 0.15f, 0.16f, 0.32f, 0.32f, 0.35f) // heavy iron gauntlets
+            } else if (highLod) {
+                addBox(0f, -0.05f, 0.68f, 0.09f * bulk, 0.04f, 0.10f, 0.34f, 0.18f, 0.16f)
             }
         }.build()
 
-        return HumanoidMeshSet(torso, head, buildLeg(), buildLeg(), buildArm(), buildArm())
+        return HumanoidMeshSet(torso, head, buildLeg(), buildLeg(), buildArm(), buildArm(), headOffsetZ = if (type == ZombieType.FAST) 0.10f else 0.02f)
+    }
+
+    // Dedicated EXPLOSIVE (Boomer) Zombie — volatile bloated glowing amber-orange sacs + pressure harness
+    private fun buildExplosiveZombie(highLod: Boolean): HumanoidMeshSet {
+        val seg = if (highLod) 10 else 6
+        val lat = if (highLod) 6 else 4
+        val lon = if (highLod) 9 else 5
+        val skinR = 0.40f; val skinG = 0.32f; val skinB = 0.28f
+        val glowR = 1.0f; val glowG = 0.46f; val glowB = 0.10f
+        val coreR = 1.0f; val coreG = 0.82f; val coreB = 0.22f
+        val strapR = 0.16f; val strapG = 0.15f; val strapB = 0.16f
+
+        val torso = MeshBuilder(2560).apply {
+            addTaperedCylinderY(0f, 0.78f, 0f, 0.30f, 0.29f, 0.22f, seg, 0.20f, 0.18f, 0.18f, 1.15f, 0.90f)
+            // Swollen bloated volatile belly & chest
+            addEllipsoid(0f, 1.24f, 0.10f, 0.44f, 0.40f, 0.38f, lat, lon, skinR, skinG, skinB)
+            // Glowing magma-amber explosive sacs bulging through chest/sides
+            addEllipsoid(-0.18f, 1.32f, 0.34f, 0.17f, 0.18f, 0.13f, 4, 6, glowR, glowG, glowB)
+            addEllipsoid(0.18f, 1.30f, 0.34f, 0.16f, 0.17f, 0.12f, 4, 6, glowR, glowG, glowB)
+            addEllipsoid(0f, 1.14f, 0.39f, 0.16f, 0.14f, 0.11f, 4, 6, coreR, coreG, coreB)
+            addEllipsoid(0f, 1.34f, -0.24f, 0.26f, 0.24f, 0.16f, 4, 6, glowR * 0.9f, glowG * 0.85f, glowB * 0.8f)
+            // Heavy black pressure-harness straps crisscrossing volatile body
+            addOrientedSegment(-0.34f, 1.56f, 0.14f, 0.32f, 1.00f, 0.26f, 0.045f, 0.04f, 5, strapR, strapG, strapB)
+            addOrientedSegment(0.34f, 1.56f, 0.14f, -0.32f, 1.00f, 0.26f, 0.045f, 0.04f, 5, strapR, strapG, strapB)
+            addTaperedCylinderY(0f, 1.60f, 0.04f, 0.13f, 0.11f, 0.16f, seg, skinR, skinG, skinB)
+        }.build()
+
+        val head = MeshBuilder(1280).apply {
+            addEllipsoid(0f, 1.94f, 0.06f, 0.19f, 0.20f, 0.19f, lat, lon, skinR, skinG, skinB)
+            // Fiery glowing fracture veins & eyes
+            addBox(-0.07f, 1.96f, 0.23f, 0.05f, 0.032f, 0.025f, coreR, coreG, coreB)
+            addBox(0.07f, 1.96f, 0.23f, 0.05f, 0.032f, 0.025f, coreR, coreG, coreB)
+            addBox(0f, 1.82f, 0.22f, 0.13f, 0.065f, 0.04f, glowR, glowG, glowB)
+            if (highLod) {
+                addBox(-0.12f, 2.04f, 0.14f, 0.05f, 0.04f, 0.04f, glowR, glowG, glowB)
+            }
+        }.build()
+
+        fun buildLeg(): SimpleMesh = MeshBuilder(512).apply {
+            addTaperedCylinderY(0f, -0.40f, 0f, 0.12f, 0.145f, 0.44f, seg, 0.22f, 0.19f, 0.18f)
+            addTaperedCylinderY(0f, -0.72f, 0f, 0.10f, 0.115f, 0.34f, seg, skinR * 0.85f, skinG * 0.85f, skinB * 0.85f)
+            addBox(0f, -0.78f, 0.05f, 0.17f, 0.11f, 0.26f, strapR, strapG, strapB)
+        }.build()
+
+        fun buildArm(): SimpleMesh = MeshBuilder(768).apply {
+            addEllipsoid(0f, 0f, 0f, 0.125f, 0.125f, 0.125f, 3, 6, skinR, skinG, skinB)
+            addEllipsoid(0f, -0.02f, 0.20f, 0.098f, 0.098f, 0.18f, 3, 6, skinR, skinG, skinB)
+            addEllipsoid(0f, -0.04f, 0.44f, 0.088f, 0.088f, 0.16f, 3, 6, glowR * 0.85f, glowG * 0.75f, glowB * 0.6f)
+        }.build()
+
+        return HumanoidMeshSet(torso, head, buildLeg(), buildLeg(), buildArm(), buildArm(), shoulderOffsetX = 0.38f, hipOffsetX = 0.16f)
     }
 
     // -------------------------------------------------------------------------
@@ -863,49 +936,74 @@ object CharacterMeshLibrary {
         return HumanoidMeshSet(torso, head, buildLeg(false), buildLeg(true), buildArm(true), buildArm(false), null, null, null, 0.30f, 1.46f, 0.13f, 0.82f)
     }
 
+    // Male 3: OMAR_SCOUT — Special Ops Fighter (Black combat outfit, crimson accents, skull mask, back blade)
     private fun buildScoutMale(highLod: Boolean): HumanoidMeshSet {
         val seg = if (highLod) 10 else 6
         val lat = if (highLod) 6 else 4
         val lon = if (highLod) 9 else 6
-        val coatR = 0.56f; val coatG = 0.43f; val coatB = 0.28f
-        val scarfR = 0.68f; val scarfG = 0.24f; val scarfB = 0.20f
-        val denimR = 0.26f; val denimG = 0.32f; val denimB = 0.42f
-        val skinR = 0.82f; val skinG = 0.65f; val skinB = 0.52f
+        val blkR = 0.12f; val blkG = 0.12f; val blkB = 0.15f
+        val charcoalR = 0.20f; val charcoalG = 0.20f; val charcoalB = 0.24f
+        val redR = 0.78f; val redG = 0.16f; val redB = 0.18f
+        val skinR = 0.82f; val skinG = 0.66f; val skinB = 0.54f
+        val hairR = 0.10f; val hairG = 0.09f; val hairB = 0.10f
+        val maskWhiteR = 0.90f; val maskWhiteG = 0.90f; val maskWhiteB = 0.88f
 
-        val torso = MeshBuilder(2560).apply {
-            addTaperedCylinderY(0f, 0.77f, 0f, 0.29f, 0.28f, 0.23f, seg, denimR, denimG, denimB, 1.14f, 0.82f)
-            addTaperedCylinderY(0f, 0.98f, 0f, 0.29f, 0.37f, 0.60f, seg, coatR, coatG, coatB, 1.12f, 0.74f)
-            // Reddish utility scarf around neck
-            addTaperedCylinderY(0f, 1.54f, 0.02f, 0.19f, 0.18f, 0.13f, seg, scarfR, scarfG, scarfB, 1.12f, 1.0f)
-            // Large civilian explorer rucksack
-            addBox(0f, 1.32f, -0.32f, 0.46f, 0.52f, 0.22f, 0.36f, 0.32f, 0.24f)
-            addBox(0f, 1.08f, -0.44f, 0.34f, 0.16f, 0.14f, 0.52f, 0.30f, 0.20f) // rolled sleeping pad
-            addTaperedCylinderY(0f, 1.60f, 0.01f, 0.10f, 0.095f, 0.16f, seg, skinR, skinG, skinB)
+        val torso = MeshBuilder(2816).apply {
+            addTaperedCylinderY(0f, 0.77f, 0f, 0.29f, 0.28f, 0.23f, seg, blkR, blkG, blkB, 1.14f, 0.82f)
+            addBox(0f, 0.97f, 0f, 0.64f, 0.085f, 0.46f, charcoalR, charcoalG, charcoalB)
+            addTaperedCylinderY(0f, 0.98f, 0f, 0.29f, 0.39f, 0.62f, seg, blkR, blkG, blkB, 1.14f, 0.75f)
+            // Hooded black jacket with crimson chest stripes & armored vest
+            addBox(0f, 1.30f, 0.18f, 0.50f, 0.42f, 0.13f, charcoalR, charcoalG, charcoalB)
+            addBox(-0.19f, 1.28f, 0.25f, 0.055f, 0.36f, 0.04f, redR, redG, redB)
+            addBox(0.19f, 1.28f, 0.25f, 0.055f, 0.36f, 0.04f, redR, redG, redB)
+            addTaperedCylinderY(0f, 1.54f, -0.02f, 0.21f, 0.19f, 0.14f, seg, redR * 0.8f, redG * 0.8f, redB * 0.8f, 1.12f, 0.95f)
+            // Tactical sheath & blade hilt strapped diagonally across back
+            addOrientedSegment(-0.22f, 1.02f, -0.26f, 0.26f, 1.58f, -0.24f, 0.045f, 0.03f, 5, 0.18f, 0.18f, 0.20f)
+            addTaperedCylinderY(0f, 1.60f, 0.01f, 0.105f, 0.095f, 0.16f, seg, skinR, skinG, skinB)
         }.build()
 
-        val head = MeshBuilder(1792).apply {
-            addEllipsoid(0f, 1.93f, 0f, 0.172f, 0.21f, 0.19f, lat, lon, skinR, skinG, skinB)
-            addTaperedCylinderY(0f, 1.72f, 0.03f, 0.10f, 0.15f, 0.14f, seg, skinR * 0.86f, skinG * 0.82f, skinB * 0.78f)
-            // Explorer baseball cap
-            addEllipsoid(0f, 2.04f, -0.02f, 0.192f, 0.14f, 0.205f, lat, lon, 0.34f, 0.26f, 0.20f)
-            addBox(0f, 2.01f, 0.18f, 0.22f, 0.036f, 0.16f, 0.34f, 0.26f, 0.20f)
+        val torsoMetal = if (highLod) MeshBuilder(384).apply {
+            // Blade hilt protruding past shoulder + chest buckles
+            addOrientedSegment(0.24f, 1.56f, -0.24f, 0.34f, 1.78f, -0.22f, 0.028f, 0.024f, 5, 0.65f, 0.68f, 0.72f)
+            addBox(0f, 0.97f, 0.24f, 0.11f, 0.07f, 0.03f, 0.60f, 0.62f, 0.66f)
+        }.build() else null
+
+        val head = MeshBuilder(1920).apply {
+            addEllipsoid(0f, 1.93f, 0f, 0.172f, 0.212f, 0.19f, lat, lon, skinR, skinG, skinB)
+            // Signature black lower face mask with white skull teeth pattern
+            addTaperedCylinderY(0f, 1.73f, 0.03f, 0.138f, 0.170f, 0.15f, seg, blkR, blkG, blkB, 1.06f, 1.08f)
+            if (highLod) {
+                for (tx in listOf(-0.075f, -0.045f, -0.015f, 0.015f, 0.045f, 0.075f)) {
+                    addBox(tx, 1.80f, 0.185f, 0.020f, 0.055f, 0.025f, maskWhiteR, maskWhiteG, maskWhiteB)
+                }
+                // Sharp dark eyes & brows
+                addBox(-0.065f, 1.95f, 0.175f, 0.048f, 0.024f, 0.02f, 0.12f, 0.12f, 0.14f)
+                addBox(0.065f, 1.95f, 0.175f, 0.048f, 0.024f, 0.02f, 0.12f, 0.12f, 0.14f)
+                addBox(-0.065f, 1.99f, 0.18f, 0.068f, 0.02f, 0.025f, hairR, hairG, hairB)
+                addBox(0.065f, 1.99f, 0.18f, 0.068f, 0.02f, 0.025f, hairR, hairG, hairB)
+            }
+            // Swept-back dark textured hair
+            addEllipsoid(0f, 2.06f, -0.02f, 0.19f, 0.14f, 0.205f, lat, lon, hairR, hairG, hairB)
+            addBox(0f, 2.13f, 0.05f, 0.24f, 0.08f, 0.24f, hairR * 1.15f, hairG * 1.15f, hairB * 1.15f)
         }.build()
 
-        fun buildLeg(): SimpleMesh = MeshBuilder(1024).apply {
-            addTaperedCylinderY(0f, -0.40f, 0f, 0.102f, 0.135f, 0.42f, seg, denimR, denimG, denimB)
-            addTaperedCylinderY(0f, -0.71f, 0f, 0.088f, 0.105f, 0.34f, seg, denimR * 0.9f, denimG * 0.9f, denimB * 0.9f)
-            addBox(0f, -0.77f, 0.055f, 0.17f, 0.135f, 0.29f, 0.36f, 0.26f, 0.18f)
+        fun buildLeg(isRight: Boolean): SimpleMesh = MeshBuilder(1024).apply {
+            addTaperedCylinderY(0f, -0.40f, 0f, 0.104f, 0.136f, 0.42f, seg, blkR, blkG, blkB)
+            addBox(if (isRight) 0.13f else -0.13f, -0.25f, 0.02f, 0.06f, 0.18f, 0.14f, redR * 0.85f, redG * 0.85f, redB * 0.85f)
+            addEllipsoid(0f, -0.40f, 0.065f, 0.085f, 0.08f, 0.065f, 3, 6, charcoalR, charcoalG, charcoalB)
+            addTaperedCylinderY(0f, -0.71f, 0f, 0.09f, 0.106f, 0.34f, seg, blkR * 0.9f, blkG * 0.9f, blkB * 0.9f)
+            addBox(0f, -0.77f, 0.055f, 0.175f, 0.135f, 0.295f, charcoalR, charcoalG, charcoalB)
         }.build()
 
         fun buildArm(isRight: Boolean): SimpleMesh = MeshBuilder(768).apply {
-            addEllipsoid(0f, 0f, 0f, 0.115f, 0.115f, 0.115f, 4, 6, coatR, coatG, coatB)
-            addEllipsoid(0f, -0.05f, 0.14f, 0.088f, 0.088f, 0.13f, 3, 6, coatR, coatG, coatB)
+            addEllipsoid(0f, 0f, 0f, 0.118f, 0.118f, 0.118f, 4, 6, blkR, blkG, blkB)
+            addEllipsoid(0f, -0.05f, 0.14f, 0.09f, 0.09f, 0.13f, 3, 6, redR * 0.85f, redG * 0.85f, redB * 0.85f)
             val endX = if (isRight) 0f else -0.18f
-            addEllipsoid(endX * 0.5f, -0.08f, 0.27f, 0.075f, 0.075f, 0.11f, 3, 6, coatR * 0.88f, coatG * 0.88f, coatB * 0.88f)
-            addEllipsoid(endX, -0.08f, 0.41f, 0.068f, 0.062f, 0.08f, 3, 6, 0.34f, 0.24f, 0.16f)
+            addEllipsoid(endX * 0.5f, -0.08f, 0.27f, 0.078f, 0.078f, 0.11f, 3, 6, charcoalR, charcoalG, charcoalB)
+            addEllipsoid(endX, -0.08f, 0.41f, 0.07f, 0.064f, 0.082f, 3, 6, blkR, blkG, blkB)
         }.build()
 
-        return HumanoidMeshSet(torso, head, buildLeg(), buildLeg(), buildArm(true), buildArm(false))
+        return HumanoidMeshSet(torso, head, buildLeg(false), buildLeg(true), buildArm(true), buildArm(false), torsoMetal = torsoMetal)
     }
 
     // -------------------------------------------------------------------------
@@ -960,65 +1058,82 @@ object CharacterMeshLibrary {
     }
 
     // -------------------------------------------------------------------------
-    // 7. CYBER VANGUARD (Original Futuristic Armored Hero — Titanium / Cobalt / Amber Core)
+    // 7. Female 3: CYBER_VANGUARD ("Layla / ليلى") — Weapons Expert
+    // Feminine silhouette, black hair with magenta/pink highlighted high ponytail,
+    // comms headset, cropped black/magenta tactical jacket, utility rig & holster.
     // -------------------------------------------------------------------------
     private fun buildCyberVanguard(highLod: Boolean): HumanoidMeshSet {
         val seg = if (highLod) 10 else 6
         val lat = if (highLod) 6 else 4
-        val lon = if (highLod) 9 else 5
-        val armorR = 0.16f; val armorG = 0.34f; val armorB = 0.56f   // Cobalt titanium
-        val plateR = 0.68f; val plateG = 0.74f; val plateB = 0.80f   // Brushed alloy trim
-        val underR = 0.13f; val underG = 0.15f; val underB = 0.19f   // Carbon undersuit
-        val coreR = 0.98f; val coreG = 0.68f; val coreB = 0.16f      // Amber energy visor/core
+        val lon = if (highLod) 9 else 6
+        val jR = 0.14f; val jG = 0.14f; val jB = 0.18f          // Cropped black tactical jacket
+        val pinkR = 0.88f; val pinkG = 0.28f; val pinkB = 0.56f // Signature magenta-pink trim & highlights
+        val tankR = 0.24f; val tankG = 0.22f; val tankB = 0.27f
+        val pantsR = 0.16f; val pantsG = 0.16f; val pantsB = 0.20f
+        val skinR = 0.91f; val skinG = 0.77f; val skinB = 0.70f
+        val hairR = 0.11f; val hairG = 0.10f; val hairB = 0.13f
 
-        val torso = MeshBuilder(2560).apply {
-            addTaperedCylinderY(0f, 0.78f, 0f, 0.28f, 0.26f, 0.22f, seg, underR, underG, underB, 1.14f, 0.82f)
-            addBox(0f, 0.98f, 0f, 0.60f, 0.10f, 0.44f, plateR, plateG, plateB, 0.5f)
-            addTaperedCylinderY(0f, 1.00f, 0f, 0.28f, 0.40f, 0.62f, seg, armorR, armorG, armorB, 1.16f, 0.78f)
-            // Angled chest armor carapace & glowing sternum core
-            addBox(0f, 1.32f, 0.20f, 0.54f, 0.40f, 0.16f, plateR, plateG, plateB, 0.6f)
-            addBox(0f, 1.34f, 0.29f, 0.14f, 0.14f, 0.05f, coreR, coreG, coreB)
-            // Twin dorsal thruster pack
-            addBox(-0.14f, 1.32f, -0.26f, 0.18f, 0.44f, 0.16f, armorR, armorG, armorB, 0.6f)
-            addBox(0.14f, 1.32f, -0.26f, 0.18f, 0.44f, 0.16f, armorR, armorG, armorB, 0.6f)
-            addBox(-0.14f, 1.08f, -0.28f, 0.10f, 0.06f, 0.08f, coreR, coreG, coreB)
-            addBox(0.14f, 1.08f, -0.28f, 0.10f, 0.06f, 0.08f, coreR, coreG, coreB)
-            addTaperedCylinderY(0f, 1.58f, 0f, 0.12f, 0.11f, 0.14f, seg, underR, underG, underB)
+        val torso = MeshBuilder(2816).apply {
+            // Sculpted feminine hips & waist utility belt
+            addTaperedCylinderY(0f, 0.77f, 0f, 0.27f, 0.25f, 0.22f, seg, pantsR, pantsG, pantsB, 1.18f, 0.84f)
+            addTaperedCylinderY(0f, 0.94f, 0f, 0.27f, 0.27f, 0.08f, seg, 0.26f, 0.24f, 0.28f, 1.20f, 0.86f)
+            // Fitted inner top + harness straps
+            addTaperedCylinderY(0f, 1.02f, 0f, 0.21f, 0.23f, 0.20f, seg, tankR, tankG, tankB, 1.10f, 0.76f)
+            // Cropped black tactical jacket with pink sleeve/collar accents
+            addTaperedCylinderY(0f, 1.22f, -0.02f, 0.23f, 0.31f, 0.38f, seg, jR, jG, jB, 1.14f, 0.74f)
+            addBox(0f, 1.38f, 0.19f, 0.15f, 0.32f, 0.06f, tankR, tankG, tankB)
+            addBox(-0.18f, 1.38f, 0.22f, 0.045f, 0.30f, 0.04f, pinkR, pinkG, pinkB)
+            addBox(0.18f, 1.38f, 0.22f, 0.045f, 0.30f, 0.04f, pinkR, pinkG, pinkB)
+            // Headphone band resting around neck
+            addTaperedCylinderY(0f, 1.56f, 0.01f, 0.14f, 0.13f, 0.07f, seg, 0.22f, 0.22f, 0.26f, 1.15f, 1.0f)
+            // Dual ammo/gadget hip pouches
+            addBox(-0.29f, 0.94f, 0.04f, 0.09f, 0.16f, 0.14f, pinkR * 0.65f, pinkG * 0.65f, pinkB * 0.65f)
+            addBox(0.29f, 0.94f, -0.02f, 0.09f, 0.16f, 0.14f, 0.26f, 0.26f, 0.30f)
+            addTaperedCylinderY(0f, 1.58f, 0.01f, 0.085f, 0.078f, 0.18f, seg, skinR, skinG, skinB)
         }.build()
 
-        val torsoMetal = if (highLod) {
-            MeshBuilder(512).apply {
-                addBox(-0.34f, 1.50f, 0f, 0.20f, 0.16f, 0.28f, plateR, plateG, plateB, 0.6f)
-                addBox(0.34f, 1.50f, 0f, 0.20f, 0.16f, 0.28f, plateR, plateG, plateB, 0.6f)
-            }.build()
-        } else null
+        val torsoMetal = if (highLod) MeshBuilder(384).apply {
+            addBox(0f, 0.94f, 0.25f, 0.11f, 0.06f, 0.03f, 0.66f, 0.68f, 0.72f)
+            addBox(-0.13f, 1.55f, 0.09f, 0.06f, 0.08f, 0.07f, 0.56f, 0.58f, 0.64f)
+            addBox(0.13f, 1.55f, 0.09f, 0.06f, 0.08f, 0.07f, 0.56f, 0.58f, 0.64f)
+        }.build() else null
 
-        val head = MeshBuilder(1536).apply {
-            addEllipsoid(0f, 1.94f, 0f, 0.195f, 0.22f, 0.205f, lat, lon, armorR, armorG, armorB)
-            addBox(0f, 1.95f, 0.17f, 0.26f, 0.10f, 0.10f, coreR, coreG, coreB) // panoramic visor
-            addBox(0f, 2.13f, -0.02f, 0.08f, 0.10f, 0.28f, plateR, plateG, plateB, 0.4f) // helmet crest
+        val head = MeshBuilder(2304).apply {
+            addEllipsoid(0f, 1.93f, 0f, 0.162f, 0.205f, 0.182f, lat, lon, skinR, skinG, skinB)
+            addTaperedCylinderY(0f, 1.73f, 0.035f, 0.078f, 0.128f, 0.14f, seg, skinR * 0.97f, skinG * 0.96f, skinB * 0.96f)
             if (highLod) {
-                addBox(-0.20f, 1.92f, 0f, 0.05f, 0.10f, 0.10f, plateR, plateG, plateB)
-                addBox(0.20f, 1.92f, 0f, 0.05f, 0.10f, 0.10f, plateR, plateG, plateB)
+                addBox(0f, 1.91f, 0.18f, 0.036f, 0.068f, 0.045f, skinR * 0.95f, skinG * 0.90f, skinB * 0.88f)
+                addBox(-0.062f, 1.95f, 0.162f, 0.046f, 0.025f, 0.02f, 0.16f, 0.14f, 0.18f)
+                addBox(0.062f, 1.95f, 0.162f, 0.046f, 0.025f, 0.02f, 0.16f, 0.14f, 0.18f)
+                addBox(0f, 1.81f, 0.162f, 0.072f, 0.020f, 0.02f, 0.82f, 0.42f, 0.48f)
             }
+            // Dark hair crown + side bangs + high ponytail with pink-magenta tips
+            addEllipsoid(0f, 2.04f, -0.02f, 0.192f, 0.148f, 0.20f, lat, lon, hairR, hairG, hairB)
+            addOrientedSegment(-0.14f, 2.04f, 0.08f, -0.175f, 1.76f, 0.04f, 0.055f, 0.040f, 5, hairR, hairG, hairB)
+            addOrientedSegment(0.14f, 2.04f, 0.08f, 0.175f, 1.76f, 0.04f, 0.055f, 0.040f, 5, hairR, hairG, hairB)
+            addOrientedSegment(0f, 2.04f, -0.18f, 0.05f, 1.80f, -0.32f, 0.072f, 0.056f, 6, hairR, hairG, hairB)
+            addOrientedSegment(0.05f, 1.80f, -0.32f, 0.09f, 1.56f, -0.38f, 0.058f, 0.032f, 6, pinkR, pinkG, pinkB)
         }.build()
 
-        fun buildLeg(): SimpleMesh = MeshBuilder(768).apply {
-            addTaperedCylinderY(0f, -0.40f, 0f, 0.105f, 0.135f, 0.42f, seg, underR, underG, underB)
-            addBox(0f, -0.26f, 0.06f, 0.16f, 0.22f, 0.12f, armorR, armorG, armorB, 0.5f)
-            addTaperedCylinderY(0f, -0.70f, 0f, 0.095f, 0.115f, 0.34f, seg, plateR, plateG, plateB)
-            addBox(0f, -0.78f, 0.06f, 0.185f, 0.14f, 0.30f, armorR, armorG, armorB)
+        fun buildLeg(isRight: Boolean): SimpleMesh = MeshBuilder(1024).apply {
+            addTaperedCylinderY(0f, -0.40f, 0f, 0.088f, 0.120f, 0.42f, seg, pantsR, pantsG, pantsB)
+            if (isRight) {
+                addBox(0.14f, -0.16f, 0.02f, 0.075f, 0.24f, 0.12f, 0.24f, 0.24f, 0.28f)
+            }
+            addEllipsoid(0f, -0.40f, 0.07f, 0.078f, 0.075f, 0.055f, 3, 6, pinkR * 0.72f, pinkG * 0.72f, pinkB * 0.72f)
+            addTaperedCylinderY(0f, -0.72f, 0f, 0.076f, 0.090f, 0.34f, seg, 0.14f, 0.14f, 0.18f)
+            addBox(0f, -0.77f, 0.05f, 0.155f, 0.13f, 0.265f, 0.18f, 0.18f, 0.22f)
         }.build()
 
         fun buildArm(isRight: Boolean): SimpleMesh = MeshBuilder(768).apply {
-            addEllipsoid(0f, 0f, 0f, 0.13f, 0.13f, 0.13f, 4, 6, plateR, plateG, plateB)
-            addEllipsoid(0f, -0.05f, 0.14f, 0.09f, 0.09f, 0.13f, 3, 6, underR, underG, underB)
-            val endX = if (isRight) 0f else -0.18f
-            addEllipsoid(endX * 0.5f, -0.08f, 0.28f, 0.085f, 0.085f, 0.12f, 3, 6, armorR, armorG, armorB)
-            addEllipsoid(endX, -0.08f, 0.41f, 0.07f, 0.065f, 0.08f, 3, 6, plateR, plateG, plateB)
+            addEllipsoid(0f, 0f, 0f, 0.095f, 0.095f, 0.095f, 4, 6, jR, jG, jB)
+            addEllipsoid(0f, -0.04f, 0.12f, 0.076f, 0.076f, 0.13f, 3, 6, jR, jG, jB)
+            val endX = if (isRight) 0f else -0.16f
+            addEllipsoid(endX * 0.55f, -0.07f, 0.28f, 0.056f, 0.056f, 0.11f, 3, 6, skinR, skinG, skinB)
+            addEllipsoid(endX, -0.08f, 0.40f, 0.056f, 0.050f, 0.062f, 3, 6, pinkR * 0.75f, pinkG * 0.75f, pinkB * 0.75f)
         }.build()
 
-        return HumanoidMeshSet(torso, head, buildLeg(), buildLeg(), buildArm(true), buildArm(false), torsoMetal = torsoMetal)
+        return HumanoidMeshSet(torso, head, buildLeg(false), buildLeg(true), buildArm(true), buildArm(false), torsoMetal = torsoMetal, shoulderOffsetX = 0.29f, shoulderOffsetY = 1.46f, hipOffsetX = 0.13f, hipOffsetY = 0.82f)
     }
 
     // -------------------------------------------------------------------------
@@ -1178,6 +1293,7 @@ object CharacterMeshLibrary {
                 ZombieType.BOSS -> buildBruteBoss(highLod, isBoss = true)
                 ZombieType.GIANT -> buildBruteBoss(highLod, isBoss = false)
                 ZombieType.HAZARD -> buildHazardZombie(highLod)
+                ZombieType.EXPLOSIVE -> buildExplosiveZombie(highLod)
                 ZombieType.ARMORED -> buildArmoredZombie(highLod)
                 ZombieType.MUTANT -> buildMutantZombie(highLod)
                 ZombieType.RANGED -> buildRangedZombie(highLod)

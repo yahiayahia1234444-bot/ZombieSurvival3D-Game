@@ -447,9 +447,10 @@ class ZombieGlRenderer(
         // Pull camera closer if a building blocks the view behind the survivor
         val obsList = sim.getActiveObstacles()
         var frac = 1.0f
+        val camEyeBaseY = sim.playerY - (if (sim.isCrouching) 0.52f else 0f)
         while (frac > 0.32f) {
             val testEye = Math3D.computeCameraEye(
-                sim.playerX, sim.playerY, sim.playerZ,
+                sim.playerX, camEyeBaseY, sim.playerZ,
                 sim.playerYaw, effectivePitch, aim, camDist * frac, shoulderOffset
             )
             val blocked = obsList.any { it.overlapsCircle(testEye[0], testEye[2], 0.45f) }
@@ -463,7 +464,7 @@ class ZombieGlRenderer(
         val shakeX = sin(animTime * 68f) * shakeMag
         val shakeY = cos(animTime * 81f) * shakeMag * 0.65f
         val eyeData = Math3D.computeCameraEye(
-            sim.playerX, sim.playerY, sim.playerZ,
+            sim.playerX, camEyeBaseY, sim.playerZ,
             sim.playerYaw, effectivePitch, aim, camDist, shoulderOffset
         )
         val goalCamX = eyeData[0] + shakeX
@@ -605,7 +606,8 @@ class ZombieGlRenderer(
             teamTint = dmgTint,
             aimPitchDeg = effectivePitch,
             reloadProgress = reloadFrac,
-            preset = sim.playerCharacter
+            preset = sim.playerCharacter,
+            crouching = sim.isCrouching
         )
 
         // Draw remote online Co-op / PvP players
@@ -808,12 +810,14 @@ class ZombieGlRenderer(
         highLod: Boolean, teamTint: FloatArray?,
         aimPitchDeg: Float = 0f,
         reloadProgress: Float = 0f,
-        preset: CharacterPreset? = null
+        preset: CharacterPreset? = null,
+        crouching: Boolean = false
     ) {
         val resolvedPreset = preset ?: if (gender == SurvivorGender.GIRL) CharacterPreset.SALMA_SURVIVOR else CharacterPreset.FARES_TACTICAL
         val set = CharacterMeshLibrary.character(resolvedPreset, highLod)
-        val legSwingDeg = sin(walkPhase.toDouble()).toFloat() * (if (sim.isSprintingFast()) 42f else 28f)
-        val bobY = if (y < 0.05f && sim.isMovingNow) abs(sin(walkPhase.toDouble())).toFloat() * 0.06f else 0f
+        val legSwingDeg = sin(walkPhase.toDouble()).toFloat() * (if (crouching) 16f else if (sim.isSprintingFast()) 42f else 28f)
+        val bobY = if (y < 0.05f && sim.isMovingNow) abs(sin(walkPhase.toDouble())).toFloat() * (if (crouching) 0.03f else 0.06f) else 0f
+        val crouchDrop = if (crouching) -0.28f else 0f
         val tr = teamTint?.get(0) ?: 1f
         val tg = teamTint?.get(1) ?: 1f
         val tb = teamTint?.get(2) ?: 1f
@@ -828,29 +832,30 @@ class ZombieGlRenderer(
         // Reload animation smoothly dips & tilts arms/weapon down during magazine swap
         val reloadWave = if (reloadProgress > 0f) sin(reloadProgress * Math.PI).toFloat() else 0f
         val pitchModel = (-aimPitchDeg).coerceIn(-35f, 30f) + reloadWave * 36f - recoil * 6f
-        val torsoLean = (-aimPitchDeg * 0.22f).coerceIn(-8f, 8f)
+        val torsoLean = (-aimPitchDeg * 0.22f).coerceIn(-8f, 8f) + (if (crouching) 14f else 0f)
 
         // Torso & Head
-        drawMeshAt(set.torso, x, y + bobY, z, yaw, torsoLean, 1f, tr, tg, tb)
-        drawMeshAt(set.head, x, y + bobY + set.headOffsetY, z, yaw, torsoLean * 1.4f, 1f, 1f, 1f, 1f)
+        drawMeshAt(set.torso, x, y + bobY + crouchDrop, z, yaw, torsoLean, 1f, tr, tg, tb)
+        drawMeshAt(set.head, x, y + bobY + crouchDrop + set.headOffsetY, z, yaw, torsoLean * 1.1f, 1f, 1f, 1f, 1f)
 
-        // Articulated Legs pivoted at model hips
-        drawPartAt(set.legLeft, x - rx * hx, y + hy + bobY, z - rz * hx, yaw, legSwingDeg, 1f, 1f, 1f, 1f)
-        drawPartAt(set.legRight, x + rx * hx, y + hy + bobY, z + rz * hx, yaw, -legSwingDeg, 1f, 1f, 1f, 1f)
+        // Articulated Legs pivoted at model hips (bent forward when crouching)
+        val crouchLegPitch = if (crouching) -26f else 0f
+        drawPartAt(set.legLeft, x - rx * hx, y + hy + bobY + crouchDrop, z - rz * hx, yaw, legSwingDeg + crouchLegPitch, 1f, 1f, 1f, 1f)
+        drawPartAt(set.legRight, x + rx * hx, y + hy + bobY + crouchDrop, z + rz * hx, yaw, -legSwingDeg + crouchLegPitch, 1f, 1f, 1f, 1f)
 
         // Articulated Arms tracking aim elevation + weapon recoil + reload cycle
         val kick = recoil * 0.14f
-        drawPartAt(set.armRight, x + rx * sx - fx * kick, y + sy + bobY - reloadWave * 0.08f, z + rz * sx - fz * kick, yaw, pitchModel, 1f, 1f, 1f, 1f)
-        drawPartAt(set.armLeft, x - rx * (sx - 0.02f) - fx * kick * 0.7f, y + (sy - 0.02f) + bobY - reloadWave * 0.12f, z - rz * (sx - 0.02f) - fz * kick * 0.7f, yaw, pitchModel + 4f + reloadWave * 10f, 1f, 1f, 1f, 1f)
+        drawPartAt(set.armRight, x + rx * sx - fx * kick, y + sy + bobY + crouchDrop - reloadWave * 0.08f, z + rz * sx - fz * kick, yaw, pitchModel, 1f, 1f, 1f, 1f)
+        drawPartAt(set.armLeft, x - rx * (sx - 0.02f) - fx * kick * 0.7f, y + (sy - 0.02f) + bobY + crouchDrop - reloadWave * 0.12f, z - rz * (sx - 0.02f) - fz * kick * 0.7f, yaw, pitchModel + 4f + reloadWave * 10f, 1f, 1f, 1f, 1f)
 
         // Metallic hardware pass + sculpted WeaponMeshLibrary weapon pitched to match camera!
         bindTexture(textures.metalTex)
-        set.torsoMetal?.let { drawMeshAt(it, x, y + bobY, z, yaw, torsoLean, 1f, 1f, 1f, 1f) }
+        set.torsoMetal?.let { drawMeshAt(it, x, y + bobY + crouchDrop, z, yaw, torsoLean, 1f, 1f, 1f, 1f) }
         val aimDx = Math3D.aimDirX(yaw, aimPitchDeg)
         val aimDy = Math3D.aimDirY(aimPitchDeg)
         val aimDz = Math3D.aimDirZ(yaw, aimPitchDeg)
         val wx = x + rx * sx + aimDx * (0.48f - recoil * 0.18f)
-        val wy = y + (sy - 0.10f) + bobY + aimDy * (0.48f - recoil * 0.18f) - reloadWave * 0.14f
+        val wy = y + (sy - 0.10f) + bobY + crouchDrop + aimDy * (0.48f - recoil * 0.18f) - reloadWave * 0.14f
         val wz = z + rz * sx + aimDz * (0.48f - recoil * 0.18f)
         val muzzleLen = drawWeapon3D(wx, wy, wz, yaw, pitchModel, weapon)
 
@@ -871,12 +876,14 @@ class ZombieGlRenderer(
 
     private fun drawSculptedZombie(z: SimZombie, highLod: Boolean) {
         val set = CharacterMeshLibrary.zombie(z.type, highLod)
-        val s = z.scale
+        val isExplosive = z.type == ZombieType.EXPLOSIVE
+        val s = z.scale * (if (isExplosive) 1f + sin(animTime * 8f) * 0.045f else 1f)
         val isBrute = z.type == ZombieType.BOSS || z.type == ZombieType.GIANT
         val isNormal = z.type == ZombieType.NORMAL
         val flash = z.hitFlash * 0.65f
-        val tintR = (1f + flash).coerceAtMost(1.8f)
-        val tintG = (1f + flash * 0.4f).coerceAtMost(1.4f)
+        val explodeGlow = if (isExplosive) (sin(animTime * 9f) * 0.5f + 0.5f) * 0.35f else 0f
+        val tintR = (1f + flash + explodeGlow).coerceAtMost(1.8f)
+        val tintG = (1f + flash * 0.4f + explodeGlow * 0.45f).coerceAtMost(1.4f)
         val tintB = (1f + flash * 0.3f).coerceAtMost(1.3f)
 
         val legSwingAmp = when {
@@ -947,7 +954,7 @@ class ZombieGlRenderer(
             bindTexture(textures.fabricTex)
         }
 
-        // Boss ground shockwave aura ring (clean silhouette — no floating boxy horns!)
+        // Boss ground shockwave aura ring & Explosive zombie blast warning ring
         if (z.type == ZombieType.BOSS) {
             val glow = z.bossArchetype?.glowColor ?: floatArrayOf(0.96f, 0.28f, 0.20f)
             GLES20.glUniform1f(uEmissiveMode, 1f)
@@ -958,6 +965,13 @@ class ZombieGlRenderer(
                 val warn = 1.6f + (1.0f - z.specialCooldown) * 2.2f
                 drawBeaconRing(z.x, 0.09f, z.z, warn, 1.0f, 0.45f, 0.16f)
             }
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+            bindTexture(textures.fabricTex)
+        } else if (z.type == ZombieType.EXPLOSIVE) {
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            bindTexture(textures.whiteTex)
+            val warnR = 1.55f + sin(animTime * 8f) * 0.38f
+            drawBeaconRing(z.x, 0.07f, z.z, warnR, 1.0f, 0.44f, 0.10f)
             GLES20.glUniform1f(uEmissiveMode, 0f)
             bindTexture(textures.fabricTex)
         }

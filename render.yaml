@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: zombie-survival-3d-server
+    env: docker
+    rootDir: server
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: DATA_DIR
+        value: /app/data
+      - key: ALLOWED_ORIGIN
+        value: "*"
+      - key: FACEBOOK_APP_ID
+        sync: false
+      - key: FACEBOOK_APP_SECRET
+        sync: false

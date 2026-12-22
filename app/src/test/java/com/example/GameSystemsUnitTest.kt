@@ -72,7 +72,7 @@ class GameSystemsUnitTest {
             assertTrue("Weapon ${w.name} muzzleForwardZ should be > 0", mesh.muzzleForwardZ > 0f)
         }
         assertEquals(6, CharacterPreset.entries.size)
-        assertEquals(10, ZombieType.entries.size)
+        assertEquals(11, ZombieType.entries.size)
         assertEquals(4, BackpackTier.entries.size)
         assertEquals(8, BossArchetype.entries.size)
     }
@@ -993,6 +993,123 @@ class GameSystemsUnitTest {
         sim.applyIncomingPvpDamage(100)
         val dmgTaken = hpBefore - sim.playerHp
         assertTrue("Expected armor reduction to cut 100 PvP dmg below 60, took $dmgTaken", dmgTaken < 60f)
+    }
+
+    @Test
+    fun charactersAreThreeMaleThreeFemaleWithReal3DMeshesAndHumanAvatars() {
+        val males = CharacterPreset.entries.filter { it.gender == SurvivorGender.BOY }
+        val females = CharacterPreset.entries.filter { it.gender == SurvivorGender.GIRL }
+        assertEquals("Expected exactly 3 male characters", 3, males.size)
+        assertEquals("Expected exactly 3 female characters", 3, females.size)
+
+        CharacterPreset.entries.forEach { preset ->
+            val mesh = CharacterMeshLibrary.character(preset, highLod = true)
+            assertTrue("${preset.name} torso empty", mesh.torso.vertexCount > 0)
+            assertTrue("${preset.name} head empty", mesh.head.vertexCount > 0)
+            assertTrue("${preset.name} legLeft empty", mesh.legLeft.vertexCount > 0)
+            assertTrue("${preset.name} armRight empty", mesh.armRight.vertexCount > 0)
+            val iconRes = com.example.ui.AssetIcons.characterPortrait(preset)
+            assertTrue(
+                "${preset.name} must use human portrait, not equipment icon",
+                iconRes == com.example.R.drawable.img_char_boy_1797803489348 ||
+                    iconRes == com.example.R.drawable.img_char_girl_1797803488613
+            )
+        }
+    }
+
+    @Test
+    fun allElevenZombieTypesIncludingExplosiveBuild3DMeshesAndBoomerDetonates() {
+        assertEquals(11, ZombieType.entries.size)
+        assertTrue(ZombieType.entries.contains(ZombieType.EXPLOSIVE))
+        ZombieType.entries.forEach { zt ->
+            val high = CharacterMeshLibrary.zombie(zt, highLod = true)
+            assertTrue("${zt.name} high torso empty", high.torso.vertexCount > 0)
+            assertTrue("${zt.name} high head empty", high.head.vertexCount > 0)
+        }
+
+        val sound = SoundEngine().apply { enabled = false }
+        val sim = GameSimulation(sound) {}
+        val profile = PlayerProfile(
+            ownedWeapons = listOf(WeaponId.RED9.name),
+            equippedWeapon = WeaponId.RED9.name
+        )
+        sim.startSession(profile, stage = 1, replay = false)
+        sim.setZoneObstacles(sim.activeZone, emptyList())
+        sim.zombies.clear()
+        sim.pendingSpawns = 0
+        val hpBefore = sim.playerHp
+        sim.zombies.add(
+            SimZombie(
+                id = 910,
+                type = ZombieType.EXPLOSIVE,
+                zone = sim.activeZone,
+                x = sim.playerX,
+                z = sim.playerZ - 1.5f,
+                hp = 72f,
+                maxHp = 72f,
+                speed = 4.9f,
+                damage = 12f,
+                radius = 0.7f,
+                scale = 1.08f
+            )
+        )
+        sim.step(0.016f)
+        assertTrue("Expected Explosive zombie to detonate and be removed", sim.zombies.isEmpty())
+        assertTrue("Expected blast damage to survivor within 5.5m", sim.playerHp < hpBefore)
+        assertTrue("Expected blast visual effect spawned", sim.effects.isNotEmpty())
+    }
+
+    @Test
+    fun crouchLowersSpeedDisablesSprintAndClearsOnJump() {
+        val sound = SoundEngine().apply { enabled = false }
+        val profile = PlayerProfile(
+            ownedWeapons = listOf(WeaponId.ASSAULT_RIFLE.name),
+            equippedWeapon = WeaponId.ASSAULT_RIFLE.name
+        )
+
+        val standingSim = GameSimulation(sound) {}
+        standingSim.startSession(profile, stage = 1, replay = false)
+        standingSim.setZoneObstacles(standingSim.activeZone, emptyList())
+        standingSim.zombies.clear()
+        standingSim.pendingSpawns = 0
+        val xStand0 = standingSim.playerZ
+        standingSim.inputMoveY = 1f
+        standingSim.step(0.05f)
+        val standingDist = kotlin.math.abs(standingSim.playerZ - xStand0)
+
+        val crouchSim = GameSimulation(sound) {}
+        crouchSim.startSession(profile, stage = 1, replay = false)
+        crouchSim.setZoneObstacles(crouchSim.activeZone, emptyList())
+        crouchSim.zombies.clear()
+        crouchSim.pendingSpawns = 0
+        crouchSim.toggleCrouch()
+        assertTrue(crouchSim.isCrouching)
+        assertTrue(crouchSim.snapshot(60).isCrouching)
+        val xCrouch0 = crouchSim.playerZ
+        crouchSim.inputMoveY = 1f
+        crouchSim.inputSprinting = true
+        crouchSim.step(0.05f)
+        val crouchDist = kotlin.math.abs(crouchSim.playerZ - xCrouch0)
+        assertTrue("Crouching ($crouchDist) must be slower than standing ($standingDist)", crouchDist < standingDist)
+
+        crouchSim.jump()
+        assertFalse("Jumping should auto-uncrouch survivor", crouchSim.isCrouching)
+    }
+
+    @Test
+    fun bootsAndRiotShieldEquipmentApplyPassiveBonuses() {
+        assertEquals(21, EquipmentId.entries.size)
+        val profile = PlayerProfile(
+            ownedEquipment = listOf(
+                EquipmentId.COMBAT_BOOTS.name,
+                EquipmentId.ASSAULT_GREAVES.name,
+                EquipmentId.RIOT_SHIELD_RIG.name
+            ),
+            equippedArmor = EquipmentId.RIOT_SHIELD_RIG.name
+        )
+        assertEquals(0.20f, profile.equipmentSpeedBonus(), 0.001f)
+        assertTrue("Expected Riot Shield + Greaves dmg reduction >= 0.20, got ${profile.equipmentDamageReduction()}", profile.equipmentDamageReduction() >= 0.20f)
+        assertTrue("Expected HP bonus >= 36, got ${profile.equipmentMaxHpBonus()}", profile.equipmentMaxHpBonus() >= 36f)
     }
 }
 

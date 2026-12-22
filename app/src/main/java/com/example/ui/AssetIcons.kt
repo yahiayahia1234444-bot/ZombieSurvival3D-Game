@@ -38,14 +38,14 @@ object AssetIcons {
         }
     }
 
+    /**
+     * Never returns equipment icons (`ic_item_*`) for characters.
+     * Characters are rendered via live 3D `CharacterPreviewSurface` and human `CharacterAvatarBadge`.
+     */
     @DrawableRes
-    fun characterPortrait(preset: CharacterPreset): Int = when (preset) {
-        CharacterPreset.FARES_TACTICAL -> R.drawable.img_char_boy_1797803489348
-        CharacterPreset.SALMA_SURVIVOR -> R.drawable.img_char_girl_1797803488613
-        CharacterPreset.KAREEM_SWAT -> R.drawable.ic_item_helmet
-        CharacterPreset.NADA_RECON -> R.drawable.ic_item_armor_vest
-        CharacterPreset.OMAR_SCOUT -> R.drawable.ic_item_radio
-        CharacterPreset.CYBER_VANGUARD -> R.drawable.ic_item_rare_parts
+    fun characterPortrait(preset: CharacterPreset): Int = when (preset.gender) {
+        com.example.game.model.SurvivorGender.GIRL -> R.drawable.img_char_girl_1797803488613
+        com.example.game.model.SurvivorGender.BOY -> R.drawable.img_char_boy_1797803489348
     }
 
     @DrawableRes
@@ -53,6 +53,7 @@ object AssetIcons {
         com.example.game.model.EquipmentCategory.HELMET -> R.drawable.ic_item_helmet
         com.example.game.model.EquipmentCategory.ARMOR -> R.drawable.ic_item_armor_vest
         com.example.game.model.EquipmentCategory.BACKPACK -> R.drawable.ic_item_backpack
+        com.example.game.model.EquipmentCategory.BOOTS -> R.drawable.ic_item_toolbox
         com.example.game.model.EquipmentCategory.MEDKIT -> R.drawable.ic_item_medkit
         com.example.game.model.EquipmentCategory.SURVIVAL -> R.drawable.ic_item_toolbox
         com.example.game.model.EquipmentCategory.EXPLORATION -> R.drawable.ic_item_radio

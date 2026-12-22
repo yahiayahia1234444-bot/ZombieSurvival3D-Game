@@ -58,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import com.example.ui.components.CharacterAvatarBadge
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -284,11 +285,11 @@ fun OnlineScreen(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
-                                                    Image(
-                                                        painter = painterResource(AssetIcons.characterPortrait(preset)),
-                                                        contentDescription = member.name,
-                                                        contentScale = ContentScale.Crop,
-                                                        modifier = Modifier.size(30.dp).clip(RoundedCornerShape(6.dp))
+                                                    CharacterAvatarBadge(
+                                                        preset = preset,
+                                                        contentDesc = member.name,
+                                                        modifier = Modifier.size(32.dp),
+                                                        cornerRadius = 7.dp
                                                     )
                                                     Column(modifier = Modifier.weight(1f)) {
                                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {

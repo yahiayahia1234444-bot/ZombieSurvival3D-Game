@@ -196,6 +196,7 @@ data class HudSnapshot(
     val isSprinting: Boolean = false,
     val isMoving: Boolean = false,
     val isJumping: Boolean = false,
+    val isCrouching: Boolean = false,
     val isFiring: Boolean = false,
     val hitMarkerActive: Boolean = false,
     val hitMarkerHeadshot: Boolean = false,
@@ -226,6 +227,8 @@ class GameSimulation(
     @Volatile var inputSprinting: Boolean = false
     @Volatile var inputFiring: Boolean = false
     @Volatile var inputAiming: Boolean = false
+    @Volatile var isCrouching: Boolean = false
+        private set
 
     private val lock = Any()
     private var nextId = 1
@@ -520,6 +523,7 @@ class GameSimulation(
             inputAiming = false
             inputFiring = false
             inputSprinting = false
+            isCrouching = false
 
             // Place rare treasure chests across nearby zones in the open world
             ZoneId.entries.forEachIndexed { idx, z ->
@@ -558,8 +562,25 @@ class GameSimulation(
     fun jump() {
         synchronized(lock) {
             if (!paused && !finished && playerY <= 0.01f) {
+                isCrouching = false
                 playerVy = 8.6f
             }
+        }
+    }
+
+    fun toggleCrouch() {
+        synchronized(lock) {
+            if (!paused && !finished) {
+                isCrouching = !isCrouching
+                if (isCrouching) inputSprinting = false
+            }
+        }
+    }
+
+    fun setCrouching(crouching: Boolean) {
+        synchronized(lock) {
+            isCrouching = crouching
+            if (isCrouching) inputSprinting = false
         }
     }
 
@@ -720,6 +741,7 @@ class GameSimulation(
                     val pitch = when (nearest.type) {
                         ZombieType.BOSS -> 0.58f
                         ZombieType.GIANT -> 0.68f
+                        ZombieType.EXPLOSIVE -> 0.78f
                         ZombieType.STRONG -> 0.80f
                         ZombieType.FAST -> 1.28f
                         else -> 0.96f
@@ -737,9 +759,10 @@ class GameSimulation(
 
             val moveLen = sqrt(inputMoveX * inputMoveX + inputMoveY * inputMoveY)
             isMovingNow = moveLen > 0.08f
-            val sprintingNow = inputSprinting && !inputAiming && moveLen > 0.2f && stamina > 0.1f
+            val sprintingNow = inputSprinting && !inputAiming && !isCrouching && moveLen > 0.2f && stamina > 0.1f
             stamina = if (sprintingNow) (stamina - dt * 0.26f).coerceAtLeast(0f) else (stamina + dt * 0.22f).coerceAtMost(1f)
             val baseSpeed = when {
+                isCrouching -> 5.45f
                 inputAiming -> 5.8f
                 sprintingNow -> 13.8f
                 else -> 8.8f
@@ -876,6 +899,17 @@ class GameSimulation(
                 val dz = playerZ - z.z
                 val dist = sqrt(dx * dx + dz * dz).coerceAtLeast(0.01f)
                 z.yaw = Math.toDegrees(atan2(dx.toDouble(), dz.toDouble())).toFloat()
+
+                // Explosive zombie (Boomer) detonates when close to survivor
+                if (z.type == ZombieType.EXPLOSIVE && dist < 2.35f) {
+                    zIt.remove()
+                    detonateExplosiveZombie(z, alreadyRemoved = true)
+                    if (playerHp <= 0f) {
+                        finishMatch(victory = false)
+                        return
+                    }
+                    continue
+                }
 
                 if (z.staggerTimer > 0f) {
                     z.staggerTimer -= dt
@@ -1031,7 +1065,8 @@ class GameSimulation(
         val effectivePitch = (cameraPitch + recoilPitchOffset).coerceIn(-30f, 38f)
         val camDist = Math3D.lerp(Math3D.CAM_DIST_HIP, Math3D.CAM_DIST_ADS, aimBlend)
         val shoulder = Math3D.lerp(Math3D.SHOULDER_OFFSET_HIP, Math3D.SHOULDER_OFFSET_ADS, aimBlend)
-        return Math3D.computeCameraEye(playerX, playerY, playerZ, playerYaw, effectivePitch, aimBlend, camDist, shoulder)
+        val eyeBaseY = playerY - (if (isCrouching) 0.52f else 0f)
+        return Math3D.computeCameraEye(playerX, eyeBaseY, playerZ, playerYaw, effectivePitch, aimBlend, camDist, shoulder)
     }
 
     private fun checkCrosshairTargetLock(): Boolean {
@@ -1093,7 +1128,8 @@ class GameSimulation(
         val camToPlayerDist = Math3D.dist2D(camX, camZ, playerX, playerZ)
 
         // Apply vertical recoil kick AFTER capturing this shot's exact crosshair ray
-        recoilPitchOffset = (recoilPitchOffset + w.recoilPitch).coerceAtMost(9f)
+        val crouchRecoilMult = if (isCrouching) 0.72f else 1.0f
+        recoilPitchOffset = (recoilPitchOffset + w.recoilPitch * crouchRecoilMult).coerceAtMost(9f)
         cameraShake = (cameraShake + if (w == WeaponId.BAZOOKA || w == WeaponId.SHOTGUN || w == WeaponId.TACTICAL_SHOTGUN) 0.26f else if (w.isEnergy) 0.05f else 0.08f).coerceAtMost(1.0f)
         muzzleFlashTimer = 0.08f
         soundEngine.playWeaponFire(w)
@@ -1104,7 +1140,7 @@ class GameSimulation(
         val rx = Math3D.rightX(playerYaw)
         val rz = Math3D.rightZ(playerYaw)
         val muzzleX = playerX + rx * 0.42f + fx * 1.15f
-        val muzzleY = playerY + 1.38f + Math3D.aimDirY(effectivePitch) * 0.4f
+        val muzzleY = playerY + (if (isCrouching) 0.96f else 1.38f) + Math3D.aimDirY(effectivePitch) * 0.4f
         val muzzleZ = playerZ + rz * 0.42f + fz * 1.15f
 
         if (w.explosiveRadius > 0f) {
@@ -1135,7 +1171,8 @@ class GameSimulation(
         val tracerG = if (w == WeaponId.SNIPER || w.isEnergy) 0.94f else 0.85f
         val tracerB = if (w == WeaponId.SNIPER || w.isEnergy) 1.0f else 0.35f
 
-        val effectiveSpread = w.spread * (if (inputAiming) 0.35f else 1.0f)
+        val crouchSpreadMult = if (isCrouching) 0.65f else 1.0f
+        val effectiveSpread = w.spread * (if (inputAiming) 0.35f else 1.0f) * crouchSpreadMult
         repeat(w.pellets) {
             val yawOffset = (Random.nextFloat() * 2f - 1f) * Math.toDegrees(effectiveSpread.toDouble()).toFloat()
             val pitchOffset = (Random.nextFloat() * 2f - 1f) * Math.toDegrees(effectiveSpread.toDouble() * 0.7).toFloat()
@@ -1287,9 +1324,13 @@ class GameSimulation(
                 ZombieType.GIANT -> 200
                 ZombieType.MUTANT -> 160
                 ZombieType.ARMORED -> 145
+                ZombieType.EXPLOSIVE -> 135
                 ZombieType.RANGED -> 130
                 ZombieType.STRONG -> 110
                 else -> 45
+            }
+            if (z.type == ZombieType.EXPLOSIVE) {
+                detonateExplosiveZombie(z, alreadyRemoved = true)
             }
             if (z.type == ZombieType.BOSS) {
                 bossDefeated = true
@@ -1304,6 +1345,31 @@ class GameSimulation(
                 // Probabilistic non-guaranteed drop table (ammo / cash / grenade / material / NOTHING)
                 rollZombieDrop(z.x, z.z)
             }
+        }
+    }
+
+    private fun detonateExplosiveZombie(z: SimZombie, alreadyRemoved: Boolean = false) {
+        if (!alreadyRemoved) {
+            val removed = zombies.remove(z)
+            if (!removed) return
+        }
+        val radius = 5.5f
+        soundEngine.playExplosion()
+        cameraShake = (cameraShake + 0.72f).coerceAtMost(1.0f)
+        onHapticFeedback?.invoke(3)
+        effects.add(SimEffect(z.x, 0.5f, z.z, 1.0f, 0.44f, 0.12f, 0.55f, 0.55f, radius))
+        val pDist = Math3D.dist2D(playerX, playerZ, z.x, z.z)
+        if (pDist <= radius) {
+            val falloff = 1f - (pDist / (radius + 0.8f)) * 0.5f
+            val blastDmg = (32f * falloff * (1f - equipmentDamageReduction)).coerceAtLeast(2f)
+            playerHp = (playerHp - blastDmg).coerceAtLeast(0f)
+            damageFlashTimer = 0.34f
+        }
+        // Chain damage to nearby zombies (copy list to avoid ConcurrentModificationException)
+        val nearby = zombies.toList().filter { Math3D.dist2D(z.x, z.z, it.x, it.z) <= radius + it.radius }
+        nearby.forEach { other ->
+            val falloff = (1f - (Math3D.dist2D(z.x, z.z, other.x, other.z) / (radius + other.radius + 1f)) * 0.45f)
+            damageZombie(other, 95f * falloff, isHeadshot = true)
         }
     }
 
@@ -1413,53 +1479,59 @@ class GameSimulation(
             }
             BiomeFamily.LAB -> when {
                 stageNumber >= 5 && r > 0.88f -> ZombieType.GIANT
-                r > 0.74f -> ZombieType.MUTANT
-                r > 0.58f -> ZombieType.RANGED
-                r > 0.44f -> ZombieType.HAZARD
-                r > 0.30f -> ZombieType.BIOME
+                r > 0.76f -> ZombieType.MUTANT
+                r > 0.64f -> ZombieType.EXPLOSIVE
+                r > 0.52f -> ZombieType.RANGED
+                r > 0.40f -> ZombieType.HAZARD
+                r > 0.28f -> ZombieType.BIOME
                 r > 0.14f -> ZombieType.ARMORED
                 else -> ZombieType.FAST
             }
             BiomeFamily.MILITARY -> when {
                 stageNumber >= 5 && r > 0.87f -> ZombieType.GIANT
-                r > 0.58f -> ZombieType.ARMORED
-                r > 0.40f -> ZombieType.STRONG
-                r > 0.26f -> ZombieType.RANGED
+                r > 0.68f -> ZombieType.ARMORED
+                r > 0.54f -> ZombieType.EXPLOSIVE
+                r > 0.38f -> ZombieType.STRONG
+                r > 0.24f -> ZombieType.RANGED
                 r > 0.12f -> ZombieType.FAST
                 else -> ZombieType.NORMAL
             }
             BiomeFamily.HOSPITAL -> when {
                 stageNumber >= 6 && r > 0.90f -> ZombieType.GIANT
-                r > 0.76f -> ZombieType.RANGED
-                r > 0.62f -> ZombieType.HAZARD
-                r > 0.46f -> ZombieType.MUTANT
+                r > 0.78f -> ZombieType.RANGED
+                r > 0.66f -> ZombieType.EXPLOSIVE
+                r > 0.54f -> ZombieType.HAZARD
+                r > 0.40f -> ZombieType.MUTANT
                 r > 0.22f -> ZombieType.FAST
                 r > 0.10f -> ZombieType.STRONG
                 else -> ZombieType.NORMAL
             }
             BiomeFamily.INDUSTRIAL -> when {
                 stageNumber >= 4 && r > 0.84f -> ZombieType.GIANT
-                r > 0.68f -> ZombieType.ARMORED
-                r > 0.52f -> ZombieType.HAZARD
-                r > 0.36f -> ZombieType.STRONG
-                r > 0.20f -> ZombieType.BIOME
-                r > 0.10f -> ZombieType.FAST
+                r > 0.70f -> ZombieType.ARMORED
+                r > 0.56f -> ZombieType.EXPLOSIVE
+                r > 0.44f -> ZombieType.HAZARD
+                r > 0.32f -> ZombieType.STRONG
+                r > 0.18f -> ZombieType.BIOME
+                r > 0.08f -> ZombieType.FAST
                 else -> ZombieType.NORMAL
             }
             BiomeFamily.VILLAGE -> when {
                 stageNumber >= 6 && r > 0.90f -> ZombieType.GIANT
-                r > 0.76f -> ZombieType.RANGED
-                r > 0.60f -> ZombieType.BIOME
-                r > 0.42f -> ZombieType.STRONG
-                r > 0.22f -> ZombieType.FAST
+                r > 0.78f -> ZombieType.RANGED
+                r > 0.66f -> ZombieType.EXPLOSIVE
+                r > 0.52f -> ZombieType.BIOME
+                r > 0.38f -> ZombieType.STRONG
+                r > 0.20f -> ZombieType.FAST
                 else -> ZombieType.NORMAL
             }
             BiomeFamily.RESTRICTED -> when {
                 r > 0.84f -> ZombieType.GIANT
-                r > 0.68f -> ZombieType.MUTANT
-                r > 0.52f -> ZombieType.ARMORED
-                r > 0.36f -> ZombieType.RANGED
-                r > 0.20f -> ZombieType.HAZARD
+                r > 0.70f -> ZombieType.MUTANT
+                r > 0.56f -> ZombieType.EXPLOSIVE
+                r > 0.44f -> ZombieType.ARMORED
+                r > 0.32f -> ZombieType.RANGED
+                r > 0.18f -> ZombieType.HAZARD
                 else -> ZombieType.FAST
             }
             BiomeFamily.SNOW, BiomeFamily.MOUNTAIN -> when {
@@ -1480,17 +1552,19 @@ class GameSimulation(
             }
             BiomeFamily.CITY, BiomeFamily.HIGHWAY -> when {
                 stageNumber >= 6 && r > 0.90f -> ZombieType.GIANT
-                r > 0.76f -> ZombieType.ARMORED
-                r > 0.62f -> ZombieType.RANGED
-                r > 0.46f -> ZombieType.BIOME
-                r > 0.28f -> ZombieType.STRONG
-                r > 0.14f -> ZombieType.FAST
+                r > 0.78f -> ZombieType.ARMORED
+                r > 0.66f -> ZombieType.EXPLOSIVE
+                r > 0.54f -> ZombieType.RANGED
+                r > 0.42f -> ZombieType.BIOME
+                r > 0.26f -> ZombieType.STRONG
+                r > 0.12f -> ZombieType.FAST
                 else -> ZombieType.NORMAL
             }
         }
         val (baseHp, baseSpd, baseDmg, scl) = when (type) {
             ZombieType.FAST -> listOf(42f, 6.2f, 8f, 0.92f)
             ZombieType.STRONG -> listOf(125f, 3.6f, 15f, 1.25f)
+            ZombieType.EXPLOSIVE -> listOf(72f, 4.9f, 12f, 1.08f)
             ZombieType.BIOME -> listOf(92f, 4.7f, 12f, 1.08f)
             ZombieType.HAZARD -> listOf(110f, 3.9f, 14f, 1.12f)
             ZombieType.ARMORED -> listOf(190f, 3.3f, 17f, 1.32f)
@@ -1624,6 +1698,7 @@ class GameSimulation(
                 isSprinting = inputSprinting,
                 isMoving = isMovingNow,
                 isJumping = playerY > 0.05f,
+                isCrouching = isCrouching,
                 isFiring = inputFiring,
                 hitMarkerActive = hitMarkerTimer > 0f,
                 hitMarkerHeadshot = hitMarkerHeadshot && hitMarkerTimer > 0f,
