@@ -15,6 +15,7 @@ import com.example.game.model.SurvivorGender
 import com.example.game.model.TreasureId
 import com.example.game.model.UpgradeStat
 import com.example.game.model.WeaponId
+import com.example.game.model.ZombieAttachmentStyle
 import com.example.game.model.ZombieType
 import com.example.game.model.ZombieVariantCatalog
 import com.example.game.model.ZoneId
@@ -58,7 +59,8 @@ data class SimZombie(
     val tintB: Float = 1f,
     val glowR: Float = 1f,
     val glowG: Float = 0.4f,
-    val glowB: Float = 0.2f
+    val glowB: Float = 0.2f,
+    val attachmentStyle: ZombieAttachmentStyle = ZombieAttachmentStyle.NONE
 )
 
 data class FallenZombie(
@@ -1480,7 +1482,8 @@ class GameSimulation(
                     radius = 1.6f, scale = bossScale,
                     variantId = variant.id, variantNameAr = variant.nameAr, variantNameEn = variant.nameEn,
                     tintR = variant.tintR, tintG = variant.tintG, tintB = variant.tintB,
-                    glowR = variant.glowR, glowG = variant.glowG, glowB = variant.glowB
+                    glowR = variant.glowR, glowG = variant.glowG, glowB = variant.glowB,
+                    attachmentStyle = variant.attachmentStyle
                 )
             )
             return
@@ -1605,7 +1608,8 @@ class GameSimulation(
                 radius = 0.65f * effScale, scale = effScale,
                 variantId = variant.id, variantNameAr = variant.nameAr, variantNameEn = variant.nameEn,
                 tintR = variant.tintR, tintG = variant.tintG, tintB = variant.tintB,
-                glowR = variant.glowR, glowG = variant.glowG, glowB = variant.glowB
+                glowR = variant.glowR, glowG = variant.glowG, glowB = variant.glowB,
+                attachmentStyle = variant.attachmentStyle
             )
         )
     }

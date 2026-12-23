@@ -270,12 +270,16 @@ async function verifyFacebookAccessToken(accessToken, fetchFn, appId, appSecret)
   if (typeof fetchFn !== "function") {
     return { ok: false, code: "FB_FETCH_UNAVAILABLE", message: "HTTP fetch unavailable on server runtime." };
   }
+  const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
+  if (timeoutId && typeof timeoutId.unref === "function") timeoutId.unref();
   try {
     const appAccessToken = `${appId}|${appSecret}`;
+    const timeoutOpt = controller ? { signal: controller.signal } : {};
     const debugUrl =
       `https://graph.facebook.com/debug_token?input_token=${encodeURIComponent(accessToken.trim())}` +
       `&access_token=${encodeURIComponent(appAccessToken)}`;
-    const debugRes = await fetchFn(debugUrl);
+    const debugRes = await fetchFn(debugUrl, timeoutOpt);
     if (!debugRes || !debugRes.ok) {
       return { ok: false, code: "FB_VERIFY_FAILED", message: "Meta debug_token verification failed." };
     }
@@ -283,6 +287,9 @@ async function verifyFacebookAccessToken(accessToken, fetchFn, appId, appSecret)
     const debugData = debugJson && debugJson.data;
     if (!debugData || !debugData.is_valid || String(debugData.app_id) !== String(appId)) {
       return { ok: false, code: "FB_TOKEN_INVALID", message: "Facebook token is invalid, expired, or for a different app." };
+    }
+    if (typeof debugData.expires_at === "number" && debugData.expires_at > 0 && debugData.expires_at * 1000 < Date.now()) {
+      return { ok: false, code: "FB_TOKEN_EXPIRED", message: "Facebook access token has expired. Please sign in again." };
     }
     const fbUserId = sanitizeText(String(debugData.user_id || ""), "", 64);
     if (!fbUserId || !/^[0-9]+$/.test(fbUserId)) {
@@ -292,7 +299,7 @@ async function verifyFacebookAccessToken(accessToken, fetchFn, appId, appSecret)
     const meUrl =
       `https://graph.facebook.com/me?fields=id,name,picture.type(large)` +
       `&access_token=${encodeURIComponent(accessToken.trim())}`;
-    const meRes = await fetchFn(meUrl);
+    const meRes = await fetchFn(meUrl, timeoutOpt);
     if (!meRes || !meRes.ok) {
       return { ok: false, code: "FB_PROFILE_FAILED", message: "Could not read authorized Facebook profile." };
     }
@@ -305,6 +312,8 @@ async function verifyFacebookAccessToken(accessToken, fetchFn, appId, appSecret)
     return { ok: true, facebookId: fbUserId, name, photoUrl };
   } catch (err) {
     return { ok: false, code: "FB_VERIFY_ERROR", message: err.message || "Facebook verification error." };
+  } finally {
+    if (timeoutId) clearTimeout(timeoutId);
   }
 }
 
@@ -664,6 +673,41 @@ function createServerApp(options = {}) {
       const list = Array.from(rooms.values()).map(roomSummary);
       res.writeHead(200);
       res.end(JSON.stringify({ rooms: list }));
+      return;
+    }
+    if (urlPath === "/auth/facebook/status") {
+      res.writeHead(200);
+      res.end(JSON.stringify({
+        ok: true,
+        configured: Boolean(fbAppId && fbAppSecret),
+        errorCode: fbAppId && fbAppSecret ? null : "FB_NOT_CONFIGURED",
+        requiredEnvVars: ["FACEBOOK_APP_ID", "FACEBOOK_APP_SECRET"],
+        androidPackage: "com.aistudio.zombiesurvival3d.kqzmpw",
+        firebaseProjectId: "gen-lang-client-0983327498",
+        firebaseOAuthRedirectUri: "https://gen-lang-client-0983327498.firebaseapp.com/__/auth/handler",
+        privacyPolicyUrl: "/privacy-policy",
+        dataDeletionUrl: "/data-deletion",
+      }));
+      return;
+    }
+    if (urlPath === "/privacy-policy") {
+      const policyPath = path.join(__dirname, "..", "public", "privacy-policy.html");
+      const html = fs.existsSync(policyPath)
+        ? fs.readFileSync(policyPath, "utf8")
+        : "<!doctype html><html lang='ar' dir='rtl'><head><meta charset='utf-8'><title>Privacy Policy — Zombie Survival 3D</title></head><body style='font-family:sans-serif;background:#0a0f0e;color:#e8f1ee;padding:24px'><h1>سياسة الخصوصية — Zombie Survival 3D</h1><p>يُستخدم معرّف الحساب والاسم والصورة فقط لحفظ التقدم واللعب الجماعي داخل com.aistudio.zombiesurvival3d.kqzmpw. لا يتم تضمين App Secret في التطبيق ولا نبيع بيانات المستخدمين. لحذف البيانات تواصل عبر: yahiayahia1234444@gmail.com</p><hr><p dir='ltr'>Privacy Policy for Zombie Survival 3D (com.aistudio.zombiesurvival3d.kqzmpw). Account ID, display name, and avatar are used solely for cloud save and multiplayer. Tokens are verified server-side. Contact yahiayahia1234444@gmail.com for deletion.</p></body></html>";
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.writeHead(200);
+      res.end(html);
+      return;
+    }
+    if (urlPath === "/data-deletion") {
+      const delPath = path.join(__dirname, "..", "public", "data-deletion.html");
+      const html = fs.existsSync(delPath)
+        ? fs.readFileSync(delPath, "utf8")
+        : "<!doctype html><html lang='ar' dir='rtl'><head><meta charset='utf-8'><title>Data Deletion — Zombie Survival 3D</title></head><body style='font-family:sans-serif;background:#0a0f0e;color:#e8f1ee;padding:24px'><h1>تعليمات حذف البيانات — Zombie Survival 3D</h1><p>أزل التطبيق من إعدادات Facebook ثم أرسل معرّف اللاعب (Player ID) إلى yahiayahia1234444@gmail.com لحذف بيانات الحساب خلال 7 أيام عمل.</p><hr><p dir='ltr'>Remove Zombie Survival 3D from Facebook Settings &gt; Apps and Websites, then email your Player ID to yahiayahia1234444@gmail.com to delete your server and Firestore records within 7 business days.</p></body></html>";
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.writeHead(200);
+      res.end(html);
       return;
     }
     res.writeHead(404);

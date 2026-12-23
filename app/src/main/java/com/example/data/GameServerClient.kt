@@ -108,6 +108,7 @@ class GameServerClient(
     private var lastAuthDisplayName = ""
     private var lastAuthPhotoUrl = ""
     private var lastAuthProviders: List<String> = emptyList()
+    @Volatile private var lastFbAccessToken: String = ""
     private var lastWeaponId = "RED9"
 
     private var webSocket: WebSocket? = null
@@ -131,7 +132,8 @@ class GameServerClient(
         selectedCharacter: String,
         displayName: String = "",
         photoUrl: String = "",
-        providers: List<String> = emptyList()
+        providers: List<String> = emptyList(),
+        fbAccessToken: String = ""
     ) {
         val url = rawUrl.trim().ifBlank { DEFAULT_PUBLIC_SERVER_URL }
         if (!isValidServerUrl(url)) {
@@ -148,10 +150,11 @@ class GameServerClient(
         lastAuthDisplayName = displayName
         lastAuthPhotoUrl = photoUrl
         lastAuthProviders = providers
+        lastFbAccessToken = fbAccessToken
         userRequestedDisconnect = false
         reconnectAttempt = 0
         cancelScheduledReconnect()
-        openSocket(url, uid, selectedCharacter, displayName, photoUrl, providers, preserveRoom = false)
+        openSocket(url, uid, selectedCharacter, displayName, photoUrl, providers, preserveRoom = false, fbAccessToken = fbAccessToken)
     }
 
     private fun openSocket(
@@ -161,7 +164,8 @@ class GameServerClient(
         displayName: String,
         photoUrl: String,
         providers: List<String>,
-        preserveRoom: Boolean
+        preserveRoom: Boolean,
+        fbAccessToken: String = ""
     ) {
         webSocket?.close(1000, "Replacing socket")
         webSocket = null
@@ -177,15 +181,26 @@ class GameServerClient(
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (webSocket !== this@GameServerClient.webSocket) return
-                val authMsg = JSONObject().apply {
-                    put("type", "auth")
-                    put("uid", uid)
-                    put("selectedCharacter", selectedCharacter)
-                    if (displayName.isNotBlank()) put("displayName", displayName)
-                    if (photoUrl.isNotBlank()) put("photoUrl", photoUrl)
-                    if (providers.isNotEmpty()) put("providers", JSONArray(providers))
-                    val existingToken = _state.value.sessionToken
-                    if (existingToken.isNotBlank()) put("sessionToken", existingToken)
+                val existingToken = _state.value.sessionToken
+                val useFacebookAuth = existingToken.isBlank() &&
+                    fbAccessToken.isNotBlank() &&
+                    providers.any { it.contains("facebook", ignoreCase = true) }
+                val authMsg = if (useFacebookAuth) {
+                    JSONObject().apply {
+                        put("type", "auth_facebook")
+                        put("accessToken", fbAccessToken)
+                        put("selectedCharacter", selectedCharacter)
+                    }
+                } else {
+                    JSONObject().apply {
+                        put("type", "auth")
+                        put("uid", uid)
+                        put("selectedCharacter", selectedCharacter)
+                        if (displayName.isNotBlank()) put("displayName", displayName)
+                        if (photoUrl.isNotBlank()) put("photoUrl", photoUrl)
+                        if (providers.isNotEmpty()) put("providers", JSONArray(providers))
+                        if (existingToken.isNotBlank()) put("sessionToken", existingToken)
+                    }
                 }
                 webSocket.send(authMsg.toString())
                 sendPing()
@@ -235,7 +250,8 @@ class GameServerClient(
                     lastAuthDisplayName,
                     lastAuthPhotoUrl,
                     lastAuthProviders,
-                    preserveRoom = true
+                    preserveRoom = true,
+                    fbAccessToken = lastFbAccessToken
                 )
             }
         }, delayMs, TimeUnit.MILLISECONDS)
@@ -249,6 +265,7 @@ class GameServerClient(
     fun disconnect() {
         userRequestedDisconnect = true
         reconnectAttempt = 0
+        lastFbAccessToken = ""
         cancelScheduledReconnect()
         webSocket?.close(1000, "User disconnect")
         webSocket = null

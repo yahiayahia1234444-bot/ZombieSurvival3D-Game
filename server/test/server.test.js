@@ -396,4 +396,74 @@ test("PvP 4v4 supports 8 balanced players, rejects 9th, and reconnects without d
   await sel2P;
 });
 
+test("facebook status, privacy/deletion pages, and expired token rejection work securely", async (t) => {
+  const expiredFetch = async (url) => {
+    if (url.includes("debug_token")) {
+      return {
+        ok: true,
+        json: async () => ({
+          data: {
+            is_valid: true,
+            app_id: "123456789012345",
+            user_id: "99887766554433",
+            expires_at: Math.floor(Date.now() / 1000) - 3600,
+          },
+        }),
+      };
+    }
+    return { ok: false, json: async () => ({}) };
+  };
+  const http = require("http");
+  const getText = (url) => new Promise((resolve, reject) => {
+    http.get(url, (res) => {
+      let body = "";
+      res.on("data", (c) => { body += c; });
+      res.on("end", () => resolve({ status: res.statusCode, body }));
+    }).on("error", reject);
+  });
 
+  const app = createServerApp({ persist: false, tickIntervalMs: 120, fetchFn: expiredFetch });
+  await new Promise((resolve) => app.httpServer.listen(0, "127.0.0.1", resolve));
+  const base = `http://127.0.0.1:${app.httpServer.address().port}`;
+  try {
+    const statusRes = await getText(`${base}/auth/facebook/status`);
+    assert.equal(statusRes.status, 200);
+    const statusJson = JSON.parse(statusRes.body);
+    assert.equal(statusJson.configured, false);
+    assert.equal(statusJson.errorCode, "FB_NOT_CONFIGURED");
+    assert.equal(statusJson.androidPackage, "com.aistudio.zombiesurvival3d.kqzmpw");
+    assert.ok(!("appSecret" in statusJson));
+
+    const policyRes = await getText(`${base}/privacy-policy`);
+    assert.equal(policyRes.status, 200);
+    assert.match(policyRes.body, /com\.aistudio\.zombiesurvival3d\.kqzmpw/);
+
+    const delRes = await getText(`${base}/data-deletion`);
+    assert.equal(delRes.status, 200);
+    assert.match(delRes.body, /Player ID/);
+  } finally {
+    app.httpServer.closeAllConnections?.();
+    await app.close();
+  }
+
+  const expiredApp = createServerApp({
+    persist: false,
+    tickIntervalMs: 120,
+    facebookAppId: "123456789012345",
+    facebookAppSecret: "dummy_unit_test_secret_only",
+    fetchFn: expiredFetch,
+  });
+  await new Promise((resolve) => expiredApp.httpServer.listen(0, "127.0.0.1", resolve));
+  const ws = new WebSocket(`ws://127.0.0.1:${expiredApp.httpServer.address().port}`);
+  try {
+    await new Promise((r) => ws.once("open", r));
+    const errP = waitForMsg(ws, (m) => m.type === "auth_error");
+    ws.send(JSON.stringify({ type: "auth_facebook", accessToken: "expired_test_token_value_1234567890" }));
+    const errMsg = await errP;
+    assert.equal(errMsg.code, "FB_TOKEN_EXPIRED");
+  } finally {
+    ws.terminate();
+    expiredApp.httpServer.closeAllConnections?.();
+    await expiredApp.close();
+  }
+});

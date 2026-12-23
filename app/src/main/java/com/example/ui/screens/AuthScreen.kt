@@ -16,8 +16,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Login
 import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.Login
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.WifiOff
@@ -48,8 +48,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import com.example.R
 import com.example.data.attemptAutoSignIn
+import com.example.data.isFacebookConfigured
 import com.example.data.onFacebookSignInClicked
 import com.example.data.onGoogleSignInClicked
 import com.example.ui.theme.EmeraldBio
@@ -70,6 +74,9 @@ fun AuthScreen(
     var loadingProvider by remember { mutableStateOf<String?>(null) }
     var autoChecking by remember { mutableStateOf(true) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
+    var infoMsg by remember { mutableStateOf<String?>(null) }
+    var isArabic by remember { mutableStateOf(true) }
+    val fbConfigured = remember(context) { isFacebookConfigured(context) }
     val isBusy = loadingProvider != null || autoChecking
 
     LaunchedEffect(Unit) {
@@ -87,6 +94,7 @@ fun AuthScreen(
         )
     }
 
+    CompositionLocalProvider(LocalLayoutDirection provides if (isArabic) LayoutDirection.Rtl else LayoutDirection.Ltr) {
     Box(modifier = Modifier.fillMaxSize().background(ObsidianNight)) {
         Image(
             painter = painterResource(id = R.drawable.img_hero_survival_1797803489731),
@@ -125,7 +133,11 @@ fun AuthScreen(
                     modifier = Modifier.border(1.dp, EmeraldBio.copy(alpha = 0.5f), RoundedCornerShape(50))
                 ) {
                     Text(
-                        text = "عالم مفتوح ثلاثي الأبعاد • 400 مرحلة وبيئة • 15 شخصية • 300 نوع زومبي",
+                        text = if (isArabic) {
+                            "عالم مفتوح ثلاثي الأبعاد • 400 مرحلة وبيئة • 15 شخصية • 300 نوع زومبي"
+                        } else {
+                            "3D Open World • 400 Stages & Environments • 15 Characters • 300 Zombie Variants"
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
@@ -138,13 +150,17 @@ fun AuthScreen(
                     color = Color.White
                 )
                 Text(
-                    text = "نجاة الزومبي ثلاثية الأبعاد",
+                    text = if (isArabic) "نجاة الزومبي ثلاثية الأبعاد" else "Tactical Open-World Survival",
                     style = MaterialTheme.typography.headlineMedium,
                     color = HazardAmber
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "سجّل الدخول بحساب Google أو Facebook لحفظ تقدمك ومعرّف اللاعب الفريد (Player ID) سحابياً والمشاركة في غرف اللعب الجماعي.",
+                    text = if (isArabic) {
+                        "سجّل الدخول بحساب Google أو Facebook لحفظ تقدمك ومعرّف اللاعب الفريد (Player ID) سحابياً والمشاركة في غرف اللعب الجماعي."
+                    } else {
+                        "Sign in with Google or Facebook to sync your progress, unique Player ID, friends, and Co-op / PvP rooms."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -163,22 +179,53 @@ fun AuthScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Text(
-                        text = "جاهز للبدء؟",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold
-                    )
+                    androidx.compose.foundation.layout.Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isArabic) "جاهز للبدء؟" else "Ready to Survive?",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold
+                        )
+                        OutlinedButton(
+                            onClick = { isArabic = !isArabic },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.height(48.dp).testTag("auth_language_toggle")
+                        ) {
+                            Text(
+                                text = if (isArabic) "EN" else "عربي",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = EmeraldBio
+                            )
+                        }
+                    }
 
                     if (errorMsg != null) {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth().testTag("auth_error_banner")
                         ) {
                             Text(
                                 text = errorMsg ?: "",
                                 color = MaterialTheme.colorScheme.onErrorContainer,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(10.dp),
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    } else if (infoMsg != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("auth_info_banner")
+                        ) {
+                            Text(
+                                text = infoMsg ?: "",
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(10.dp),
                                 textAlign = TextAlign.Center
@@ -189,6 +236,7 @@ fun AuthScreen(
                     Button(
                         onClick = {
                             errorMsg = null
+                            infoMsg = null
                             loadingProvider = "google"
                             onGoogleSignInClicked(
                                 context = context,
@@ -196,6 +244,7 @@ fun AuthScreen(
                                 scope = scope,
                                 onAuthSuccess = {
                                     loadingProvider = null
+                                    infoMsg = if (isArabic) "تم تسجيل الدخول بنجاح!" else "Signed in successfully!"
                                     onAuthSuccess()
                                 },
                                 onAuthError = { msg ->
@@ -204,6 +253,7 @@ fun AuthScreen(
                                 },
                                 onAuthCancelled = {
                                     loadingProvider = null
+                                    infoMsg = if (isArabic) "تم إلغاء تسجيل الدخول." else "Sign-in cancelled."
                                 }
                             )
                         },
@@ -225,10 +275,10 @@ fun AuthScreen(
                                 strokeWidth = 2.5.dp
                             )
                         } else {
-                            Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Icon(Icons.AutoMirrored.Filled.Login, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "تسجيل الدخول بواسطة Google",
+                                text = if (isArabic) "تسجيل الدخول بواسطة Google" else "Continue with Google",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold
                             )
@@ -238,6 +288,7 @@ fun AuthScreen(
                     Button(
                         onClick = {
                             errorMsg = null
+                            infoMsg = null
                             loadingProvider = "facebook"
                             onFacebookSignInClicked(
                                 context = context,
@@ -245,6 +296,7 @@ fun AuthScreen(
                                 linkToCurrentUser = false,
                                 onAuthSuccess = {
                                     loadingProvider = null
+                                    infoMsg = if (isArabic) "تم تسجيل الدخول عبر Facebook!" else "Signed in with Facebook!"
                                     onAuthSuccess()
                                 },
                                 onAuthError = { msg ->
@@ -253,6 +305,7 @@ fun AuthScreen(
                                 },
                                 onAuthCancelled = {
                                     loadingProvider = null
+                                    infoMsg = if (isArabic) "تم إلغاء تسجيل الدخول عبر Facebook." else "Facebook sign-in cancelled."
                                 }
                             )
                         },
@@ -277,7 +330,12 @@ fun AuthScreen(
                             Icon(Icons.Default.Public, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "تسجيل الدخول باستخدام Facebook",
+                                text = when {
+                                    fbConfigured && isArabic -> "تسجيل الدخول باستخدام Facebook"
+                                    fbConfigured -> "Continue with Facebook"
+                                    isArabic -> "Facebook (بانتظار مفاتيح Meta)"
+                                    else -> "Facebook (Meta keys pending)"
+                                },
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold
                             )
@@ -301,7 +359,7 @@ fun AuthScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "اللعب الفردي بدون إنترنت (Solo Offline)",
+                            text = if (isArabic) "اللعب الفردي بدون إنترنت (Solo Offline)" else "Solo Offline Mode",
                             style = MaterialTheme.typography.labelLarge,
                             color = HazardAmber,
                             fontWeight = FontWeight.Bold
@@ -313,12 +371,21 @@ fun AuthScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(Icons.Default.CloudDone, contentDescription = null, tint = EmeraldBio, modifier = Modifier.size(16.dp))
-                        Text("حفظ محلي وسحابي", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            if (isArabic) "حفظ محلي وسحابي" else "Local & Cloud Save",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Icon(Icons.Default.Security, contentDescription = null, tint = HazardAmber, modifier = Modifier.size(16.dp))
-                        Text("حماية الحساب", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(
+                            if (isArabic) "حماية الحساب" else "Verified Auth",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
         }
+    }
     }
 }

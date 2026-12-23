@@ -920,7 +920,8 @@ class GameViewModel(
             selectedCharacter = p.selectedCharacter,
             displayName = p.displayName,
             photoUrl = p.photoUrl,
-            providers = p.authProviders
+            providers = p.authProviders,
+            fbAccessToken = com.example.data.FacebookAuthBridge.currentActiveToken()
         )
     }
 

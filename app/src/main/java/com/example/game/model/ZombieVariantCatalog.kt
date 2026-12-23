@@ -9,6 +9,20 @@ import kotlin.math.abs
  * emissive glow color, scale multiplier, and combat stat multipliers (HP, speed, damage).
  */
 @Keep
+enum class ZombieAttachmentStyle {
+    NONE,
+    SHOULDER_PAULDRONS,
+    SPINE_SPIKES,
+    HORNS,
+    TOXIC_TANK,
+    ENERGY_CORE,
+    CREST,
+    HAZARD_PACK,
+    FLAME_SAC,
+    MUTANT_CRYSTALS
+}
+
+@Keep
 data class ZombieVariantSpec(
     val id: String,
     val index: Int,
@@ -25,7 +39,8 @@ data class ZombieVariantSpec(
     val scaleMul: Float,
     val hpMul: Float,
     val speedMul: Float,
-    val damageMul: Float
+    val damageMul: Float,
+    val attachmentStyle: ZombieAttachmentStyle = ZombieAttachmentStyle.NONE
 )
 
 object ZombieVariantCatalog {
@@ -121,6 +136,17 @@ object ZombieVariantCatalog {
         val speedMul = (0.88f + ((i * 13) % 17) * 0.018f).coerceIn(0.85f, 1.22f)
         val damageMul = (0.90f + ((i * 5) % 15) * 0.024f).coerceIn(0.88f, 1.38f)
 
+        val allStyles = ZombieAttachmentStyle.entries
+        val attachmentStyle = when (baseType) {
+            ZombieType.EXPLOSIVE -> ZombieAttachmentStyle.FLAME_SAC
+            ZombieType.HAZARD -> ZombieAttachmentStyle.TOXIC_TANK
+            ZombieType.ARMORED -> ZombieAttachmentStyle.SHOULDER_PAULDRONS
+            ZombieType.MUTANT -> ZombieAttachmentStyle.MUTANT_CRYSTALS
+            ZombieType.RANGED -> ZombieAttachmentStyle.ENERGY_CORE
+            ZombieType.BOSS -> if (i % 2 == 0) ZombieAttachmentStyle.HORNS else ZombieAttachmentStyle.CREST
+            else -> allStyles[(i * 7 + pIdx) % allStyles.size]
+        }
+
         ZombieVariantSpec(
             id = "ZV_${(i + 1).toString().padStart(3, '0')}_${baseType.name}",
             index = i,
@@ -137,7 +163,8 @@ object ZombieVariantCatalog {
             scaleMul = scaleMul,
             hpMul = hpMul,
             speedMul = speedMul,
-            damageMul = damageMul
+            damageMul = damageMul,
+            attachmentStyle = attachmentStyle
         )
     }
 

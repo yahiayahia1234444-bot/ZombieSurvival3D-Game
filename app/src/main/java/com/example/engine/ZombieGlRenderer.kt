@@ -5,8 +5,10 @@ import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import com.example.game.model.CharacterPreset
 import com.example.game.model.GraphicsTier
+import com.example.game.model.StageEnvironmentSpec
 import com.example.game.model.SurvivorGender
 import com.example.game.model.WeaponId
+import com.example.game.model.ZombieAttachmentStyle
 import com.example.game.model.ZombieType
 import com.example.game.model.ZoneId
 import com.example.game.model.ZoneWeather
@@ -100,6 +102,9 @@ class ZombieGlRenderer(
 
     // Weather particles offset seeds
     private val weatherSeeds = FloatArray(180) { i -> ((i * 73) % 997) / 997f }
+    private val industrialStackX = floatArrayOf(-24f, -10f, 14f, 28f)
+    private val industrialStackZ = floatArrayOf(-28f, -34f, -34f, -28f)
+    private val industrialStackY = floatArrayOf(24f, 29f, 24f, 29f)
 
     private var currentFogR = 0.32f
     private var currentFogG = 0.40f
@@ -541,6 +546,8 @@ class ZombieGlRenderer(
             loadedChunks[z]?.let { chunk -> drawZoneChunk(chunk, tier) }
             drawZoneAnimatedLandmarks(z)
         }
+        // Per-stage deterministic 3D sector props & accent beacons (driven by env.propSeed & env.accentColor)
+        drawStageSectorProps(env, tier)
 
         // Ambient circling patrol helicopter overhead in high-tension city/military/industrial/restricted zones
         if (zone == ZoneId.ABANDONED_CITY || zone == ZoneId.MILITARY_BASE || zone == ZoneId.INDUSTRIAL_ZONE || zone == ZoneId.RESTRICTED_AREA) {
@@ -650,11 +657,20 @@ class ZombieGlRenderer(
         GLES20.glUniform1f(uSpecStrength, specOn * 0.45f)
         GLES20.glUniform1f(uRimStrength, rimOn * 1.1f)
         GLES20.glUniform1f(uReflectStrength, 0f)
+        val aimLenXZ = sqrt(aimDirX * aimDirX + aimDirZ * aimDirZ).coerceAtLeast(0.001f)
+        val fwdX = aimDirX / aimLenXZ
+        val fwdZ = aimDirZ / aimLenXZ
         sim.zombies.forEach { z ->
+            val dx = z.x - smoothCamX
+            val dz = z.z - smoothCamZ
             val d = Math3D.dist2D(sim.playerX, sim.playerZ, z.x, z.z)
             if (d <= targetDrawDist) {
-                val useHigh = tier != GraphicsTier.SMOOTH && (z.type == ZombieType.BOSS || d < 32f)
-                drawSculptedZombie(z, useHigh)
+                // Frustum view-cone cull for distant zombies behind camera (always keep < 8.5m visible for melee safety)
+                val inFront = d < 8.5f || (dx * fwdX + dz * fwdZ) >= -0.28f * sqrt(dx * dx + dz * dz).coerceAtLeast(0.001f)
+                if (inFront) {
+                    val useHigh = tier != GraphicsTier.SMOOTH && (z.type == ZombieType.BOSS || d < 32f)
+                    drawSculptedZombie(z, useHigh)
+                }
             }
         }
 
@@ -727,8 +743,8 @@ class ZombieGlRenderer(
             drawBox(ef.x, ef.y + 0.3f, ef.z, s * 0.35f, s * 0.35f, s * 0.35f, progress * 180f, ef.colorR, ef.colorG, ef.colorB)
         }
 
-        // Biome Weather Particles (Rain / Ash / Forest Spores / Dust) scaled by fxQuality
-        drawWeatherParticles(zone, tier)
+        // Per-stage Weather Particles (400-environment spec: Rain / Ash / Spores / Dust / Snow / Sandstorm / Fog)
+        drawWeatherParticles(env, tier)
 
         // Blit offscreen FBO to native fullscreen framebuffer when renderScale < 1.0
         if (useFbo) {
@@ -961,6 +977,11 @@ class ZombieGlRenderer(
             bindTexture(textures.fabricTex)
         }
 
+        // Per-variant 3D silhouette attachments (300 ZombieVariantCatalog variants)
+        if (z.attachmentStyle != ZombieAttachmentStyle.NONE) {
+            drawVariantAttachments(z, s, bodyBob, fx, fz, rx, rz, set.headOffsetY, set.shoulderOffsetX, set.shoulderOffsetY)
+        }
+
         // Boss ground shockwave aura ring & Explosive zombie blast warning ring
         if (z.type == ZombieType.BOSS) {
             val glow = z.bossArchetype?.glowColor ?: floatArrayOf(0.96f, 0.28f, 0.20f)
@@ -1027,21 +1048,18 @@ class ZombieGlRenderer(
                 drawMesh(ZoneBiomeBuilders.windmillBlades, 1f, 1f, 1f)
             }
             ZoneId.INDUSTRIAL_ZONE -> {
-                // Animated dark billowing smoke plumes rising from all 4 smokestacks
+                // Animated dark billowing smoke plumes rising from all 4 smokestacks (zero per-frame list allocs)
                 bindTexture(textures.whiteTex)
                 GLES20.glUniform1f(uEmissiveMode, 1f)
-                val stacks = listOf(
-                    Triple(-24f, -28f, 24f),
-                    Triple(-10f, -34f, 29f),
-                    Triple(14f, -34f, 24f),
-                    Triple(28f, -28f, 29f)
-                )
-                for ((idx, st) in stacks.withIndex()) {
+                for (idx in industrialStackX.indices) {
+                    val sx0 = industrialStackX[idx]
+                    val sz0 = industrialStackZ[idx]
+                    val sy0 = industrialStackY[idx]
                     for (p in 0..3) {
                         val phase = ((animTime * 0.35f + p * 0.25f + idx * 0.13f) % 1f)
-                        val py = st.third + 1.0f + phase * 18f
-                        val px = cx + st.first + phase * 6.5f
-                        val pz = cz + st.second - phase * 2.5f
+                        val py = sy0 + 1.0f + phase * 18f
+                        val px = cx + sx0 + phase * 6.5f
+                        val pz = cz + sz0 - phase * 2.5f
                         val scl = 0.8f + phase * 2.1f
                         val shade = 0.32f + phase * 0.14f
                         Matrix.setIdentityM(modelMatrix, 0)
@@ -1066,8 +1084,121 @@ class ZombieGlRenderer(
         }
     }
 
-    private fun drawWeatherParticles(zone: ZoneId, tier: GraphicsTier) {
-        val weather = zone.weather
+    private fun drawVariantAttachments(
+        z: SimZombie,
+        s: Float,
+        bodyBob: Float,
+        fx: Float,
+        fz: Float,
+        rx: Float,
+        rz: Float,
+        headOffY: Float,
+        shoulderOffX: Float,
+        shoulderOffY: Float
+    ) {
+        val baseY = z.y + bodyBob
+        val gr = z.glowR
+        val gg = z.glowG
+        val gb = z.glowB
+        when (z.attachmentStyle) {
+            ZombieAttachmentStyle.SHOULDER_PAULDRONS -> {
+                bindTexture(textures.metalTex)
+                val sx = shoulderOffX * s
+                val sy = shoulderOffY * s
+                drawBox(z.x - rx * sx, baseY + sy + 0.08f * s, z.z - rz * sx, 0.34f * s, 0.24f * s, 0.38f * s, z.yaw, z.tintR * 0.75f, z.tintG * 0.78f, z.tintB * 0.85f)
+                drawBox(z.x + rx * sx, baseY + sy + 0.08f * s, z.z + rz * sx, 0.34f * s, 0.24f * s, 0.38f * s, z.yaw, z.tintR * 0.75f, z.tintG * 0.78f, z.tintB * 0.85f)
+            }
+            ZombieAttachmentStyle.SPINE_SPIKES -> {
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                for (i in 0..2) {
+                    val sy = baseY + (0.95f + i * 0.22f) * s
+                    val back = (0.28f + i * 0.03f) * s
+                    drawBox(z.x - fx * back, sy, z.z - fz * back, 0.10f * s, 0.30f * s, 0.14f * s, z.yaw, gr, gg, gb)
+                }
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            ZombieAttachmentStyle.HORNS -> {
+                bindTexture(textures.metalTex)
+                val hy = baseY + (headOffY + 0.32f) * s
+                drawBox(z.x - rx * 0.20f * s, hy, z.z - rz * 0.20f * s, 0.09f * s, 0.38f * s, 0.09f * s, z.yaw, gr, gg, gb)
+                drawBox(z.x + rx * 0.20f * s, hy, z.z + rz * 0.20f * s, 0.09f * s, 0.38f * s, 0.09f * s, z.yaw, gr, gg, gb)
+            }
+            ZombieAttachmentStyle.TOXIC_TANK -> {
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                drawBox(z.x - fx * 0.34f * s, baseY + 1.18f * s, z.z - fz * 0.34f * s, 0.36f * s, 0.54f * s, 0.26f * s, z.yaw, gr, gg, gb)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            ZombieAttachmentStyle.ENERGY_CORE -> {
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                val pulse = 0.20f + 0.06f * sin(animTime * 8f + z.id)
+                drawBox(z.x + fx * 0.24f * s, baseY + 1.24f * s, z.z + fz * 0.24f * s, pulse * s, pulse * s, pulse * s, z.yaw + animTime * 90f, gr, gg, gb)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            ZombieAttachmentStyle.CREST -> {
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                drawBox(z.x, baseY + (headOffY + 0.34f) * s, z.z, 0.12f * s, 0.34f * s, 0.44f * s, z.yaw, gr, gg, gb)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            ZombieAttachmentStyle.HAZARD_PACK -> {
+                bindTexture(textures.metalTex)
+                drawBox(z.x - fx * 0.32f * s, baseY + 1.20f * s, z.z - fz * 0.32f * s, 0.44f * s, 0.44f * s, 0.28f * s, z.yaw, z.tintR, z.tintG, z.tintB)
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                drawBox(z.x - fx * 0.48f * s, baseY + 1.24f * s, z.z - fz * 0.48f * s, 0.16f * s, 0.16f * s, 0.10f * s, z.yaw, gr, gg, gb)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            ZombieAttachmentStyle.FLAME_SAC -> {
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                val pulse = 0.28f + 0.08f * sin(animTime * 11f + z.id)
+                drawBox(z.x + fx * 0.22f * s, baseY + 1.05f * s, z.z + fz * 0.22f * s, pulse * s, pulse * s, pulse * s, z.yaw, gr, gg, gb)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            ZombieAttachmentStyle.MUTANT_CRYSTALS -> {
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                drawBox(z.x - rx * 0.26f * s, baseY + 1.56f * s, z.z - rz * 0.26f * s, 0.16f * s, 0.42f * s, 0.16f * s, z.yaw + 18f, gr, gg, gb)
+                drawBox(z.x + rx * 0.28f * s, baseY + 1.48f * s, z.z + rz * 0.28f * s, 0.14f * s, 0.34f * s, 0.14f * s, z.yaw - 14f, gr, gg, gb)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            ZombieAttachmentStyle.NONE -> Unit
+        }
+        bindTexture(textures.fabricTex)
+    }
+
+    private fun drawStageSectorProps(env: StageEnvironmentSpec, tier: GraphicsTier) {
+        val propCount = if (tier == GraphicsTier.SMOOTH) 4 else 6
+        val base = env.baseZone
+        val acR = env.accentColor[0]
+        val acG = env.accentColor[1]
+        val acB = env.accentColor[2]
+        val blink = 0.65f + 0.35f * sin(animTime * 2.6f + env.stageNumber)
+        bindTexture(textures.metalTex)
+        for (i in 0 until propCount) {
+            val h = ((env.propSeed.toLong() + i * 2654435761L) and 0x7FFFFFFFL).toInt()
+            val angle = ((h % 360) * Math.PI / 180.0).toFloat()
+            val dist = 22f + (i % 3) * 14f + (h % 9)
+            val px = base.centerX + cos(angle.toDouble()).toFloat() * dist
+            val pz = base.centerZ + sin(angle.toDouble()).toFloat() * dist
+            val height = 2.6f + (h % 5) * 0.85f
+            val rot = (h % 180).toFloat()
+            // Industrial sector pylon / monolith
+            drawBox(px, height * 0.5f, pz, 0.85f, height, 0.85f, rot, env.fogColor[0] * 0.65f + 0.14f, env.fogColor[1] * 0.65f + 0.14f, env.fogColor[2] * 0.65f + 0.16f)
+            // Accent emissive beacon cap
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            bindTexture(textures.whiteTex)
+            drawBox(px, height + 0.25f, pz, 0.52f, 0.42f, 0.52f, rot + animTime * 25f, acR * blink, acG * blink, acB * blink)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+            bindTexture(textures.metalTex)
+        }
+    }
+
+    private fun drawWeatherParticles(env: StageEnvironmentSpec, tier: GraphicsTier) {
+        val weather = env.weather
         if (weather == ZoneWeather.CLEAR) return
         val count = (sim.effectiveFxQuality() * 46f).toInt().coerceIn(0, 72)
         if (count <= 0) return

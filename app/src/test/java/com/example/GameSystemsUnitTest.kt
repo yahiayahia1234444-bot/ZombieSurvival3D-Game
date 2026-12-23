@@ -173,7 +173,7 @@ class GameSystemsUnitTest {
                     team = "B",
                     x = sim.playerX.toDouble(),
                     y = 0.0,
-                    z = (sim.playerZ - 10f).toDouble(),
+                    z = (sim.playerZ - 4.5f).toDouble(),
                     hp = 100L,
                     maxHp = 100L,
                     alive = true
@@ -182,10 +182,12 @@ class GameSystemsUnitTest {
             localUid = "local_1"
         )
 
-        // Fire one shot directly ahead
+        // Fire one aimed shot directly ahead (deterministic inside close range)
+        sim.inputAiming = true
         sim.inputFiring = true
         sim.step(0.016f)
         sim.inputFiring = false
+        sim.inputAiming = false
 
         assertEquals("enemy_1", pvpHitTarget)
         assertTrue(pvpHitDmg > 0)
@@ -1214,5 +1216,62 @@ class GameSystemsUnitTest {
         assertEquals("All 400 stages must actually spawn zombies in simulation", 400, stagesWithSpawnedZombies)
         assertTrue("Expected at least 8 boss stages across 400 stages, got $bossStagesChecked", bossStagesChecked >= 8)
     }
-}
 
+    @Test
+    fun zombieVariantsCoverAllThreeDimensionalAttachmentStyles() {
+        val all = com.example.game.model.ZombieVariantCatalog.all
+        val styles = all.map { it.attachmentStyle }.toSet()
+        assertEquals(
+            "Expected all 10 attachment styles used across 300 variants, got $styles",
+            com.example.game.model.ZombieAttachmentStyle.entries.size,
+            styles.size
+        )
+        val nonNone = all.count { it.attachmentStyle != com.example.game.model.ZombieAttachmentStyle.NONE }
+        assertTrue("Expected >250 variants with 3D attachments, got $nonNone", nonNone > 250)
+    }
+
+    @Test
+    fun heavyCombatSimulationStaysUnderCpuBudget() {
+        val sound = SoundEngine().apply { enabled = false }
+        val profile = PlayerProfile(
+            ownedWeapons = listOf(WeaponId.ASSAULT_RIFLE.name),
+            equippedWeapon = WeaponId.ASSAULT_RIFLE.name
+        )
+        val sim = GameSimulation(sound) {}
+        val obs = PrimitiveMeshes.buildZoneChunkMesh(CampaignCatalog.stage(250).zone, GraphicsTier.SMOOTH).second
+        sim.startSession(profile, stage = 250, replay = false)
+        sim.setZoneObstacles(CampaignCatalog.stage(250).zone, obs)
+
+        // Warm up & spawn real combat horde
+        repeat(60) { sim.step(0.033f) }
+        sim.inputMoveY = 0.7f
+        sim.inputFiring = true
+        val samplesMs = DoubleArray(240)
+        for (i in samplesMs.indices) {
+            val t0 = System.nanoTime()
+            sim.step(0.016f)
+            samplesMs[i] = (System.nanoTime() - t0) / 1_000_000.0
+        }
+        val sorted = samplesMs.sorted()
+        val avgMs = samplesMs.average()
+        val p95Ms = sorted[(sorted.size * 0.95).toInt()]
+        println("JVM_SIM_BENCHMARK: activeZombies=${sim.zombies.size}, avgMs=${"%.4f".format(avgMs)}, p95Ms=${"%.4f".format(p95Ms)}, theoreticalSimHz=${(1000.0 / avgMs.coerceAtLeast(0.001)).toInt()}")
+        assertTrue("CPU sim avgMs too high: $avgMs", avgMs < 8.0)
+        assertTrue("CPU sim p95Ms too high: $p95Ms", p95Ms < 16.0)
+    }
+
+    @Test
+    fun stablePlayerIdAndFacebookBridgeClearWorkSafely() {
+        val idA1 = com.example.data.generateStablePlayerId("fb_1234567890")
+        val idA2 = com.example.data.generateStablePlayerId("fb_1234567890")
+        val idB = com.example.data.generateStablePlayerId("fb_9999999999")
+        assertEquals(idA1, idA2)
+        assertTrue("Player ID format must start with ZS-", idA1.startsWith("ZS-") && idA1.length == 11)
+        assertTrue("Distinct UIDs must map to distinct Player IDs", idA1 != idB)
+
+        com.example.data.FacebookAuthBridge.lastAccessToken = "temp_test_token"
+        assertEquals("temp_test_token", com.example.data.FacebookAuthBridge.currentActiveToken())
+        com.example.data.FacebookAuthBridge.clear()
+        assertEquals("", com.example.data.FacebookAuthBridge.currentActiveToken())
+    }
+}

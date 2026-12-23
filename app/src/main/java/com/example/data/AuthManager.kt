@@ -12,6 +12,7 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import com.example.R
+import com.facebook.AccessToken
 import com.facebook.CallbackManager
 import com.facebook.FacebookCallback
 import com.facebook.FacebookException
@@ -39,6 +40,25 @@ import java.security.MessageDigest
 object FacebookAuthBridge {
     val callbackManager: CallbackManager = CallbackManager.Factory.create()
     @Volatile var lastAccessToken: String = ""
+
+    /** Returns an active non-expired Facebook OAuth user token, or empty string if missing/expired. */
+    fun currentActiveToken(): String {
+        val sdkToken = runCatching {
+            if (FacebookSdk.isInitialized()) AccessToken.getCurrentAccessToken() else null
+        }.getOrNull()
+        if (sdkToken != null) {
+            if (sdkToken.isExpired) {
+                lastAccessToken = ""
+                return ""
+            }
+            return sdkToken.token
+        }
+        return lastAccessToken
+    }
+
+    fun clear() {
+        lastAccessToken = ""
+    }
 }
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
@@ -69,11 +89,20 @@ fun isNetworkAvailable(context: Context): Boolean {
     }
 }
 
-fun isFacebookConfigured(context: Context): Boolean {
+fun facebookMissingConfigKeys(context: Context): List<String> {
+    val missing = mutableListOf<String>()
     val appId = runCatching { context.getString(R.string.facebook_app_id).trim() }.getOrDefault("")
     val clientToken = runCatching { context.getString(R.string.facebook_client_token).trim() }.getOrDefault("")
-    return appId.length >= 10 && appId.all { it.isDigit() } && clientToken.length >= 16
+    val scheme = runCatching { context.getString(R.string.fb_login_protocol_scheme).trim() }.getOrDefault("")
+    if (appId.length < 10 || !appId.all { it.isDigit() }) missing.add("facebook_app_id")
+    if (clientToken.length < 16) missing.add("facebook_client_token")
+    if (scheme.isBlank() || scheme == "fb000000000000000" || (appId.isNotBlank() && scheme != "fb$appId")) {
+        missing.add("fb_login_protocol_scheme")
+    }
+    return missing
 }
+
+fun isFacebookConfigured(context: Context): Boolean = facebookMissingConfigKeys(context).isEmpty()
 
 @Suppress("DEPRECATION")
 private fun ensureFacebookSdkReady(context: Context): Boolean {
@@ -227,7 +256,11 @@ fun onFacebookSignInClicked(
         object : FacebookCallback<LoginResult> {
             override fun onSuccess(result: LoginResult) {
                 val fbToken = result.accessToken.token
-                FacebookAuthBridge.lastAccessToken = fbToken
+                if (result.accessToken.isExpired || fbToken.isBlank()) {
+                    FacebookAuthBridge.clear()
+                    onAuthError("انتهت صلاحية جلسة Facebook. حاول تسجيل الدخول مجدداً.")
+                    return
+                }
                 scope.launch {
                     try {
                         val credential = FacebookAuthProvider.getCredential(fbToken)
@@ -238,9 +271,12 @@ fun onFacebookSignInClicked(
                         } else {
                             Firebase.auth.signInWithCredential(credential).await()
                         }
+                        // Store only after Firebase verifies the credential (never logged)
+                        FacebookAuthBridge.lastAccessToken = fbToken
                         onAuthSuccess(fbToken)
                     } catch (e: FirebaseAuthUserCollisionException) {
-                        Log.w("Auth", "Facebook account collision", e)
+                        FacebookAuthBridge.clear()
+                        Log.w("Auth", "Facebook account collision")
                         onAuthError(
                             if (linkToCurrentUser) {
                                 "حساب Facebook هذا مرتبط بالفعل بلاعب آخر. لا يمكن إنشاء حسابات مكررة."
@@ -291,7 +327,7 @@ fun signOutUser(
                 if (FacebookSdk.isInitialized()) {
                     LoginManager.getInstance().logOut()
                 }
-                FacebookAuthBridge.lastAccessToken = ""
+                FacebookAuthBridge.clear()
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear Facebook session: ${e.message}")
             } finally {
