@@ -34,9 +34,18 @@ enum class CharacterPreset(
     FARES_TACTICAL(SurvivorGender.BOY, "فارس", "Fares", "جندي محترف", "Pro Soldier", true, 0xFF435362),
     KAREEM_SWAT(SurvivorGender.BOY, "كريم", "Kareem", "قائد فريق", "Squad Leader", true, 0xFF3E4A36),
     OMAR_SCOUT(SurvivorGender.BOY, "عمر", "Omar", "مقاتل خاص", "Special Ops", true, 0xFF1F1F24),
+    TARIQ_MEDIC(SurvivorGender.BOY, "طارق", "Tariq", "مسعف ميداني", "Field Medic", true, 0xFFB8C4CE),
+    YOUSSEF_ENGINEER(SurvivorGender.BOY, "يوسف", "Youssef", "مهندس قتالي", "Combat Engineer", true, 0xFFB5722A),
+    RAMI_SNIPER(SurvivorGender.BOY, "رامي", "Rami", "قناص صحراوي", "Desert Sniper", true, 0xFF8C7352),
+    ZAYD_HEAVY(SurvivorGender.BOY, "زيد", "Zayd", "مدرّع ثقيل", "Juggernaut", true, 0xFF38424D),
+    HASSAN_DESERT(SurvivorGender.BOY, "حسن", "Hassan", "مغير الرمال", "Dune Raider", false, 0xFF7D4B32),
     SALMA_SURVIVOR(SurvivorGender.GIRL, "سلمى", "Salma", "مستكشفة", "Explorer", false, 0xFF6B7B5C),
     NADA_RECON(SurvivorGender.GIRL, "ندى", "Nada", "جندية هجومية", "Assault Soldier", true, 0xFF4C5944),
-    CYBER_VANGUARD(SurvivorGender.GIRL, "ليلى", "Layla", "خبيرة أسلحة", "Weapons Expert", false, 0xFF8C2F5A);
+    CYBER_VANGUARD(SurvivorGender.GIRL, "ليلى", "Layla", "خبيرة أسلحة", "Weapons Expert", false, 0xFF8C2F5A),
+    AMIRA_SCIENTIST(SurvivorGender.GIRL, "أميرة", "Amira", "باحثة فيروسات", "Bio Scientist", false, 0xFF287D7B),
+    RIMA_WINTER(SurvivorGender.GIRL, "ريما", "Rima", "قناصة الجليد", "Arctic Ranger", true, 0xFF6A8FA8),
+    DANA_SHADOW(SurvivorGender.GIRL, "دانا", "Dana", "متسللة الظل", "Shadow Stealth", true, 0xFF36244A),
+    YASMIN_CAPTAIN(SurvivorGender.GIRL, "ياسمين", "Yasmin", "قائدة النخبة", "Elite Captain", true, 0xFF7A2632);
 
     fun label(lang: AppLanguage): String = if (lang == AppLanguage.AR) nameAr else nameEn
     fun role(lang: AppLanguage): String = if (lang == AppLanguage.AR) roleAr else roleEn

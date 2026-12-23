@@ -1259,6 +1259,164 @@ object CharacterMeshLibrary {
         return HumanoidMeshSet(torso, head, buildLeg(), buildLeg(), buildArm(), buildArm(), shoulderOffsetX = 0.25f)
     }
 
+    // -------------------------------------------------------------------------
+    // 11. SPECIALIZED HEROES (9 Additional Distinct 3D Sculpted Survivors -> 15 Total)
+    // Unique silhouette headgear (helm/hood/beret/goggles/mask), armor, pack & palette
+    // -------------------------------------------------------------------------
+    private data class HeroStyle(
+        val isFemale: Boolean,
+        val jacket: FloatArray,
+        val vest: FloatArray,
+        val accent: FloatArray,
+        val pants: FloatArray,
+        val skin: FloatArray,
+        val hairOrHelm: FloatArray,
+        val headgear: String, // HELMET, HOOD, BERET, GOGGLES, MASK, BEANIE
+        val bulk: Float = 1.0f
+    )
+
+    private fun buildCustomHero(preset: CharacterPreset, highLod: Boolean): HumanoidMeshSet {
+        val st = when (preset) {
+            CharacterPreset.TARIQ_MEDIC -> HeroStyle(
+                false, floatArrayOf(0.84f, 0.87f, 0.90f), floatArrayOf(0.24f, 0.30f, 0.36f),
+                floatArrayOf(0.86f, 0.16f, 0.18f), floatArrayOf(0.22f, 0.25f, 0.29f),
+                floatArrayOf(0.82f, 0.64f, 0.52f), floatArrayOf(0.18f, 0.20f, 0.24f), "VISOR", 1.0f
+            )
+            CharacterPreset.YOUSSEF_ENGINEER -> HeroStyle(
+                false, floatArrayOf(0.68f, 0.42f, 0.16f), floatArrayOf(0.22f, 0.22f, 0.24f),
+                floatArrayOf(0.96f, 0.72f, 0.14f), floatArrayOf(0.24f, 0.25f, 0.28f),
+                floatArrayOf(0.76f, 0.56f, 0.44f), floatArrayOf(0.90f, 0.62f, 0.10f), "GOGGLES", 1.06f
+            )
+            CharacterPreset.RAMI_SNIPER -> HeroStyle(
+                false, floatArrayOf(0.56f, 0.48f, 0.34f), floatArrayOf(0.36f, 0.32f, 0.22f),
+                floatArrayOf(0.28f, 0.64f, 0.48f), floatArrayOf(0.42f, 0.36f, 0.26f),
+                floatArrayOf(0.78f, 0.60f, 0.48f), floatArrayOf(0.46f, 0.40f, 0.28f), "HOOD", 0.98f
+            )
+            CharacterPreset.ZAYD_HEAVY -> HeroStyle(
+                false, floatArrayOf(0.24f, 0.28f, 0.34f), floatArrayOf(0.14f, 0.16f, 0.20f),
+                floatArrayOf(0.95f, 0.52f, 0.12f), floatArrayOf(0.18f, 0.20f, 0.24f),
+                floatArrayOf(0.74f, 0.54f, 0.42f), floatArrayOf(0.18f, 0.22f, 0.26f), "HELMET", 1.18f
+            )
+            CharacterPreset.HASSAN_DESERT -> HeroStyle(
+                false, floatArrayOf(0.52f, 0.32f, 0.20f), floatArrayOf(0.68f, 0.54f, 0.36f),
+                floatArrayOf(0.88f, 0.26f, 0.22f), floatArrayOf(0.38f, 0.30f, 0.22f),
+                floatArrayOf(0.75f, 0.56f, 0.44f), floatArrayOf(0.82f, 0.74f, 0.62f), "HOOD", 1.02f
+            )
+            CharacterPreset.AMIRA_SCIENTIST -> HeroStyle(
+                true, floatArrayOf(0.18f, 0.54f, 0.56f), floatArrayOf(0.86f, 0.90f, 0.92f),
+                floatArrayOf(0.18f, 0.92f, 0.84f), floatArrayOf(0.22f, 0.26f, 0.30f),
+                floatArrayOf(0.86f, 0.70f, 0.58f), floatArrayOf(0.22f, 0.16f, 0.12f), "MASK", 0.92f
+            )
+            CharacterPreset.RIMA_WINTER -> HeroStyle(
+                true, floatArrayOf(0.82f, 0.88f, 0.94f), floatArrayOf(0.30f, 0.46f, 0.58f),
+                floatArrayOf(0.22f, 0.84f, 0.98f), floatArrayOf(0.26f, 0.32f, 0.38f),
+                floatArrayOf(0.90f, 0.76f, 0.66f), floatArrayOf(0.72f, 0.78f, 0.86f), "GOGGLES", 0.94f
+            )
+            CharacterPreset.DANA_SHADOW -> HeroStyle(
+                true, floatArrayOf(0.12f, 0.10f, 0.16f), floatArrayOf(0.22f, 0.14f, 0.30f),
+                floatArrayOf(0.74f, 0.24f, 0.98f), floatArrayOf(0.10f, 0.09f, 0.14f),
+                floatArrayOf(0.84f, 0.66f, 0.58f), floatArrayOf(0.14f, 0.10f, 0.18f), "HOOD", 0.90f
+            )
+            else -> HeroStyle( // YASMIN_CAPTAIN
+                true, floatArrayOf(0.48f, 0.14f, 0.20f), floatArrayOf(0.18f, 0.18f, 0.22f),
+                floatArrayOf(0.92f, 0.76f, 0.24f), floatArrayOf(0.16f, 0.16f, 0.20f),
+                floatArrayOf(0.86f, 0.66f, 0.54f), floatArrayOf(0.56f, 0.14f, 0.20f), "BERET", 0.95f
+            )
+        }
+        val seg = if (highLod) 10 else 6
+        val lat = if (highLod) 6 else 4
+        val lon = if (highLod) 9 else 6
+        val b = st.bulk
+        val wMul = if (st.isFemale) 0.90f else 1.0f
+
+        val torso = MeshBuilder(2816).apply {
+            addTaperedCylinderY(0f, 0.77f, 0f, 0.28f * wMul * b, 0.27f * wMul * b, 0.23f, seg, st.pants[0], st.pants[1], st.pants[2], 1.14f, 0.80f)
+            addBox(0f, 0.96f, 0f, 0.62f * wMul * b, 0.08f, 0.44f * b, st.vest[0] * 0.7f, st.vest[1] * 0.7f, st.vest[2] * 0.7f)
+            addTaperedCylinderY(0f, 0.98f, 0f, 0.27f * wMul * b, 0.37f * wMul * b, 0.62f, seg, st.jacket[0], st.jacket[1], st.jacket[2], 1.12f, 0.76f)
+            // Plate carrier front & back
+            addBox(0f, 1.29f, 0.17f * b, 0.50f * wMul * b, 0.42f, 0.12f * b, st.vest[0], st.vest[1], st.vest[2])
+            addBox(0f, 1.29f, -0.16f * b, 0.48f * wMul * b, 0.40f, 0.12f * b, st.vest[0] * 0.9f, st.vest[1] * 0.9f, st.vest[2] * 0.9f)
+            // Signature accent stripe / cross / pauldron
+            addBox(0f, 1.32f, 0.24f * b, 0.30f * wMul, 0.07f, 0.04f, st.accent[0], st.accent[1], st.accent[2])
+            if (preset == CharacterPreset.TARIQ_MEDIC) {
+                addBox(0f, 1.32f, 0.245f * b, 0.07f, 0.26f, 0.04f, st.accent[0], st.accent[1], st.accent[2])
+            }
+            // Tactical backpack tailored to hero bulk
+            addBox(0f, 1.30f, -0.29f * b, 0.38f * wMul * b, 0.44f, 0.17f * b, st.vest[0] * 0.85f, st.vest[1] * 0.85f, st.vest[2] * 0.85f)
+            if (highLod) {
+                addBox(-0.29f * wMul * b, 1.48f, 0f, 0.13f, 0.11f, 0.20f, st.accent[0], st.accent[1], st.accent[2])
+                addBox(0.29f * wMul * b, 1.48f, 0f, 0.13f, 0.11f, 0.20f, st.accent[0], st.accent[1], st.accent[2])
+            }
+            addTaperedCylinderY(0f, 1.60f, 0.01f, 0.10f * wMul, 0.09f * wMul, 0.16f, seg, st.skin[0], st.skin[1], st.skin[2])
+        }.build()
+
+        val head = MeshBuilder(1792).apply {
+            addEllipsoid(0f, 1.84f, 0.02f, 0.165f * wMul, 0.195f, 0.175f, lat, lon, st.skin[0], st.skin[1], st.skin[2])
+            when (st.headgear) {
+                "HELMET" -> {
+                    addEllipsoid(0f, 1.92f, 0.0f, 0.205f, 0.155f, 0.215f, lat, lon, st.hairOrHelm[0], st.hairOrHelm[1], st.hairOrHelm[2])
+                    addBox(0f, 1.84f, 0.18f, 0.24f, 0.09f, 0.06f, st.accent[0], st.accent[1], st.accent[2])
+                }
+                "HOOD" -> {
+                    addEllipsoid(0f, 1.90f, -0.02f, 0.215f, 0.195f, 0.225f, lat, lon, st.hairOrHelm[0], st.hairOrHelm[1], st.hairOrHelm[2])
+                    addBox(0f, 1.79f, 0.16f, 0.20f, 0.08f, 0.06f, st.accent[0], st.accent[1], st.accent[2])
+                }
+                "BERET" -> {
+                    addEllipsoid(0f, 1.96f, -0.02f, 0.19f, 0.08f, 0.19f, 4, 8, st.hairOrHelm[0], st.hairOrHelm[1], st.hairOrHelm[2])
+                    addBox(0.06f, 1.96f, 0.16f, 0.07f, 0.05f, 0.02f, st.accent[0], st.accent[1], st.accent[2])
+                }
+                "GOGGLES" -> {
+                    addEllipsoid(0f, 1.92f, -0.01f, 0.19f, 0.13f, 0.19f, lat, lon, st.hairOrHelm[0], st.hairOrHelm[1], st.hairOrHelm[2])
+                    addBox(0f, 1.86f, 0.175f, 0.23f, 0.075f, 0.05f, st.accent[0], st.accent[1], st.accent[2])
+                }
+                "MASK" -> {
+                    addEllipsoid(0f, 1.92f, -0.02f, 0.185f, 0.145f, 0.19f, lat, lon, st.hairOrHelm[0], st.hairOrHelm[1], st.hairOrHelm[2])
+                    addBox(0f, 1.78f, 0.17f, 0.18f, 0.09f, 0.08f, st.accent[0], st.accent[1], st.accent[2])
+                }
+                else -> { // VISOR
+                    addEllipsoid(0f, 1.93f, -0.01f, 0.185f, 0.12f, 0.19f, lat, lon, st.hairOrHelm[0], st.hairOrHelm[1], st.hairOrHelm[2])
+                    addBox(0f, 1.86f, 0.17f, 0.22f, 0.06f, 0.05f, st.accent[0], st.accent[1], st.accent[2])
+                }
+            }
+            if (st.isFemale && st.headgear != "HELMET") {
+                addEllipsoid(0f, 1.78f, -0.17f, 0.12f, 0.19f, 0.10f, 3, 6, st.hairOrHelm[0], st.hairOrHelm[1], st.hairOrHelm[2])
+            }
+        }.build()
+
+        fun buildLeg(): SimpleMesh = MeshBuilder(640).apply {
+            addTaperedCylinderY(0f, -0.39f, 0f, 0.092f * b, 0.115f * b, 0.43f, seg, st.pants[0], st.pants[1], st.pants[2])
+            addBox(0f, -0.40f, 0.06f, 0.12f * b, 0.12f, 0.07f, st.accent[0], st.accent[1], st.accent[2])
+            addTaperedCylinderY(0f, -0.71f, 0f, 0.078f * b, 0.092f * b, 0.34f, seg, st.vest[0], st.vest[1], st.vest[2])
+            addBox(0f, -0.78f, 0.05f, 0.16f * b, 0.13f, 0.27f, st.vest[0] * 0.65f, st.vest[1] * 0.65f, st.vest[2] * 0.65f)
+        }.build()
+
+        fun buildArm(): SimpleMesh = MeshBuilder(640).apply {
+            addEllipsoid(0f, 0f, 0f, 0.095f * b, 0.095f * b, 0.095f * b, 3, 6, st.jacket[0], st.jacket[1], st.jacket[2])
+            addEllipsoid(0f, -0.02f, 0.19f, 0.075f * b, 0.075f * b, 0.17f, 3, 6, st.jacket[0] * 0.92f, st.jacket[1] * 0.92f, st.jacket[2] * 0.92f)
+            addEllipsoid(0f, -0.03f, 0.40f, 0.065f * b, 0.065f * b, 0.15f, 3, 6, st.vest[0], st.vest[1], st.vest[2])
+            addEllipsoid(0f, -0.03f, 0.56f, 0.06f * b, 0.052f * b, 0.065f, 3, 5, st.accent[0], st.accent[1], st.accent[2])
+        }.build()
+
+        val torsoMetal = if (highLod) {
+            MeshBuilder(384).apply {
+                addBox(0f, 1.38f, 0.27f * b, 0.09f, 0.06f, 0.03f, 0.72f, 0.76f, 0.80f)
+                addBox(-0.18f * wMul, 1.15f, 0.25f * b, 0.08f, 0.14f, 0.04f, st.accent[0], st.accent[1], st.accent[2])
+                addBox(0.18f * wMul, 1.15f, 0.25f * b, 0.08f, 0.14f, 0.04f, st.accent[0], st.accent[1], st.accent[2])
+            }.build()
+        } else null
+
+        return HumanoidMeshSet(
+            torso = torso, head = head,
+            legLeft = buildLeg(), legRight = buildLeg(),
+            armRight = buildArm(), armLeft = buildArm(),
+            torsoMetal = torsoMetal,
+            shoulderOffsetX = (if (st.isFemale) 0.29f else 0.34f) * b,
+            shoulderOffsetY = 1.48f,
+            hipOffsetX = (if (st.isFemale) 0.13f else 0.14f) * b,
+            hipOffsetY = 0.82f
+        )
+    }
+
     private val characterHighMap = mutableMapOf<CharacterPreset, HumanoidMeshSet>()
     private val characterLowMap = mutableMapOf<CharacterPreset, HumanoidMeshSet>()
 
@@ -1275,6 +1433,7 @@ object CharacterMeshLibrary {
                 CharacterPreset.NADA_RECON -> buildReconFemale(highLod)
                 CharacterPreset.OMAR_SCOUT -> buildScoutMale(highLod)
                 CharacterPreset.CYBER_VANGUARD -> buildCyberVanguard(highLod)
+                else -> buildCustomHero(preset, highLod)
             }
         }
     }

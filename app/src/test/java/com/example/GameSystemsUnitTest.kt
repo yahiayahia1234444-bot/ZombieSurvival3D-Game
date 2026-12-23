@@ -71,7 +71,7 @@ class GameSystemsUnitTest {
             assertTrue("Weapon ${w.name} mesh should have body/metal vertices", mesh.body.vertexCount + mesh.metal.vertexCount > 0)
             assertTrue("Weapon ${w.name} muzzleForwardZ should be > 0", mesh.muzzleForwardZ > 0f)
         }
-        assertEquals(6, CharacterPreset.entries.size)
+        assertEquals(15, CharacterPreset.entries.size)
         assertEquals(11, ZombieType.entries.size)
         assertEquals(4, BackpackTier.entries.size)
         assertEquals(8, BossArchetype.entries.size)
@@ -999,8 +999,8 @@ class GameSystemsUnitTest {
     fun charactersAreThreeMaleThreeFemaleWithReal3DMeshesAndHumanAvatars() {
         val males = CharacterPreset.entries.filter { it.gender == SurvivorGender.BOY }
         val females = CharacterPreset.entries.filter { it.gender == SurvivorGender.GIRL }
-        assertEquals("Expected exactly 3 male characters", 3, males.size)
-        assertEquals("Expected exactly 3 female characters", 3, females.size)
+        assertEquals("Expected 8 male characters", 8, males.size)
+        assertEquals("Expected 7 female characters", 7, females.size)
 
         CharacterPreset.entries.forEach { preset ->
             val mesh = CharacterMeshLibrary.character(preset, highLod = true)
@@ -1141,6 +1141,78 @@ class GameSystemsUnitTest {
         assertTrue(com.example.game.model.isTeamPvpFormat("4V4"))
         assertFalse(com.example.game.model.isTeamPvpFormat("SOLO"))
         assertFalse(com.example.game.model.isTeamPvpFormat("1V1"))
+    }
+
+    @Test
+    fun allThreeHundredZombieVariantsAreUniqueAndCoverAllElevenRigs() {
+        val all = com.example.game.model.ZombieVariantCatalog.all
+        assertEquals(300, all.size)
+        assertEquals(300, all.map { it.id }.toSet().size)
+        assertEquals(300, all.map { it.nameEn }.toSet().size)
+        assertEquals(300, all.map { it.nameAr }.toSet().size)
+        assertEquals(11, all.map { it.baseType }.toSet().size)
+        all.forEach { v ->
+            assertTrue("hpMul invalid for ${v.id}", v.hpMul > 0.5f && v.hpMul.isFinite())
+            assertTrue("speedMul invalid for ${v.id}", v.speedMul > 0.5f && v.speedMul.isFinite())
+            assertTrue("damageMul invalid for ${v.id}", v.damageMul > 0.5f && v.damageMul.isFinite())
+            assertTrue("tint invalid for ${v.id}", v.tintR in 0.1f..2f && v.tintG in 0.1f..2f && v.tintB in 0.1f..2f)
+        }
+    }
+
+    @Test
+    fun allFourHundredStagesHaveUniqueEnvironmentsAndArePlayableInSimulation() {
+        val envs = com.example.game.model.StageEnvironmentCatalog.all
+        assertEquals(400, envs.size)
+        assertEquals(400, envs.map { it.stageNumber }.toSet().size)
+        assertEquals(400, envs.map { it.sectorNameEn }.toSet().size)
+        val distinctPalettes = envs.map {
+            Triple((it.fogColor[0] * 1000).toInt(), (it.skyHorizon[1] * 1000).toInt(), (it.lightColor[2] * 1000).toInt())
+        }.toSet()
+        assertTrue("Expected highly distinct stage environments, got ${distinctPalettes.size}", distinctPalettes.size >= 300)
+
+        // Cache real obstacles per base zone and simulate every single stage 1..400
+        val zoneObsCache = ZoneId.entries.associateWith { z ->
+            PrimitiveMeshes.buildZoneChunkMesh(z, GraphicsTier.SMOOTH).second
+        }
+        val sound = SoundEngine().apply { enabled = false }
+        val profile = PlayerProfile(
+            ownedWeapons = listOf(WeaponId.ASSAULT_RIFLE.name),
+            equippedWeapon = WeaponId.ASSAULT_RIFLE.name
+        )
+        val sim = GameSimulation(sound) {}
+        var stagesWithSpawnedZombies = 0
+        var bossStagesChecked = 0
+        for (stage in 1..400) {
+            val stageDef = CampaignCatalog.stage(stage)
+            sim.startSession(profile, stage = stage, replay = false)
+            val obs = zoneObsCache[stageDef.zone] ?: emptyList()
+            sim.setZoneObstacles(stageDef.zone, obs)
+
+            assertEquals("Stage $stage env mismatch", stage, sim.activeEnvironment.stageNumber)
+            val blocked = obs.any { it.overlapsCircle(sim.playerX, sim.playerZ, 0.7f) }
+            assertFalse("Stage $stage spawn overlaps obstacle in ${stageDef.zone}", blocked)
+            assertTrue("Stage $stage must have >= 2 waves", sim.snapshot(60).totalWaves >= 2)
+            assertTrue("Stage $stage must spawn enemies", sim.pendingSpawns > 0 || sim.zombies.isNotEmpty())
+            assertTrue("Stage $stage reward cash must be > 0", stageDef.rewardCash > 0)
+
+            // Step gameplay forward so the real spawnTimer spawns zombies
+            repeat(18) { sim.step(0.05f) }
+            assertTrue("Player coords NaN on stage $stage", sim.playerX.isFinite() && sim.playerZ.isFinite())
+            if (sim.zombies.isNotEmpty()) {
+                stagesWithSpawnedZombies++
+                sim.zombies.forEach { z ->
+                    assertTrue("Zombie variant missing on stage $stage", z.variantId.startsWith("ZV_"))
+                    assertTrue("Zombie HP invalid on stage $stage", z.hp > 0f && z.hp.isFinite())
+                }
+            }
+            if (stageDef.isBossStage) {
+                bossStagesChecked++
+                val arch = BossArchetype.forBossStage(stage)
+                assertTrue("Boss arch name missing for stage $stage", arch.nameEn.isNotBlank())
+            }
+        }
+        assertEquals("All 400 stages must actually spawn zombies in simulation", 400, stagesWithSpawnedZombies)
+        assertTrue("Expected at least 8 boss stages across 400 stages, got $bossStagesChecked", bossStagesChecked >= 8)
     }
 }
 

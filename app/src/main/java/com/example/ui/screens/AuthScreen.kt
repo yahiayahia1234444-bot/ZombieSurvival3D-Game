@@ -125,7 +125,7 @@ fun AuthScreen(
                     modifier = Modifier.border(1.dp, EmeraldBio.copy(alpha = 0.5f), RoundedCornerShape(50))
                 ) {
                     Text(
-                        text = "عالم مفتوح ثلاثي الأبعاد • 400 مرحلة • 8 فصول • 30 منطقة",
+                        text = "عالم مفتوح ثلاثي الأبعاد • 400 مرحلة وبيئة • 15 شخصية • 300 نوع زومبي",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)

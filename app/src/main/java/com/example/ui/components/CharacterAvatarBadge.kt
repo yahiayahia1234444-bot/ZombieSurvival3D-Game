@@ -77,9 +77,18 @@ private fun DrawScope.drawSurvivorBust(preset: CharacterPreset) {
         CharacterPreset.FARES_TACTICAL -> Color(0xFFD6A888)
         CharacterPreset.KAREEM_SWAT -> Color(0xFFC79572)
         CharacterPreset.OMAR_SCOUT -> Color(0xFFD1A081)
+        CharacterPreset.TARIQ_MEDIC -> Color(0xFFD8AB8C)
+        CharacterPreset.YOUSSEF_ENGINEER -> Color(0xFFC6916E)
+        CharacterPreset.RAMI_SNIPER -> Color(0xFFCD9B7A)
+        CharacterPreset.ZAYD_HEAVY -> Color(0xFFC08A68)
+        CharacterPreset.HASSAN_DESERT -> Color(0xFFC28E6C)
         CharacterPreset.SALMA_SURVIVOR -> Color(0xFFE7BEA2)
         CharacterPreset.NADA_RECON -> Color(0xFFD9A98A)
         CharacterPreset.CYBER_VANGUARD -> Color(0xFFE9C4AC)
+        CharacterPreset.AMIRA_SCIENTIST -> Color(0xFFE2B89A)
+        CharacterPreset.RIMA_WINTER -> Color(0xFFECC9B2)
+        CharacterPreset.DANA_SHADOW -> Color(0xFFDFB5A0)
+        CharacterPreset.YASMIN_CAPTAIN -> Color(0xFFE2B494)
     }
     val skinShade = skin.copy(red = (skin.red * 0.82f), green = (skin.green * 0.80f), blue = (skin.blue * 0.80f))
 
@@ -124,9 +133,18 @@ private fun DrawScope.drawSurvivorBust(preset: CharacterPreset) {
         CharacterPreset.FARES_TACTICAL -> Color(0xFF474E56)
         CharacterPreset.KAREEM_SWAT -> Color(0xFF212B36)
         CharacterPreset.OMAR_SCOUT -> Color(0xFF1C1E23)
+        CharacterPreset.TARIQ_MEDIC -> Color(0xFFD5DEE5)
+        CharacterPreset.YOUSSEF_ENGINEER -> Color(0xFFB36C29)
+        CharacterPreset.RAMI_SNIPER -> Color(0xFF8C7352)
+        CharacterPreset.ZAYD_HEAVY -> Color(0xFF34404C)
+        CharacterPreset.HASSAN_DESERT -> Color(0xFF7D4B32)
         CharacterPreset.SALMA_SURVIVOR -> Color(0xFF565E47)
         CharacterPreset.NADA_RECON -> Color(0xFF3E4B39)
         CharacterPreset.CYBER_VANGUARD -> Color(0xFF1F1D28)
+        CharacterPreset.AMIRA_SCIENTIST -> Color(0xFF287D7B)
+        CharacterPreset.RIMA_WINTER -> Color(0xFFD4E2EE)
+        CharacterPreset.DANA_SHADOW -> Color(0xFF22182E)
+        CharacterPreset.YASMIN_CAPTAIN -> Color(0xFF7A2632)
     }
     val shoulders = Path().apply {
         moveTo(cx - shoulderW * 0.5f, h * 1.04f)
@@ -246,6 +264,29 @@ private fun DrawScope.drawSurvivorBust(preset: CharacterPreset) {
             )
             drawCircle(Color(0xFFE1368E), radius = w * 0.035f, center = Offset(cx - w * 0.16f, h * 0.62f))
             drawCircle(Color(0xFFE1368E), radius = w * 0.035f, center = Offset(cx + w * 0.16f, h * 0.62f))
+        }
+        else -> {
+            val accent = when (preset) {
+                CharacterPreset.TARIQ_MEDIC -> Color(0xFFDC2626)
+                CharacterPreset.YOUSSEF_ENGINEER -> Color(0xFFF5B722)
+                CharacterPreset.RAMI_SNIPER -> Color(0xFF47A37A)
+                CharacterPreset.ZAYD_HEAVY -> Color(0xFFF2851E)
+                CharacterPreset.HASSAN_DESERT -> Color(0xFFE04238)
+                CharacterPreset.AMIRA_SCIENTIST -> Color(0xFF2EEBD6)
+                CharacterPreset.RIMA_WINTER -> Color(0xFF38D6FA)
+                CharacterPreset.DANA_SHADOW -> Color(0xFFBC3DFC)
+                else -> Color(0xFFEBC23D)
+            }
+            drawRoundRect(
+                Color(0xFF1A2026).copy(alpha = 0.85f),
+                Offset(cx - w * 0.22f, h * 0.65f),
+                Size(w * 0.44f, h * 0.36f),
+                CornerRadius(3.dp.toPx())
+            )
+            drawRect(accent, Offset(cx - w * 0.17f, h * 0.72f), Size(w * 0.34f, h * 0.055f))
+            if (preset == CharacterPreset.TARIQ_MEDIC) {
+                drawRect(accent, Offset(cx - w * 0.03f, h * 0.66f), Size(w * 0.06f, h * 0.18f))
+            }
         }
     }
 
@@ -414,6 +455,44 @@ private fun DrawScope.drawSurvivorBust(preset: CharacterPreset) {
                 start = Offset(cx - headW * 0.25f, h * 0.21f),
                 end = Offset(cx - headW * 0.36f, h * 0.37f),
                 strokeWidth = w * 0.04f
+            )
+        }
+        else -> {
+            val helmColor = when (preset) {
+                CharacterPreset.TARIQ_MEDIC -> Color(0xFF263038)
+                CharacterPreset.YOUSSEF_ENGINEER -> Color(0xFFE09A19)
+                CharacterPreset.RAMI_SNIPER -> Color(0xFF6B5B40)
+                CharacterPreset.ZAYD_HEAVY -> Color(0xFF20262D)
+                CharacterPreset.HASSAN_DESERT -> Color(0xFFCBB89D)
+                CharacterPreset.AMIRA_SCIENTIST -> Color(0xFF2B2018)
+                CharacterPreset.RIMA_WINTER -> Color(0xFFB3C7D9)
+                CharacterPreset.DANA_SHADOW -> Color(0xFF1F162A)
+                else -> Color(0xFF8C1D2E)
+            }
+            val accentColor = when (preset) {
+                CharacterPreset.TARIQ_MEDIC -> Color(0xFFDC2626)
+                CharacterPreset.YOUSSEF_ENGINEER -> Color(0xFFF5C542)
+                CharacterPreset.RAMI_SNIPER -> Color(0xFF47A37A)
+                CharacterPreset.ZAYD_HEAVY -> Color(0xFFF2851E)
+                CharacterPreset.HASSAN_DESERT -> Color(0xFFE04238)
+                CharacterPreset.AMIRA_SCIENTIST -> Color(0xFF2EEBD6)
+                CharacterPreset.RIMA_WINTER -> Color(0xFF38D6FA)
+                CharacterPreset.DANA_SHADOW -> Color(0xFFBC3DFC)
+                else -> Color(0xFFEBC23D)
+            }
+            drawArc(
+                color = helmColor,
+                startAngle = 180f,
+                sweepAngle = 180f,
+                useCenter = true,
+                topLeft = Offset(cx - headW * 0.56f, h * 0.11f),
+                size = Size(headW * 1.12f, h * 0.30f)
+            )
+            drawRoundRect(
+                accentColor,
+                Offset(cx - headW * 0.44f, h * 0.25f),
+                Size(headW * 0.88f, h * 0.065f),
+                CornerRadius(2.dp.toPx())
             )
         }
     }

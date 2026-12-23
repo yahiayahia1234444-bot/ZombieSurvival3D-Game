@@ -401,22 +401,23 @@ class ZombieGlRenderer(
         }
 
         val zone = sim.activeZone
-        // Gentle day/night cycle modulation so daylight stays crisp and nights stay readable
+        val env = sim.activeEnvironment
+        // Gentle day/night cycle modulation blended with each stage's unique environment spec (400 environments)
         val dayWave = (0.5f + 0.5f * sin(((sim.dayTimeHours - 6f) / 24f) * Math.PI.toFloat() * 2f)).coerceIn(0f, 1f)
-        val dayShade = 0.62f + 0.42f * dayWave
+        val dayShade = 0.64f + 0.40f * dayWave
         val blendRate = (dt * 2.4f).coerceIn(0f, 1f)
-        currentFogR = Math3D.lerp(currentFogR, zone.fogColor[0] * dayShade, blendRate)
-        currentFogG = Math3D.lerp(currentFogG, zone.fogColor[1] * dayShade, blendRate)
-        currentFogB = Math3D.lerp(currentFogB, zone.fogColor[2] * (0.72f + 0.28f * dayWave), blendRate)
-        currentSkyHR = Math3D.lerp(currentSkyHR, zone.skyColor[0] * dayShade, blendRate)
-        currentSkyHG = Math3D.lerp(currentSkyHG, zone.skyColor[1] * dayShade, blendRate)
-        currentSkyHB = Math3D.lerp(currentSkyHB, zone.skyColor[2] * (0.76f + 0.24f * dayWave), blendRate)
-        currentSkyZR = Math3D.lerp(currentSkyZR, zone.skyZenithColor[0] * dayShade, blendRate)
-        currentSkyZG = Math3D.lerp(currentSkyZG, zone.skyZenithColor[1] * dayShade, blendRate)
-        currentSkyZB = Math3D.lerp(currentSkyZB, zone.skyZenithColor[2] * (0.78f + 0.22f * dayWave), blendRate)
-        currentLightR = Math3D.lerp(currentLightR, zone.lightColor[0] * (0.72f + 0.28f * dayWave), blendRate)
-        currentLightG = Math3D.lerp(currentLightG, zone.lightColor[1] * (0.72f + 0.28f * dayWave), blendRate)
-        currentLightB = Math3D.lerp(currentLightB, zone.lightColor[2] * (0.80f + 0.20f * dayWave), blendRate)
+        currentFogR = Math3D.lerp(currentFogR, env.fogColor[0] * dayShade, blendRate)
+        currentFogG = Math3D.lerp(currentFogG, env.fogColor[1] * dayShade, blendRate)
+        currentFogB = Math3D.lerp(currentFogB, env.fogColor[2] * (0.74f + 0.26f * dayWave), blendRate)
+        currentSkyHR = Math3D.lerp(currentSkyHR, env.skyHorizon[0] * dayShade, blendRate)
+        currentSkyHG = Math3D.lerp(currentSkyHG, env.skyHorizon[1] * dayShade, blendRate)
+        currentSkyHB = Math3D.lerp(currentSkyHB, env.skyHorizon[2] * (0.76f + 0.24f * dayWave), blendRate)
+        currentSkyZR = Math3D.lerp(currentSkyZR, env.skyZenith[0] * dayShade, blendRate)
+        currentSkyZG = Math3D.lerp(currentSkyZG, env.skyZenith[1] * dayShade, blendRate)
+        currentSkyZB = Math3D.lerp(currentSkyZB, env.skyZenith[2] * (0.78f + 0.22f * dayWave), blendRate)
+        currentLightR = Math3D.lerp(currentLightR, env.lightColor[0] * (0.74f + 0.26f * dayWave), blendRate)
+        currentLightG = Math3D.lerp(currentLightG, env.lightColor[1] * (0.74f + 0.26f * dayWave), blendRate)
+        currentLightB = Math3D.lerp(currentLightB, env.lightColor[2] * (0.80f + 0.20f * dayWave), blendRate)
 
         val dmgFlash = sim.damageFlashTimer * 1.3f
         GLES20.glClearColor(
@@ -497,8 +498,8 @@ class ZombieGlRenderer(
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
         GLES20.glUniform3f(uFogColor, currentFogR, currentFogG, currentFogB)
-        GLES20.glUniform1f(uFogDensity, tier.fogDensity)
-        GLES20.glUniform3f(uLightDir, 0.48f, 0.86f, 0.32f)
+        GLES20.glUniform1f(uFogDensity, (tier.fogDensity * 0.55f + env.fogDensity * 0.45f))
+        GLES20.glUniform3f(uLightDir, env.sunDirX, env.sunDirY, env.sunDirZ)
         GLES20.glUniform3f(uLightColor, currentLightR, currentLightG, currentLightB)
         GLES20.glUniform3f(uSkyHorizon, currentSkyHR, currentSkyHG, currentSkyHB)
         GLES20.glUniform3f(uSkyZenith, currentSkyZR, currentSkyZG, currentSkyZB)
@@ -888,9 +889,9 @@ class ZombieGlRenderer(
         val isNormal = z.type == ZombieType.NORMAL
         val flash = z.hitFlash * 0.65f
         val explodeGlow = if (isExplosive) (sin(animTime * 9f) * 0.5f + 0.5f) * 0.35f else 0f
-        val tintR = (1f + flash + explodeGlow).coerceAtMost(1.8f)
-        val tintG = (1f + flash * 0.4f + explodeGlow * 0.45f).coerceAtMost(1.4f)
-        val tintB = (1f + flash * 0.3f).coerceAtMost(1.3f)
+        val tintR = (z.tintR + flash + explodeGlow).coerceAtMost(1.85f)
+        val tintG = (z.tintG + flash * 0.4f + explodeGlow * 0.45f).coerceAtMost(1.45f)
+        val tintB = (z.tintB + flash * 0.3f).coerceAtMost(1.35f)
 
         val legSwingAmp = when {
             z.aiState == ZombieAiState.SPRINT_RUSH -> 40f

@@ -386,6 +386,14 @@ test("PvP 4v4 supports 8 balanced players, rejects 9th, and reconnects without d
   assert.equal(reSnap.players.length, 8);
   assert.equal(reSnap.players.filter((p) => p.uid === "pvp4v4_u_1").length, 1);
   assert.equal(reSnap.players.find((p) => p.uid === "pvp4v4_u_1").connected, true);
+
+  // Verify new character presets (total 15) accepted by server
+  const selP = waitForMsg(wsRe, (m) => m.type === "tx_ok" && m.selectedCharacter === "TARIQ_MEDIC");
+  wsRe.send(JSON.stringify({ type: "select_character", characterId: "TARIQ_MEDIC" }));
+  await selP;
+  const sel2P = waitForMsg(wsRe, (m) => m.type === "tx_ok" && m.selectedCharacter === "DANA_SHADOW");
+  wsRe.send(JSON.stringify({ type: "select_character", characterId: "DANA_SHADOW" }));
+  await sel2P;
 });
 
 

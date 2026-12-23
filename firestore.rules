@@ -37,7 +37,11 @@ service cloud.firestore {
     }
 
     function isValidCharacter(c) {
-      return c in ['FARES_TACTICAL', 'SALMA_SURVIVOR', 'KAREEM_SWAT', 'NADA_RECON', 'OMAR_SCOUT', 'CYBER_VANGUARD'];
+      return c in [
+        'FARES_TACTICAL', 'SALMA_SURVIVOR', 'KAREEM_SWAT', 'NADA_RECON', 'OMAR_SCOUT', 'CYBER_VANGUARD',
+        'TARIQ_MEDIC', 'YOUSSEF_ENGINEER', 'RAMI_SNIPER', 'ZAYD_HEAVY', 'HASSAN_DESERT',
+        'AMIRA_SCIENTIST', 'RIMA_WINTER', 'DANA_SHADOW', 'YASMIN_CAPTAIN'
+      ];
     }
 
     function isValidPlayerProfile(data) {

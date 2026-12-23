@@ -9,11 +9,14 @@ import com.example.game.model.GraphicsQuality
 import com.example.game.model.GraphicsTier
 import com.example.game.model.PlayerProfile
 import com.example.game.model.RoomPlayerState
+import com.example.game.model.StageEnvironmentCatalog
+import com.example.game.model.StageEnvironmentSpec
 import com.example.game.model.SurvivorGender
 import com.example.game.model.TreasureId
 import com.example.game.model.UpgradeStat
 import com.example.game.model.WeaponId
 import com.example.game.model.ZombieType
+import com.example.game.model.ZombieVariantCatalog
 import com.example.game.model.ZoneId
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -46,7 +49,16 @@ data class SimZombie(
     var hitFlash: Float = 0f,
     var aiState: ZombieAiState = ZombieAiState.CHASE,
     var windupTimer: Float = 0f,
-    var staggerTimer: Float = 0f
+    var staggerTimer: Float = 0f,
+    val variantId: String = "",
+    val variantNameAr: String = "",
+    val variantNameEn: String = "",
+    val tintR: Float = 1f,
+    val tintG: Float = 1f,
+    val tintB: Float = 1f,
+    val glowR: Float = 1f,
+    val glowG: Float = 0.4f,
+    val glowB: Float = 0.2f
 )
 
 data class FallenZombie(
@@ -297,6 +309,7 @@ class GameSimulation(
         private set
 
     var activeZone: ZoneId = ZoneId.ABANDONED_CITY
+    @Volatile var activeEnvironment: StageEnvironmentSpec = StageEnvironmentCatalog.forStage(1)
     var equippedWeapon: WeaponId = WeaponId.RED9
     var ownedWeapons: List<WeaponId> = listOf(WeaponId.RED9)
     val magAmmo = mutableMapOf<WeaponId, Int>()
@@ -441,6 +454,8 @@ class GameSimulation(
             soundEngine.enabled = p.soundEnabled
 
             activeZone = stageDef.zone
+            activeEnvironment = StageEnvironmentCatalog.forStage(stageNumber)
+            dayTimeHours = activeEnvironment.timeOfDayStart
             playerCharacter = p.characterPreset()
             playerGender = playerCharacter.gender
             playerX = activeZone.centerX
@@ -1453,14 +1468,19 @@ class GameSimulation(
 
         if (isBoss) {
             val arch = BossArchetype.forBossStage(stageNumber)
-            val hp = 850f * stageScale
+            val variant = ZombieVariantCatalog.pickForSpawn(ZombieType.BOSS, stageNumber, nextId)
+            val hp = 850f * stageScale * variant.hpMul
+            val bossScale = arch.scale * variant.scaleMul.coerceIn(0.95f, 1.12f)
             zombies.add(
                 SimZombie(
                     id = nextId++, type = ZombieType.BOSS, bossArchetype = arch, zone = activeZone,
                     x = zx, z = zz, hp = hp, maxHp = hp,
-                    speed = 4.6f + (stageNumber * 0.06f).coerceAtMost(1.8f),
-                    damage = 18f + stageNumber * 1.1f,
-                    radius = 1.6f, scale = arch.scale
+                    speed = (4.6f + (stageNumber * 0.06f).coerceAtMost(1.8f)) * variant.speedMul,
+                    damage = (18f + stageNumber * 1.1f) * variant.damageMul,
+                    radius = 1.6f, scale = bossScale,
+                    variantId = variant.id, variantNameAr = variant.nameAr, variantNameEn = variant.nameEn,
+                    tintR = variant.tintR, tintG = variant.tintG, tintB = variant.tintB,
+                    glowR = variant.glowR, glowG = variant.glowG, glowB = variant.glowB
                 )
             )
             return
@@ -1573,13 +1593,19 @@ class GameSimulation(
             ZombieType.GIANT -> listOf(260f, 3.0f, 22f, 1.72f)
             else -> listOf(64f, 4.0f, 10f, 1.0f)
         }
-        val hp = baseHp * stageScale
+        val variant = ZombieVariantCatalog.pickForSpawn(type, stageNumber, nextId)
+        val effScale = scl * variant.scaleMul
+        val hp = baseHp * stageScale * variant.hpMul
         zombies.add(
             SimZombie(
                 id = nextId++, type = type, zone = activeZone,
                 x = zx, z = zz, hp = hp, maxHp = hp,
-                speed = baseSpd, damage = baseDmg,
-                radius = 0.65f * scl, scale = scl
+                speed = baseSpd * variant.speedMul,
+                damage = baseDmg * variant.damageMul,
+                radius = 0.65f * effScale, scale = effScale,
+                variantId = variant.id, variantNameAr = variant.nameAr, variantNameEn = variant.nameEn,
+                tintR = variant.tintR, tintG = variant.tintG, tintB = variant.tintB,
+                glowR = variant.glowR, glowG = variant.glowG, glowB = variant.glowB
             )
         )
     }
