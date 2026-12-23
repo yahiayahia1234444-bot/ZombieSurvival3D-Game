@@ -1341,21 +1341,49 @@ object CharacterMeshLibrary {
             if (preset == CharacterPreset.TARIQ_MEDIC) {
                 addBox(0f, 1.32f, 0.245f * b, 0.07f, 0.26f, 0.04f, st.accent[0], st.accent[1], st.accent[2])
             }
-            // Tactical backpack tailored to hero bulk
+            // Tactical backpack tailored to hero bulk + preset-specific silhouette gear
             addBox(0f, 1.30f, -0.29f * b, 0.38f * wMul * b, 0.44f, 0.17f * b, st.vest[0] * 0.85f, st.vest[1] * 0.85f, st.vest[2] * 0.85f)
             if (highLod) {
+                // 3 front tactical rifle magazine pouches on plate carrier
+                for (px in listOf(-0.14f, 0f, 0.14f)) {
+                    addBox(px * wMul, 1.15f, 0.24f * b, 0.095f * wMul, 0.18f, 0.075f, st.vest[0] * 0.78f, st.vest[1] * 0.78f, st.vest[2] * 0.78f)
+                }
+                // Rear shoulder armor / collar trim
                 addBox(-0.29f * wMul * b, 1.48f, 0f, 0.13f, 0.11f, 0.20f, st.accent[0], st.accent[1], st.accent[2])
                 addBox(0.29f * wMul * b, 1.48f, 0f, 0.13f, 0.11f, 0.20f, st.accent[0], st.accent[1], st.accent[2])
+                // Preset-specific backpack silhouette detail
+                when (preset) {
+                    CharacterPreset.TARIQ_MEDIC -> {
+                        addBox(0f, 1.30f, -0.39f * b, 0.24f, 0.07f, 0.05f, st.accent[0], st.accent[1], st.accent[2])
+                        addBox(0f, 1.30f, -0.39f * b, 0.07f, 0.24f, 0.05f, st.accent[0], st.accent[1], st.accent[2])
+                    }
+                    CharacterPreset.ZAYD_HEAVY -> {
+                        addBox(-0.14f * b, 1.34f, -0.40f * b, 0.16f, 0.34f, 0.12f, st.vest[0] * 0.65f, st.vest[1] * 0.65f, st.vest[2] * 0.65f)
+                        addBox(0.14f * b, 1.34f, -0.40f * b, 0.16f, 0.34f, 0.12f, st.vest[0] * 0.65f, st.vest[1] * 0.65f, st.vest[2] * 0.65f)
+                    }
+                    CharacterPreset.AMIRA_SCIENTIST, CharacterPreset.RIMA_WINTER -> {
+                        addTaperedCylinderY(0f, 1.24f, -0.39f * b, 0.09f, 0.09f, 0.32f, 6, st.accent[0], st.accent[1], st.accent[2])
+                    }
+                    else -> {
+                        addBox(0f, 1.22f, -0.39f * b, 0.26f * wMul, 0.20f, 0.07f, st.jacket[0] * 0.85f, st.jacket[1] * 0.85f, st.jacket[2] * 0.85f)
+                    }
+                }
             }
             addTaperedCylinderY(0f, 1.60f, 0.01f, 0.10f * wMul, 0.09f * wMul, 0.16f, seg, st.skin[0], st.skin[1], st.skin[2])
         }.build()
 
         val head = MeshBuilder(1792).apply {
             addEllipsoid(0f, 1.84f, 0.02f, 0.165f * wMul, 0.195f, 0.175f, lat, lon, st.skin[0], st.skin[1], st.skin[2])
+            if (highLod) {
+                addBox(-0.058f * wMul, 1.86f, 0.168f, 0.042f, 0.020f, 0.018f, 0.12f, 0.13f, 0.15f)
+                addBox(0.058f * wMul, 1.86f, 0.168f, 0.042f, 0.020f, 0.018f, 0.12f, 0.13f, 0.15f)
+                addBox(0f, 1.81f, 0.178f, 0.036f, 0.055f, 0.035f, st.skin[0] * 0.90f, st.skin[1] * 0.86f, st.skin[2] * 0.84f)
+            }
             when (st.headgear) {
                 "HELMET" -> {
                     addEllipsoid(0f, 1.92f, 0.0f, 0.205f, 0.155f, 0.215f, lat, lon, st.hairOrHelm[0], st.hairOrHelm[1], st.hairOrHelm[2])
                     addBox(0f, 1.84f, 0.18f, 0.24f, 0.09f, 0.06f, st.accent[0], st.accent[1], st.accent[2])
+                    if (highLod) addBox(0f, 1.95f, 0.16f, 0.10f, 0.05f, 0.05f, 0.16f, 0.18f, 0.20f)
                 }
                 "HOOD" -> {
                     addEllipsoid(0f, 1.90f, -0.02f, 0.215f, 0.195f, 0.225f, lat, lon, st.hairOrHelm[0], st.hairOrHelm[1], st.hairOrHelm[2])
@@ -1383,11 +1411,15 @@ object CharacterMeshLibrary {
             }
         }.build()
 
-        fun buildLeg(): SimpleMesh = MeshBuilder(640).apply {
+        fun buildLeg(): SimpleMesh = MeshBuilder(768).apply {
             addTaperedCylinderY(0f, -0.39f, 0f, 0.092f * b, 0.115f * b, 0.43f, seg, st.pants[0], st.pants[1], st.pants[2])
             addBox(0f, -0.40f, 0.06f, 0.12f * b, 0.12f, 0.07f, st.accent[0], st.accent[1], st.accent[2])
+            if (highLod) {
+                addBox(0f, -0.40f, 0.095f, 0.085f * b, 0.08f, 0.025f, st.vest[0] * 0.6f, st.vest[1] * 0.6f, st.vest[2] * 0.6f)
+            }
             addTaperedCylinderY(0f, -0.71f, 0f, 0.078f * b, 0.092f * b, 0.34f, seg, st.vest[0], st.vest[1], st.vest[2])
             addBox(0f, -0.78f, 0.05f, 0.16f * b, 0.13f, 0.27f, st.vest[0] * 0.65f, st.vest[1] * 0.65f, st.vest[2] * 0.65f)
+            addBox(0f, -0.825f, 0.055f, 0.172f * b, 0.036f, 0.285f, 0.12f, 0.12f, 0.13f) // chunky boot sole
         }.build()
 
         fun buildArm(): SimpleMesh = MeshBuilder(640).apply {
@@ -1398,10 +1430,13 @@ object CharacterMeshLibrary {
         }.build()
 
         val torsoMetal = if (highLod) {
-            MeshBuilder(384).apply {
+            MeshBuilder(512).apply {
                 addBox(0f, 1.38f, 0.27f * b, 0.09f, 0.06f, 0.03f, 0.72f, 0.76f, 0.80f)
                 addBox(-0.18f * wMul, 1.15f, 0.25f * b, 0.08f, 0.14f, 0.04f, st.accent[0], st.accent[1], st.accent[2])
                 addBox(0.18f * wMul, 1.15f, 0.25f * b, 0.08f, 0.14f, 0.04f, st.accent[0], st.accent[1], st.accent[2])
+                // Belt buckle + comms radio antenna on backpack
+                addBox(0f, 0.96f, 0.24f * b, 0.09f, 0.065f, 0.03f, 0.55f, 0.58f, 0.62f)
+                addOrientedSegment(0.18f * wMul * b, 1.44f, -0.32f * b, 0.20f * wMul * b, 1.78f, -0.34f * b, 0.012f, 0.007f, 5, 0.22f, 0.24f, 0.27f)
             }.build()
         } else null
 

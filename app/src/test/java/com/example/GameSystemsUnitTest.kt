@@ -1274,4 +1274,45 @@ class GameSystemsUnitTest {
         com.example.data.FacebookAuthBridge.clear()
         assertEquals("", com.example.data.FacebookAuthBridge.currentActiveToken())
     }
+
+    @Test
+    fun chooseBestRegionMapsTimezoneOffsetsInternally() {
+        assertEquals("us-east", com.example.data.GameServerClient.chooseBestRegion(-5 * 3_600_000))
+        assertEquals("eu-west", com.example.data.GameServerClient.chooseBestRegion(1 * 3_600_000))
+        assertEquals("me-central", com.example.data.GameServerClient.chooseBestRegion(3 * 3_600_000))
+        assertEquals("ap-south", com.example.data.GameServerClient.chooseBestRegion(8 * 3_600_000))
+    }
+
+    @Test
+    fun serverConnectionStateStatusReflectsLifecycleCleanly() {
+        assertEquals(
+            com.example.data.ConnectionStatus.OFFLINE,
+            com.example.data.ServerConnectionState().status
+        )
+        assertEquals(
+            com.example.data.ConnectionStatus.CONNECTING,
+            com.example.data.ServerConnectionState(connecting = true).status
+        )
+        assertEquals(
+            com.example.data.ConnectionStatus.RECONNECTING,
+            com.example.data.ServerConnectionState(connecting = true, reconnectAttempt = 2).status
+        )
+        assertEquals(
+            com.example.data.ConnectionStatus.CONNECTED,
+            com.example.data.ServerConnectionState(connected = true, connecting = false).status
+        )
+    }
+
+    @Test
+    fun allFifteenCharactersBuildValidMeshesAfterUpgrade() {
+        assertEquals(15, CharacterPreset.entries.size)
+        for (preset in CharacterPreset.entries) {
+            val high = CharacterMeshLibrary.character(preset, true)
+            val low = CharacterMeshLibrary.character(preset, false)
+            assertTrue("${preset.name} high torso empty", high.torso.vertexCount > 0)
+            assertTrue("${preset.name} high head empty", high.head.vertexCount > 0)
+            assertTrue("${preset.name} low torso empty", low.torso.vertexCount > 0)
+            assertTrue("${preset.name} high LOD should be >= low LOD", high.torso.vertexCount >= low.torso.vertexCount)
+        }
+    }
 }

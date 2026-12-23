@@ -10,9 +10,17 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.TimeZone
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+
+enum class ConnectionStatus {
+    CONNECTING,
+    CONNECTED,
+    RECONNECTING,
+    OFFLINE
+}
 
 data class FriendSummary(
     val uid: String,
@@ -76,15 +84,24 @@ data class ServerConnectionState(
     val matchmakingStatus: String = "",
     val matchmakingMode: String = "",
     val regions: List<String> = listOf("eu-west", "us-east", "me-central", "ap-south"),
-    val selectedRegion: String = "eu-west",
+    val selectedRegion: String = GameServerClient.chooseBestRegion(),
     val activeInviteCode: String = "",
     val lastError: String? = null
-)
+) {
+    val status: ConnectionStatus
+        get() = when {
+            connected -> ConnectionStatus.CONNECTED
+            reconnectAttempt > 0 -> ConnectionStatus.RECONNECTING
+            connecting -> ConnectionStatus.CONNECTING
+            else -> ConnectionStatus.OFFLINE
+        }
+}
 
 /**
  * Real OkHttp WebSocket client for the live Node.js multiplayer server (`server/index.js`).
  * Defaults to the deployed Render endpoint (`wss://zombie-survival-3d-server.onrender.com`)
- * and performs automatic exponential-backoff reconnection restoring `sessionToken` and room membership.
+ * and performs automatic silent connection, regional routing, periodic health pings, and
+ * exponential-backoff reconnection restoring `sessionToken` and room membership.
  */
 class GameServerClient(
     private val onGiftReceived: (kind: String, amount: Int) -> Unit = { _, _ -> },
@@ -100,19 +117,21 @@ class GameServerClient(
         Thread(r, "zs-ws-reconnect").apply { isDaemon = true }
     }
     private var reconnectFuture: ScheduledFuture<*>? = null
+    private var heartbeatFuture: ScheduledFuture<*>? = null
     @Volatile private var userRequestedDisconnect = false
-    private var reconnectAttempt = 0
-    private var lastAuthUrl = ""
-    private var lastAuthUid = ""
-    private var lastAuthCharacter = ""
-    private var lastAuthDisplayName = ""
-    private var lastAuthPhotoUrl = ""
-    private var lastAuthProviders: List<String> = emptyList()
+    @Volatile private var reconnectAttempt = 0
+    @Volatile private var lastPongReceivedMs: Long = 0L
+    @Volatile private var lastAuthUrl = ""
+    @Volatile private var lastAuthUid = ""
+    @Volatile private var lastAuthCharacter = ""
+    @Volatile private var lastAuthDisplayName = ""
+    @Volatile private var lastAuthPhotoUrl = ""
+    @Volatile private var lastAuthProviders: List<String> = emptyList()
     @Volatile private var lastFbAccessToken: String = ""
-    private var lastWeaponId = "RED9"
+    @Volatile private var lastWeaponId = "RED9"
 
     private var webSocket: WebSocket? = null
-    private var lastPingSentMs: Long = 0L
+    @Volatile private var lastPingSentMs: Long = 0L
 
     private val _state = MutableStateFlow(ServerConnectionState())
     val state: StateFlow<ServerConnectionState> = _state.asStateFlow()
@@ -124,6 +143,28 @@ class GameServerClient(
 
     fun selectRegion(region: String) {
         _state.value = _state.value.copy(selectedRegion = region)
+    }
+
+    /** Automatically picks the optimal internal region and connects silently in the background. */
+    fun autoConnect(
+        uid: String,
+        selectedCharacter: String,
+        displayName: String = "",
+        photoUrl: String = "",
+        providers: List<String> = emptyList(),
+        fbAccessToken: String = ""
+    ) {
+        val bestRegion = chooseBestRegion()
+        _state.value = _state.value.copy(selectedRegion = bestRegion)
+        connect(
+            rawUrl = DEFAULT_PUBLIC_SERVER_URL,
+            uid = uid,
+            selectedCharacter = selectedCharacter,
+            displayName = displayName,
+            photoUrl = photoUrl,
+            providers = providers,
+            fbAccessToken = fbAccessToken
+        )
     }
 
     fun connect(
@@ -140,7 +181,7 @@ class GameServerClient(
             _state.value = _state.value.copy(
                 connected = false,
                 connecting = false,
-                lastError = "Use a valid ws:// or wss:// server URL"
+                lastError = "Connection unavailable"
             )
             return
         }
@@ -154,6 +195,7 @@ class GameServerClient(
         userRequestedDisconnect = false
         reconnectAttempt = 0
         cancelScheduledReconnect()
+        ensureHeartbeatStarted()
         openSocket(url, uid, selectedCharacter, displayName, photoUrl, providers, preserveRoom = false, fbAccessToken = fbAccessToken)
     }
 
@@ -181,6 +223,7 @@ class GameServerClient(
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 if (webSocket !== this@GameServerClient.webSocket) return
+                lastPongReceivedMs = System.currentTimeMillis()
                 val existingToken = _state.value.sessionToken
                 val useFacebookAuth = existingToken.isBlank() &&
                     fbAccessToken.isNotBlank() &&
@@ -231,14 +274,35 @@ class GameServerClient(
         })
     }
 
+    private fun ensureHeartbeatStarted() {
+        if (heartbeatFuture?.isCancelled == false && heartbeatFuture?.isDone == false) return
+        heartbeatFuture = reconnectExecutor.scheduleAtFixedRate({
+            if (userRequestedDisconnect || lastAuthUrl.isBlank() || lastAuthUid.isBlank()) return@scheduleAtFixedRate
+            val now = System.currentTimeMillis()
+            val cur = _state.value
+            if (cur.connected) {
+                if (lastPongReceivedMs > 0L && now - lastPongReceivedMs > HEARTBEAT_TIMEOUT_MS) {
+                    webSocket?.close(4001, "Heartbeat timeout")
+                    _state.value = cur.copy(connected = false, connecting = false)
+                    scheduleReconnectIfNeeded()
+                } else {
+                    sendPing()
+                }
+            } else if (!cur.connecting && (reconnectFuture == null || reconnectFuture?.isDone == true)) {
+                scheduleReconnectIfNeeded()
+            }
+        }, HEARTBEAT_INTERVAL_MS, HEARTBEAT_INTERVAL_MS, TimeUnit.MILLISECONDS)
+    }
+
+    private fun cancelHeartbeat() {
+        heartbeatFuture?.cancel(false)
+        heartbeatFuture = null
+    }
+
     private fun scheduleReconnectIfNeeded() {
         if (userRequestedDisconnect || lastAuthUrl.isBlank() || lastAuthUid.isBlank()) return
-        if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
-            _state.value = _state.value.copy(reconnectAttempt = 0)
-            return
-        }
         val delayMs = BACKOFF_DELAYS_MS[reconnectAttempt.coerceAtMost(BACKOFF_DELAYS_MS.lastIndex)]
-        reconnectAttempt += 1
+        reconnectAttempt = (reconnectAttempt + 1).coerceAtMost(MAX_RECONNECT_DISPLAY_ATTEMPTS)
         _state.value = _state.value.copy(reconnectAttempt = reconnectAttempt)
         cancelScheduledReconnect()
         reconnectFuture = reconnectExecutor.schedule({
@@ -266,6 +330,8 @@ class GameServerClient(
         userRequestedDisconnect = true
         reconnectAttempt = 0
         lastFbAccessToken = ""
+        lastPongReceivedMs = 0L
+        cancelHeartbeat()
         cancelScheduledReconnect()
         webSocket?.close(1000, "User disconnect")
         webSocket = null
@@ -451,6 +517,7 @@ class GameServerClient(
         val msg = runCatching { JSONObject(text) }.getOrNull() ?: return
         when (msg.optString("type")) {
             "auth_ok" -> {
+                lastPongReceivedMs = System.currentTimeMillis()
                 val friendsArr = msg.optJSONArray("friends") ?: JSONArray()
                 val friends = (0 until friendsArr.length()).mapNotNull { friendsArr.optString(it).takeIf(String::isNotBlank) }
                 val regionsArr = msg.optJSONArray("regions")
@@ -497,9 +564,11 @@ class GameServerClient(
                 )
             }
             "pong" -> {
+                val now = System.currentTimeMillis()
+                lastPongReceivedMs = now
                 val sent = msg.optLong("clientTime", lastPingSentMs)
                 if (sent > 0L) {
-                    val rtt = (System.currentTimeMillis() - sent).toInt().coerceIn(1, 9999)
+                    val rtt = (now - sent).toInt().coerceIn(1, 9999)
                     _state.value = _state.value.copy(pingMs = rtt)
                 }
             }
@@ -642,13 +711,30 @@ class GameServerClient(
 
     fun release() {
         disconnect()
+        cancelHeartbeat()
         reconnectExecutor.shutdownNow()
         httpClient.dispatcher.executorService.shutdown()
     }
 
     companion object {
         const val DEFAULT_PUBLIC_SERVER_URL = "wss://zombie-survival-3d-server.onrender.com"
-        private const val MAX_RECONNECT_ATTEMPTS = 5
-        private val BACKOFF_DELAYS_MS = longArrayOf(2000L, 4000L, 8000L, 15000L, 15000L)
+        private const val HEARTBEAT_INTERVAL_MS = 15_000L
+        private const val HEARTBEAT_TIMEOUT_MS = 40_000L
+        private const val MAX_RECONNECT_DISPLAY_ATTEMPTS = 99
+        private val BACKOFF_DELAYS_MS = longArrayOf(2000L, 4000L, 8000L, 15000L, 20000L)
+
+        /**
+         * Selects the closest regional multiplayer bucket strictly from device UTC offset.
+         * Used internally without exposing region codes or server URLs in the player UI.
+         */
+        fun chooseBestRegion(rawOffsetMs: Int = TimeZone.getDefault().rawOffset): String {
+            val offsetHours = rawOffsetMs / 3_600_000f
+            return when {
+                offsetHours <= -2.5f -> "us-east"
+                offsetHours < 2.5f -> "eu-west"
+                offsetHours < 5.25f -> "me-central"
+                else -> "ap-south"
+            }
+        }
     }
 }

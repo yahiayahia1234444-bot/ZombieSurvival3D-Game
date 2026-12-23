@@ -100,11 +100,16 @@ class ZombieGlRenderer(
     private val remoteWalkPhases = mutableMapOf<String, Float>()
     private val remoteLastPos = mutableMapOf<String, Pair<Float, Float>>()
 
-    // Weather particles offset seeds
+    // Weather particles & preallocated sky cloud anchors (zero per-frame allocations)
     private val weatherSeeds = FloatArray(180) { i -> ((i * 73) % 997) / 997f }
     private val industrialStackX = floatArrayOf(-24f, -10f, 14f, 28f)
     private val industrialStackZ = floatArrayOf(-28f, -34f, -34f, -28f)
     private val industrialStackY = floatArrayOf(24f, 29f, 24f, 29f)
+    private val cloudAngle = FloatArray(12) { i -> i * 30f + (i % 3) * 9f }
+    private val cloudDist = FloatArray(12) { i -> 92f + (i % 4) * 28f }
+    private val cloudHeight = FloatArray(12) { i -> 54f + (i % 3) * 14f }
+    private val cloudScaleX = FloatArray(12) { i -> 18f + (i % 4) * 7f }
+    private val cloudScaleZ = FloatArray(12) { i -> 11f + (i % 3) * 5f }
 
     private var currentFogR = 0.32f
     private var currentFogG = 0.40f
@@ -524,6 +529,9 @@ class ZombieGlRenderer(
             Matrix.translateM(modelMatrix, 0, sim.playerX + 18f, 76f, sim.playerZ - 165f)
             drawMesh(ZoneBiomeBuilders.moonDisc, if (zone == ZoneId.RESTRICTED_AREA) 1.0f else 0.94f, if (zone == ZoneId.RESTRICTED_AREA) 0.80f else 0.97f, 1.0f)
         }
+        if (tier != GraphicsTier.SMOOTH && !sim.performanceMode) {
+            drawAtmosphericClouds(env, tier)
+        }
         GLES20.glUniform1f(uIgnoreFog, 0f)
         GLES20.glEnable(GLES20.GL_CULL_FACE)
         GLES20.glDepthMask(true)
@@ -838,8 +846,17 @@ class ZombieGlRenderer(
     ) {
         val resolvedPreset = preset ?: if (gender == SurvivorGender.GIRL) CharacterPreset.SALMA_SURVIVOR else CharacterPreset.FARES_TACTICAL
         val set = CharacterMeshLibrary.character(resolvedPreset, highLod)
-        val legSwingDeg = sin(walkPhase.toDouble()).toFloat() * (if (crouching) 16f else if (sim.isSprintingFast()) 42f else 28f)
-        val bobY = if (y < 0.05f && sim.isMovingNow) abs(sin(walkPhase.toDouble())).toFloat() * (if (crouching) 0.03f else 0.06f) else 0f
+        val isSprinting = sim.isSprintingFast() && !crouching
+        val isAirborne = y > 0.14f
+        val legSwingDeg = when {
+            isAirborne -> 22f
+            else -> sin(walkPhase.toDouble()).toFloat() * (if (crouching) 16f else if (isSprinting) 44f else 28f)
+        }
+        val bobY = when {
+            y < 0.05f && sim.isMovingNow -> abs(sin(walkPhase.toDouble())).toFloat() * (if (crouching) 0.03f else if (isSprinting) 0.08f else 0.055f)
+            y < 0.05f -> sin(animTime * 2.2f) * 0.016f // subtle idle breathing bob
+            else -> 0f
+        }
         val crouchDrop = if (crouching) -0.28f else 0f
         val tr = teamTint?.get(0) ?: 1f
         val tg = teamTint?.get(1) ?: 1f
@@ -854,26 +871,32 @@ class ZombieGlRenderer(
 
         // Reload animation smoothly dips & tilts arms/weapon down during magazine swap
         val reloadWave = if (reloadProgress > 0f) sin(reloadProgress * Math.PI).toFloat() else 0f
-        val pitchModel = (-aimPitchDeg).coerceIn(-35f, 30f) + reloadWave * 36f - recoil * 6f
-        val torsoLean = (-aimPitchDeg * 0.22f).coerceIn(-8f, 8f) + (if (crouching) 14f else 0f)
+        val pitchModel = (-aimPitchDeg).coerceIn(-35f, 30f) + reloadWave * 38f - recoil * 7f
+        val sprintLean = if (isSprinting) 9.5f else 0f
+        val torsoLean = (-aimPitchDeg * 0.22f).coerceIn(-8f, 8f) + (if (crouching) 14f else sprintLean) - recoil * 2.4f
+        val strideRoll = if (sim.isMovingNow && !isAirborne) sin(walkPhase.toDouble()).toFloat() * (if (isSprinting) 3.4f else 1.8f) else 0f
 
-        // Torso & Head
-        drawMeshAt(set.torso, x, y + bobY + crouchDrop, z, yaw, torsoLean, 1f, tr, tg, tb)
-        drawMeshAt(set.head, x, y + bobY + crouchDrop + set.headOffsetY, z, yaw, torsoLean * 1.1f, 1f, 1f, 1f, 1f)
+        // Torso & Head with subtle shoulder sway & breathing
+        drawMeshAt(set.torso, x, y + bobY + crouchDrop, z, yaw, torsoLean, strideRoll, 1f, tr, tg, tb)
+        drawMeshAt(set.head, x, y + bobY + crouchDrop + set.headOffsetY, z, yaw, torsoLean * 0.85f, strideRoll * 0.45f, 1f, 1f, 1f, 1f)
 
-        // Articulated Legs pivoted at model hips (bent forward when crouching)
-        val crouchLegPitch = if (crouching) -26f else 0f
-        drawPartAt(set.legLeft, x - rx * hx, y + hy + bobY + crouchDrop, z - rz * hx, yaw, legSwingDeg + crouchLegPitch, 1f, 1f, 1f, 1f)
-        drawPartAt(set.legRight, x + rx * hx, y + hy + bobY + crouchDrop, z + rz * hx, yaw, -legSwingDeg + crouchLegPitch, 1f, 1f, 1f, 1f)
+        // Articulated Legs pivoted at model hips (bent forward when crouching or airborne jump tuck)
+        val legBasePitch = when {
+            crouching -> -26f
+            isAirborne -> -18f
+            else -> 0f
+        }
+        drawPartAt(set.legLeft, x - rx * hx, y + hy + bobY + crouchDrop, z - rz * hx, yaw, legSwingDeg + legBasePitch, 1f, 1f, 1f, 1f)
+        drawPartAt(set.legRight, x + rx * hx, y + hy + bobY + crouchDrop, z + rz * hx, yaw, -legSwingDeg + legBasePitch, 1f, 1f, 1f, 1f)
 
         // Articulated Arms tracking aim elevation + weapon recoil + reload cycle
-        val kick = recoil * 0.14f
-        drawPartAt(set.armRight, x + rx * sx - fx * kick, y + sy + bobY + crouchDrop - reloadWave * 0.08f, z + rz * sx - fz * kick, yaw, pitchModel, 1f, 1f, 1f, 1f)
-        drawPartAt(set.armLeft, x - rx * (sx - 0.02f) - fx * kick * 0.7f, y + (sy - 0.02f) + bobY + crouchDrop - reloadWave * 0.12f, z - rz * (sx - 0.02f) - fz * kick * 0.7f, yaw, pitchModel + 4f + reloadWave * 10f, 1f, 1f, 1f, 1f)
+        val kick = recoil * 0.16f
+        drawPartAt(set.armRight, x + rx * sx - fx * kick, y + sy + bobY + crouchDrop - reloadWave * 0.09f, z + rz * sx - fz * kick, yaw, pitchModel, 1f, 1f, 1f, 1f)
+        drawPartAt(set.armLeft, x - rx * (sx - 0.02f) - fx * kick * 0.7f, y + (sy - 0.02f) + bobY + crouchDrop - reloadWave * 0.14f, z - rz * (sx - 0.02f) - fz * kick * 0.7f, yaw, pitchModel + 4f + reloadWave * 14f, 1f, 1f, 1f, 1f)
 
         // Metallic hardware pass + sculpted WeaponMeshLibrary weapon pitched to match camera!
         bindTexture(textures.metalTex)
-        set.torsoMetal?.let { drawMeshAt(it, x, y + bobY + crouchDrop, z, yaw, torsoLean, 1f, 1f, 1f, 1f) }
+        set.torsoMetal?.let { drawMeshAt(it, x, y + bobY + crouchDrop, z, yaw, torsoLean, strideRoll, 1f, 1f, 1f, 1f) }
         val aimDx = Math3D.aimDirX(yaw, aimPitchDeg)
         val aimDy = Math3D.aimDirY(aimPitchDeg)
         val aimDz = Math3D.aimDirZ(yaw, aimPitchDeg)
@@ -909,38 +932,52 @@ class ZombieGlRenderer(
         val tintG = (z.tintG + flash * 0.4f + explodeGlow * 0.45f).coerceAtMost(1.45f)
         val tintB = (z.tintB + flash * 0.3f).coerceAtMost(1.35f)
 
+        val isFast = z.type == ZombieType.FAST || z.type == ZombieType.MUTANT
+        val isArmored = z.type == ZombieType.ARMORED
         val legSwingAmp = when {
-            z.aiState == ZombieAiState.SPRINT_RUSH -> 40f
+            z.aiState == ZombieAiState.SPRINT_RUSH || isFast -> 46f
             isBrute -> 20f
-            else -> 26f
+            isArmored -> 22f
+            else -> 28f
         }
         val legSwingDeg = sin(z.walkPhase.toDouble()).toFloat() * legSwingAmp
         val swayRoll = when {
-            isBrute -> sin(z.walkPhase.toDouble()).toFloat() * 7f
-            isNormal -> sin(z.walkPhase.toDouble()).toFloat() * 4.5f + 5f // eerie asymmetric undead limp
+            isBrute -> sin(z.walkPhase.toDouble()).toFloat() * 7.5f
+            isNormal -> sin(z.walkPhase.toDouble()).toFloat() * 4.8f + 5f // eerie asymmetric undead limp
+            isFast -> sin(z.walkPhase.toDouble()).toFloat() * 3.8f
             else -> 0f
         }
         val lungeLean = when (z.aiState) {
-            ZombieAiState.ATTACK_WINDUP -> if (isBrute) 26f else 22f
-            ZombieAiState.STAGGER -> -16f
-            ZombieAiState.SPRINT_RUSH -> 14f
-            else -> if (isBrute) 12f else 6f
+            ZombieAiState.ATTACK_WINDUP -> if (isBrute) 28f else 24f
+            ZombieAiState.STAGGER -> -18f
+            ZombieAiState.SPRINT_RUSH -> 18f
+            else -> when {
+                isFast -> 19f
+                isBrute -> 13f
+                else -> 7f
+            }
         }
-        val armSwing = sin(z.walkPhase.toDouble()).toFloat() * (if (isBrute) 14f else 9f)
+        val armSwing = sin(z.walkPhase.toDouble()).toFloat() * (if (isBrute) 16f else if (isFast) 18f else 10f)
         val armLeftPitch = when {
-            z.aiState == ZombieAiState.ATTACK_WINDUP && isBrute -> -68f // towering overhead double-arm slam windup
-            z.aiState == ZombieAiState.ATTACK_WINDUP -> -44f
+            z.aiState == ZombieAiState.ATTACK_WINDUP && isBrute -> -72f // towering overhead double-arm slam windup
+            z.aiState == ZombieAiState.ATTACK_WINDUP -> -48f
             isBrute -> -4f + armSwing
+            isFast -> -26f + armSwing
             else -> -12f + armSwing
         }
         val armRightPitch = when {
-            z.aiState == ZombieAiState.ATTACK_WINDUP && isBrute -> -62f
-            z.aiState == ZombieAiState.ATTACK_WINDUP -> -36f
+            z.aiState == ZombieAiState.ATTACK_WINDUP && isBrute -> -66f
+            z.aiState == ZombieAiState.ATTACK_WINDUP -> -40f
             isBrute -> -6f - armSwing
+            isFast -> -22f - armSwing
             else -> -8f - armSwing
         }
-        // Subtle heavy gorilla stomp bob for Boss/Giant
-        val bodyBob = if (isBrute) abs(sin(z.walkPhase.toDouble())).toFloat() * 0.08f * s else 0f
+        // Heavy stomp bob for Boss/Giant, low agile stride bob for Fast
+        val bodyBob = when {
+            isBrute -> abs(sin(z.walkPhase.toDouble())).toFloat() * 0.09f * s
+            isFast -> abs(sin(z.walkPhase.toDouble())).toFloat() * 0.05f * s
+            else -> 0f
+        }
 
         val fx = Math3D.forwardX(z.yaw); val fz = Math3D.forwardZ(z.yaw)
         val rx = Math3D.rightX(z.yaw)
@@ -968,12 +1005,20 @@ class ZombieGlRenderer(
         drawPartAt(set.armLeft, leftArmX, z.y + sy + bodyBob, leftArmZ, z.yaw, armLeftPitch, s, tintR, tintG, tintB)
         drawPartAt(set.armRight, rightArmX, z.y + sy + bodyBob, rightArmZ, z.yaw, armRightPitch, s, tintR, tintG, tintB)
 
-        // Metallic spikes, buckles & rivets pass (gleams on Standard/High/Ultra!)
+        // Metallic spikes, buckles & armor plates pass (heightened gleam on ARMORED)
         if (set.torsoMetal != null || set.armLeftMetal != null || set.armRightMetal != null) {
             bindTexture(textures.metalTex)
+            if (isArmored && sim.effectiveSpecularAndRim()) {
+                GLES20.glUniform1f(uSpecStrength, 1.0f)
+                GLES20.glUniform1f(uReflectStrength, if (sim.effectiveReflections()) 0.25f else 0f)
+            }
             set.torsoMetal?.let { drawMeshAt(it, z.x, z.y + bodyBob, z.z, z.yaw, lungeLean, swayRoll, s, tintR, tintG, tintB) }
             set.armLeftMetal?.let { drawPartAt(it, leftArmX, z.y + sy + bodyBob, leftArmZ, z.yaw, armLeftPitch, s, tintR, tintG, tintB) }
             set.armRightMetal?.let { drawPartAt(it, rightArmX, z.y + sy + bodyBob, rightArmZ, z.yaw, armRightPitch, s, tintR, tintG, tintB) }
+            if (isArmored && sim.effectiveSpecularAndRim()) {
+                GLES20.glUniform1f(uSpecStrength, 0.22f)
+                GLES20.glUniform1f(uReflectStrength, 0f)
+            }
             bindTexture(textures.fabricTex)
         }
 
@@ -1170,6 +1215,24 @@ class ZombieGlRenderer(
         bindTexture(textures.fabricTex)
     }
 
+    private fun drawAtmosphericClouds(env: StageEnvironmentSpec, tier: GraphicsTier) {
+        val count = if (tier == GraphicsTier.ULTRA) cloudAngle.size else 8
+        val driftDeg = animTime * (if (env.weather == ZoneWeather.SANDSTORM || env.weather == ZoneWeather.RAIN) 2.2f else 0.75f)
+        val tintR = (currentSkyHR * 0.85f + currentLightR * 0.30f).coerceIn(0.18f, 1.0f)
+        val tintG = (currentSkyHG * 0.85f + currentLightG * 0.30f).coerceIn(0.18f, 1.0f)
+        val tintB = (currentSkyHB * 0.85f + currentLightB * 0.32f).coerceIn(0.20f, 1.0f)
+        val darken = if (env.weather == ZoneWeather.RAIN) 0.72f else if (env.weather == ZoneWeather.ASH) 0.65f else 1.0f
+        GLES20.glUniform1f(uIgnoreFog, 2f)
+        for (i in 0 until count) {
+            val rad = Math.toRadians((cloudAngle[i] + driftDeg).toDouble())
+            val cx = sim.playerX + cos(rad).toFloat() * cloudDist[i]
+            val cz = sim.playerZ + sin(rad).toFloat() * cloudDist[i]
+            val cy = cloudHeight[i]
+            drawBox(cx, cy, cz, cloudScaleX[i], 3.2f, cloudScaleZ[i], cloudAngle[i], tintR * darken, tintG * darken, tintB * darken)
+            drawBox(cx + 5f, cy + 2.0f, cz - 3f, cloudScaleX[i] * 0.62f, 2.4f, cloudScaleZ[i] * 0.65f, cloudAngle[i] + 12f, tintR * darken * 1.05f, tintG * darken * 1.05f, tintB * darken * 1.05f)
+        }
+    }
+
     private fun drawStageSectorProps(env: StageEnvironmentSpec, tier: GraphicsTier) {
         val propCount = if (tier == GraphicsTier.SMOOTH) 4 else 6
         val base = env.baseZone
@@ -1177,6 +1240,9 @@ class ZombieGlRenderer(
         val acG = env.accentColor[1]
         val acB = env.accentColor[2]
         val blink = 0.65f + 0.35f * sin(animTime * 2.6f + env.stageNumber)
+        val baseR = env.fogColor[0] * 0.62f + 0.14f
+        val baseG = env.fogColor[1] * 0.62f + 0.14f
+        val baseB = env.fogColor[2] * 0.62f + 0.16f
         bindTexture(textures.metalTex)
         for (i in 0 until propCount) {
             val h = ((env.propSeed.toLong() + i * 2654435761L) and 0x7FFFFFFFL).toInt()
@@ -1184,16 +1250,43 @@ class ZombieGlRenderer(
             val dist = 22f + (i % 3) * 14f + (h % 9)
             val px = base.centerX + cos(angle.toDouble()).toFloat() * dist
             val pz = base.centerZ + sin(angle.toDouble()).toFloat() * dist
-            val height = 2.6f + (h % 5) * 0.85f
             val rot = (h % 180).toFloat()
-            // Industrial sector pylon / monolith
-            drawBox(px, height * 0.5f, pz, 0.85f, height, 0.85f, rot, env.fogColor[0] * 0.65f + 0.14f, env.fogColor[1] * 0.65f + 0.14f, env.fogColor[2] * 0.65f + 0.16f)
-            // Accent emissive beacon cap
-            GLES20.glUniform1f(uEmissiveMode, 1f)
-            bindTexture(textures.whiteTex)
-            drawBox(px, height + 0.25f, pz, 0.52f, 0.42f, 0.52f, rot + animTime * 25f, acR * blink, acG * blink, acB * blink)
-            GLES20.glUniform1f(uEmissiveMode, 0f)
-            bindTexture(textures.metalTex)
+            when (h % 3) {
+                0 -> {
+                    // Silhouette 1: Grounded tactical monolith + beacon cap
+                    val height = 2.6f + (h % 5) * 0.85f
+                    drawBox(px, 0.25f, pz, 1.38f, 0.50f, 1.38f, rot, baseR * 0.78f, baseG * 0.78f, baseB * 0.80f)
+                    drawBox(px, height * 0.5f + 0.25f, pz, 0.82f, height, 0.82f, rot, baseR, baseG, baseB)
+                    GLES20.glUniform1f(uEmissiveMode, 1f)
+                    bindTexture(textures.whiteTex)
+                    drawBox(px, height + 0.52f, pz, 0.52f, 0.40f, 0.52f, rot + animTime * 25f, acR * blink, acG * blink, acB * blink)
+                    GLES20.glUniform1f(uEmissiveMode, 0f)
+                    bindTexture(textures.metalTex)
+                }
+                1 -> {
+                    // Silhouette 2: Concrete/steel tactical barricade with dual hazard lights
+                    drawBox(px, 0.65f, pz, 3.0f, 1.3f, 0.72f, rot, baseR * 0.92f, baseG * 0.92f, baseB * 0.94f)
+                    drawBox(px, 1.36f, pz, 2.85f, 0.18f, 0.82f, rot, baseR * 0.65f, baseG * 0.65f, baseB * 0.68f)
+                    val sideX = cos(Math.toRadians(rot.toDouble())).toFloat() * 1.15f
+                    val sideZ = -sin(Math.toRadians(rot.toDouble())).toFloat() * 1.15f
+                    GLES20.glUniform1f(uEmissiveMode, 1f)
+                    bindTexture(textures.whiteTex)
+                    drawBox(px - sideX, 1.60f, pz - sideZ, 0.26f, 0.26f, 0.26f, rot, acR * blink, acG * blink, acB * blink)
+                    drawBox(px + sideX, 1.60f, pz + sideZ, 0.26f, 0.26f, 0.26f, rot, acR * blink, acG * blink, acB * blink)
+                    GLES20.glUniform1f(uEmissiveMode, 0f)
+                    bindTexture(textures.metalTex)
+                }
+                else -> {
+                    // Silhouette 3: Stacked supply crate cluster with accent trim strip
+                    drawBox(px, 0.65f, pz, 1.6f, 1.3f, 1.6f, rot, baseR * 1.05f, baseG * 0.96f, baseB * 0.88f)
+                    drawBox(px + 0.12f, 1.68f, pz - 0.08f, 1.05f, 0.85f, 1.05f, rot + 18f, baseR * 0.84f, baseG * 0.86f, baseB * 0.92f)
+                    GLES20.glUniform1f(uEmissiveMode, 1f)
+                    bindTexture(textures.whiteTex)
+                    drawBox(px, 1.24f, pz, 1.66f, 0.12f, 1.66f, rot, acR * 0.9f, acG * 0.9f, acB * 0.9f)
+                    GLES20.glUniform1f(uEmissiveMode, 0f)
+                    bindTexture(textures.metalTex)
+                }
+            }
         }
     }
 

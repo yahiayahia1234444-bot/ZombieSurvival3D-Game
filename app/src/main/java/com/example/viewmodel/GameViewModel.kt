@@ -161,6 +161,8 @@ class GameViewModel(
                 it.copy(connected = false, error = "وضع اللعب الفردي بدون إنترنت (Solo Offline)")
             }
         } else {
+            autoConnectGameServer()
+            val initialConnectSnapshot = Triple(latestProfile.displayName, latestProfile.selectedCharacter, latestProfile.photoUrl)
             viewModelScope.launch {
                 val res = playerRepo.ensureProfile(
                     userId = currentUserId,
@@ -179,6 +181,11 @@ class GameViewModel(
                     } else {
                         latestProfile = cloud
                         localSaveStore?.save(cloud, pendingSync = false)
+                    }
+                    val updatedSnapshot = Triple(latestProfile.displayName, latestProfile.selectedCharacter, latestProfile.photoUrl)
+                    val curState = gameServerClient.state.value
+                    if (updatedSnapshot != initialConnectSnapshot && !curState.connected && !curState.connecting) {
+                        autoConnectGameServer()
                     }
                 }.onFailure {
                     emitToast("تعذر مزامنة الملف السحابي — يعمل بالحفظ المحلي مؤقتاً", isError = true)
@@ -911,7 +918,20 @@ class GameViewModel(
         }
     }
 
-    // --- Optional Dedicated WebSocket Server ---
+    // --- Silent Automatic Online Connection ---
+    fun autoConnectGameServer() {
+        if (offlineMode) return
+        val p = latestProfile
+        gameServerClient.autoConnect(
+            uid = currentUserId,
+            selectedCharacter = p.selectedCharacter,
+            displayName = p.displayName,
+            photoUrl = p.photoUrl,
+            providers = p.authProviders,
+            fbAccessToken = com.example.data.FacebookAuthBridge.currentActiveToken()
+        )
+    }
+
     fun connectGameServer(url: String) {
         val p = latestProfile
         gameServerClient.connect(
@@ -940,7 +960,7 @@ class GameViewModel(
     fun sendFriendRequestByPlayerId(targetPlayerId: String) {
         if (!gameServerClient.state.value.connected) {
             emitToast(
-                if (ar()) "اتصل بالخادم المخصص لإرسال طلبات الصداقة الحقيقية" else "Connect to the dedicated server to send real friend requests",
+                if (ar()) "جارٍ الاتصال باللعب الجماعي، حاول بعد لحظة" else "Connecting to online play, please try again shortly",
                 isError = true
             )
             return
@@ -971,7 +991,7 @@ class GameViewModel(
     fun requestMatchmake(mode: String, cancel: Boolean = false) {
         if (!gameServerClient.state.value.connected) {
             emitToast(
-                if (ar()) "البحث العشوائي (Matchmaking) يحتاج اتصالاً بخادم اللعب الجماعي المنشور" else "Matchmaking requires a live dedicated server connection",
+                if (ar()) "جارٍ الاتصال باللعب الجماعي، حاول بعد لحظة" else "Connecting to online play, please try again shortly",
                 isError = true
             )
             return
@@ -1012,7 +1032,7 @@ class GameViewModel(
     fun createServerRoom(mode: String, pvpFormat: String, stage: Int) {
         if (!gameServerClient.state.value.connected) {
             emitToast(
-                if (ar()) "اتصل بخادم اللعب الجماعي أولاً" else "Connect to the dedicated server first",
+                if (ar()) "جارٍ الاتصال باللعب الجماعي، حاول بعد لحظة" else "Connecting to online play, please try again shortly",
                 isError = true
             )
             return

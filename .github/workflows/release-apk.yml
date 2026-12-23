@@ -1,0 +1,82 @@
+name: Publish ZombieSurvival3D APK Release
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "ZombieSurvival3D.apk"
+      - "app/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle/**"
+      - ".github/workflows/release-apk.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-apk:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: v1.0.0
+      APK_NAME: ZombieSurvival3D.apk
+      GH_TOKEN: ${{ github.token }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify existing APK or build from Android source
+        run: |
+          if [ -f "./${APK_NAME}" ] && [ "$(stat -c%s "./${APK_NAME}")" -gt 1048576 ]; then
+            echo "Found valid root ${APK_NAME} ($(stat -c%s "./${APK_NAME}") bytes). Verifying zip integrity..."
+            unzip -tq "./${APK_NAME}"
+            echo "USE_BUILD=false" >> "$GITHUB_ENV"
+          else
+            echo "Root ${APK_NAME} missing or incomplete — will build from source."
+            echo "USE_BUILD=true" >> "$GITHUB_ENV"
+          fi
+
+      - name: Set up JDK 21 (only if building)
+        if: env.USE_BUILD == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK (only if building)
+        if: env.USE_BUILD == 'true'
+        uses: android-actions/setup-android@v3
+
+      - name: Build Debug APK (only if building)
+        if: env.USE_BUILD == 'true'
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ] && [ ! -f app/google-services.json ]; then
+            echo "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          fi
+          if [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug --no-daemon
+          cp -f app/build/outputs/apk/debug/app-debug.apk "./${APK_NAME}"
+          unzip -tq "./${APK_NAME}"
+
+      - name: Create or update GitHub Release v1.0.0 with APK asset
+        run: |
+          SIZE_BYTES=$(stat -c%s "./${APK_NAME}")
+          echo "Publishing ${APK_NAME} (${SIZE_BYTES} bytes) to release ${RELEASE_TAG}..."
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "./${APK_NAME}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "./${APK_NAME}" \
+              --title "Zombie Survival 3D ${RELEASE_TAG}" \
+              --notes "Official Android APK build for Zombie Survival 3D (${SIZE_BYTES} bytes). Note: signed with Debug keystore."
+          fi

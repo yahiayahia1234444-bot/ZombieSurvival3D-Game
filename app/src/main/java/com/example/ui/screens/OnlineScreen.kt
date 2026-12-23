@@ -63,7 +63,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.example.data.GameServerClient
+import com.example.data.ConnectionStatus
 import com.example.game.model.AppLanguage
 import com.example.game.model.CharacterPreset
 import com.example.game.model.OnlineRoom
@@ -113,14 +113,39 @@ fun OnlineScreen(
     val clipboard = LocalClipboardManager.current
     var selectedMode by remember { mutableStateOf("COOP") }
     var selectedPvpFormat by remember { mutableStateOf("1V1") }
-    var serverUrlInput by remember {
-        mutableStateOf(onlineState.serverState.serverUrl.ifBlank { GameServerClient.DEFAULT_PUBLIC_SERVER_URL })
-    }
     var friendCodeInput by remember { mutableStateOf("") }
     var inviteCodeInput by remember { mutableStateOf("") }
     var copiedId by remember { mutableStateOf(false) }
     val active = onlineState.activeRoom
     val srv = onlineState.serverState
+
+    val connStatus = when {
+        offlineMode -> ConnectionStatus.OFFLINE
+        srv.connected -> ConnectionStatus.CONNECTED
+        srv.status == ConnectionStatus.RECONNECTING -> ConnectionStatus.RECONNECTING
+        srv.status == ConnectionStatus.CONNECTING -> ConnectionStatus.CONNECTING
+        onlineState.connected -> ConnectionStatus.CONNECTED
+        else -> ConnectionStatus.OFFLINE
+    }
+    val statusColor = when (connStatus) {
+        ConnectionStatus.CONNECTED -> EmeraldBio
+        ConnectionStatus.CONNECTING -> SignalCyan
+        ConnectionStatus.RECONNECTING -> HazardAmber
+        ConnectionStatus.OFFLINE -> AlertCrimson
+    }
+    val statusLabel = when (connStatus) {
+        ConnectionStatus.CONNECTED -> if (isAr) "متصل" else "Connected"
+        ConnectionStatus.CONNECTING -> if (isAr) "جارٍ الاتصال" else "Connecting..."
+        ConnectionStatus.RECONNECTING -> if (isAr) "إعادة الاتصال" else "Reconnecting..."
+        ConnectionStatus.OFFLINE -> if (isAr) "غير متصل" else "Offline"
+    }
+    val statusSubtitle = when {
+        offlineMode -> if (isAr) "وضع اللعب الفردي بدون إنترنت" else "Solo offline mode"
+        connStatus == ConnectionStatus.CONNECTED -> if (isAr) "اللعب الجماعي والأصدقاء والغرف جاهزة" else "Squad, friends, and rooms are ready"
+        connStatus == ConnectionStatus.RECONNECTING -> if (isAr) "تم فقدان الاتصال، تتم إعادة المحاولة تلقائياً" else "Connection lost, reconnecting automatically"
+        connStatus == ConnectionStatus.CONNECTING -> if (isAr) "يتم التجهيز تلقائياً في الخلفية" else "Setting up automatically in the background"
+        else -> if (isAr) "بانتظار توفر الإنترنت للعب الجماعي" else "Waiting for internet connection"
+    }
 
     Row(
         modifier = Modifier
@@ -129,7 +154,7 @@ fun OnlineScreen(
             .padding(horizontal = 14.dp, vertical = 10.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Left column: Connection Banner + Active Lobby or Create Room
+        // Left column: Clean Status Badge + Squad Lobby + Create/Join Room
         LazyColumn(
             modifier = Modifier
                 .weight(0.95f)
@@ -139,64 +164,82 @@ fun OnlineScreen(
         ) {
             item {
                 Surface(
-                    color = if (onlineState.connected) EmeraldBio.copy(alpha = 0.16f) else AlertCrimson.copy(alpha = 0.2f),
-                    shape = RoundedCornerShape(12.dp),
+                    color = statusColor.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .border(
-                            1.dp,
-                            if (onlineState.connected) EmeraldBio else AlertCrimson,
-                            RoundedCornerShape(12.dp)
-                        )
+                        .border(1.dp, statusColor.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                        .testTag("online_status_badge")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Icon(
-                            if (onlineState.connected) Icons.Default.CloudDone else Icons.Default.CloudOff,
-                            contentDescription = null,
-                            tint = if (onlineState.connected) EmeraldBio else AlertCrimson
-                        )
-                        Column {
-                            Text(
-                                when {
-                                    offlineMode -> if (isAr) "وضع اللعب الفردي بدون إنترنت — الأونلاين متوقف" else "Solo Offline Mode — Online Disabled"
-                                    onlineState.connected -> if (isAr) "متصل بالخادم السحابي (Firestore Live)" else "Connected to Cloud Server (Live)"
-                                    else -> if (isAr) "غير متصل بالخادم — الأونلاين متوقف مؤقتاً" else "Disconnected — Online Unavailable"
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (onlineState.connected && !offlineMode) EmeraldBio else AlertCrimson
-                            )
-                            Text(
-                                onlineState.error ?: if (isAr) {
-                                    "الغرف المباشرة تعمل عبر Firestore Real-Time. خادم WebSocket المستقل (server/index.js) يوفر الأصدقاء والبحث العشوائي."
-                                } else {
-                                    "Live rooms sync via Firestore Real-Time. Dedicated WebSocket server (server/index.js) provides Friends & Matchmaking."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 2
-                            )
-                            if (profile.playerId.isNotBlank()) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(statusColor)
+                                )
+                                Icon(
+                                    if (connStatus == ConnectionStatus.CONNECTED) Icons.Default.CloudDone else Icons.Default.CloudOff,
+                                    contentDescription = null,
+                                    tint = statusColor,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = statusColor,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            if (srv.connected && srv.pingMs > 0) {
+                                Surface(
+                                    color = ObsidianNight.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
                                     Text(
-                                        text = "Player ID: ${profile.playerId}" + if (copiedId) (if (isAr) " (تم النسخ)" else " (Copied)") else "",
+                                        text = "${srv.pingMs} ms",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = SignalCyan,
-                                        fontWeight = FontWeight.Bold,
-                                        modifier = Modifier.testTag("online_player_id")
+                                        color = if (srv.pingMs < 120) EmeraldBio else HazardAmber,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
-                                    IconButton(
-                                        onClick = {
-                                            clipboard.setText(AnnotatedString(profile.playerId))
-                                            copiedId = true
-                                        },
-                                        modifier = Modifier.testTag("copy_player_id_button")
-                                    ) {
-                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy Player ID", tint = SignalCyan, modifier = Modifier.size(16.dp))
-                                    }
+                                }
+                            }
+                        }
+                        Text(
+                            text = statusSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2
+                        )
+                        if (profile.playerId.isNotBlank()) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = "Player ID: ${profile.playerId}" + if (copiedId) (if (isAr) " (تم النسخ)" else " (Copied)") else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SignalCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.testTag("online_player_id")
+                                )
+                                IconButton(
+                                    onClick = {
+                                        clipboard.setText(AnnotatedString(profile.playerId))
+                                        copiedId = true
+                                    },
+                                    modifier = Modifier.testTag("copy_player_id_button")
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = "Copy Player ID", tint = SignalCyan, modifier = Modifier.size(16.dp))
                                 }
                             }
                         }
@@ -378,12 +421,15 @@ fun OnlineScreen(
                             ) {
                                 Icon(Icons.Default.Groups, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text(if (isAr) "إنشاء غرفة فريق على الخادم" else "Create Squad Lobby on Server")
+                                Text(if (isAr) "إنشاء غرفة فريق" else "Create Squad Lobby")
                             }
                         } else {
                             Text(
-                                if (isAr) "اتصل بخادم اللعب الجماعي (wss://) لإنشاء فريق حقيقي ودعوة الأصدقاء (لا يوجد أعضاء وهميون أو بوتات)."
-                                else "Connect to the dedicated WebSocket server (wss://) to form a real squad and invite friends (zero fake teammates or bots).",
+                                when (connStatus) {
+                                    ConnectionStatus.RECONNECTING -> if (isAr) "تتم إعادة الاتصال تلقائياً لتفعيل غرفة الفريق..." else "Reconnecting automatically to enable squad lobby..."
+                                    ConnectionStatus.CONNECTING -> if (isAr) "جارٍ الاتصال لتفعيل غرفة الفريق ودعوة الأصدقاء..." else "Connecting automatically to enable squad lobby and invites..."
+                                    else -> if (isAr) "يتطلب الاتصال بالإنترنت لإنشاء فريق حقيقي ودعوة الأصدقاء." else "Internet connection is required to form a real squad and invite friends."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -513,8 +559,8 @@ fun OnlineScreen(
                                     }
                                 }
                                 Text(
-                                    if (isAr) "* صيغ 3v3 و4v4 تعمل على خادم WebSocket المخصص (wss://) حتى 8 لاعبين بدون زومبي."
-                                    else "* 3v3 & 4v4 run on the dedicated wss:// server (up to 8 players, zero zombies).",
+                                    if (isAr) "مواجهات فرق حتى 8 لاعبين بدون زومبي."
+                                    else "Team matches up to 8 players, zero zombies.",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = SignalCyan
                                 )
@@ -580,104 +626,40 @@ fun OnlineScreen(
             }
 
             item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                if (srv.connected) {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            if (isAr) "خادم اللعب الجماعي المخصص (اختياري)" else "Dedicated Server (Optional)",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = SignalCyan,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            when {
-                                srv.connected -> {
-                                    if (isAr) "متصل بالخادم المنشور • بنغ: ${srv.pingMs}ms • كود الصديق: ${srv.friendCode}"
-                                    else "Connected to live server • Ping: ${srv.pingMs}ms • Friend Code: ${srv.friendCode}"
-                                }
-                                srv.reconnectAttempt > 0 -> {
-                                    if (isAr) "جاري إعادة الاتصال تلقائياً (محاولة ${srv.reconnectAttempt}/5)..."
-                                    else "Auto-reconnecting (attempt ${srv.reconnectAttempt}/5)..."
-                                }
-                                else -> {
-                                    srv.lastError ?: if (isAr) "متجهز للاتصال بخادم Render المنشور (wss://)"
-                                    else "Ready to connect to live Render server (wss://)"
-                                }
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = when {
-                                srv.connected -> EmeraldBio
-                                srv.reconnectAttempt > 0 -> HazardAmber
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                        OutlinedTextField(
-                            value = serverUrlInput,
-                            onValueChange = { serverUrlInput = it },
-                            singleLine = true,
-                            label = { Text("wss://zombie-survival-3d-server.onrender.com") },
-                            modifier = Modifier.fillMaxWidth().testTag("server_url_input")
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            srv.regions.forEach { reg ->
-                                FilterChip(
-                                    selected = srv.selectedRegion == reg,
-                                    onClick = { onSelectRegion(reg) },
-                                    label = { Text(reg, style = MaterialTheme.typography.labelSmall) }
-                                )
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(
-                                onClick = { if (srv.connected) onDisconnectServer() else onConnectServer(serverUrlInput) },
-                                enabled = srv.connected || serverUrlInput.isNotBlank(),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (srv.connected) AlertCrimson else SignalCyan,
-                                    contentColor = ObsidianNight
-                                ),
-                                modifier = Modifier.weight(1f).height(48.dp).testTag("connect_server_button")
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                if (isAr) "الانضمام عبر كود الغرفة" else "Join by Room Code",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = SignalCyan,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text(
-                                    when {
-                                        srv.connected -> if (isAr) "قطع الاتصال" else "Disconnect"
-                                        srv.connecting -> if (isAr) "جاري الاتصال..." else "Connecting..."
-                                        else -> if (isAr) "اتصال بالخادم" else "Connect"
-                                    }
-                                )
-                            }
-                        }
-                        if (srv.connected) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(
-                                    value = friendCodeInput,
-                                    onValueChange = { friendCodeInput = it.uppercase().take(8) },
-                                    singleLine = true,
-                                    label = { Text(if (isAr) "كود صديق" else "Friend Code") },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Button(
-                                    onClick = { onAddFriendCode(friendCodeInput); friendCodeInput = "" },
-                                    modifier = Modifier.height(48.dp)
-                                ) { Text(if (isAr) "إضافة" else "Add") }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedTextField(
                                     value = inviteCodeInput,
                                     onValueChange = { inviteCodeInput = it.uppercase().take(8) },
                                     singleLine = true,
-                                    label = { Text(if (isAr) "كود دعوة الغرفة" else "Invite Code") },
-                                    modifier = Modifier.weight(1f)
+                                    label = { Text(if (isAr) "كود الغرفة" else "Room Code") },
+                                    modifier = Modifier.weight(1f).testTag("invite_code_input")
                                 )
                                 Button(
                                     onClick = { onJoinInviteCode(inviteCodeInput); inviteCodeInput = "" },
-                                    modifier = Modifier.height(48.dp)
-                                ) { Text(if (isAr) "انضمام" else "Join") }
+                                    enabled = inviteCodeInput.length >= 4,
+                                    modifier = Modifier.height(48.dp).testTag("join_invite_code_button")
+                                ) {
+                                    Text(if (isAr) "انضمام" else "Join")
+                                }
                             }
                         }
                     }
@@ -708,8 +690,11 @@ fun OnlineScreen(
                         )
                         if (!srv.connected) {
                             Text(
-                                if (isAr) "اتصل بخادم اللعب الجماعي (wss://) لإرسال طلبات الصداقة الحقيقية ومعرفة حالة الاتصال. لا يتم عرض أي أصدقاء وهميين."
-                                else "Connect to the dedicated WebSocket server (wss://) for real friend requests and live presence. No fake friends are shown.",
+                                when (connStatus) {
+                                    ConnectionStatus.RECONNECTING -> if (isAr) "تتم إعادة الاتصال تلقائياً لتحميل قائمة الأصدقاء والطلبات..." else "Reconnecting automatically to load friends and requests..."
+                                    ConnectionStatus.CONNECTING -> if (isAr) "جارٍ الاتصال لتحميل قائمة الأصدقاء والطلبات..." else "Connecting automatically to load friends and requests..."
+                                    else -> if (isAr) "الأصدقاء والطلبات تتوفر فور الاتصال بالإنترنت." else "Friends and requests become available when online."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
