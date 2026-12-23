@@ -1086,7 +1086,7 @@ class GameSimulation(
         }
         if (isPvpMode) {
             for (rp in remotePlayers) {
-                if (rp.alive && rp.hp > 0 && (pvpFormat != "TEAM" || rp.team != localTeam)) {
+                if (rp.alive && rp.hp > 0 && (!com.example.game.model.isTeamPvpFormat(pvpFormat) || rp.team != localTeam)) {
                     val hit = Math3D.rayCylinderHit3D(ox, oy, oz, dx, dy, dz, rp.x.toFloat(), rp.y.toFloat(), rp.z.toFloat(), 0.72f, 2.0f, wallDist)
                     if (hit != null && hit.distance >= camToPlayerDist * 0.45f) return true
                 }
@@ -1197,7 +1197,7 @@ class GameSimulation(
 
             val pvpCandidate = if (isPvpMode) {
                 remotePlayers.filter { rp ->
-                    rp.alive && rp.hp > 0 && (pvpFormat != "TEAM" || rp.team != localTeam)
+                    rp.alive && rp.hp > 0 && (!com.example.game.model.isTeamPvpFormat(pvpFormat) || rp.team != localTeam)
                 }.mapNotNull { rp ->
                     val hit = Math3D.rayCylinderHit3D(
                         camX, camY, camZ, dirX, dirY, dirZ,
@@ -1282,7 +1282,7 @@ class GameSimulation(
         }
         if (isPvpMode) {
             remotePlayers.filter { rp ->
-                rp.alive && rp.hp > 0 && (pvpFormat != "TEAM" || rp.team != localTeam)
+                rp.alive && rp.hp > 0 && (!com.example.game.model.isTeamPvpFormat(pvpFormat) || rp.team != localTeam)
             }.forEach { rp ->
                 val d = Math3D.dist2D(ex, ez, rp.x.toFloat(), rp.z.toFloat())
                 if (d <= radius + 0.8f) {

@@ -211,6 +211,7 @@ data class RoomPlayerState(
     val memberUids: List<String> = emptyList(),
     val displayName: String = "",
     val gender: String = SurvivorGender.BOY.name,
+    val selectedCharacter: String = CharacterPreset.FARES_TACTICAL.name,
     val equippedWeapon: String = WeaponId.RED9.name,
     val team: String = "A",
     val x: Double = 0.0,
@@ -224,6 +225,10 @@ data class RoomPlayerState(
     val alive: Boolean = true,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
+
+fun isTeamPvpFormat(format: String): Boolean {
+    return format == "TEAM" || format == "2V2" || format == "3V3" || format == "4V4"
+}
 
 @Keep
 @IgnoreExtraProperties

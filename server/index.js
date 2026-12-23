@@ -318,7 +318,43 @@ function createServerApp(options = {}) {
   const matchmakeQueues = {
     COOP: [], // [{ uid, ws, stage, weaponId, name }]
     PVP: [],
+    PVP_1V1: [],
+    PVP_2V2: [],
+    PVP_3V3: [],
+    PVP_4V4: [],
   };
+
+  function normalizePvpFormat(raw) {
+    const up = String(raw || "").toUpperCase();
+    if (up === "1V1" || up === "SOLO") return "SOLO";
+    if (up === "2V2") return "2V2";
+    if (up === "3V3") return "3V3";
+    if (up === "4V4") return "4V4";
+    if (up === "TEAM") return "TEAM";
+    return "SOLO";
+  }
+
+  function isTeamPvpFormat(fmt) {
+    return fmt === "TEAM" || fmt === "2V2" || fmt === "3V3" || fmt === "4V4";
+  }
+
+  function maxPlayersForRoom(mode, pvpFormat) {
+    if (mode !== "PVP") return MAX_ROOM_PLAYERS;
+    switch (pvpFormat) {
+      case "SOLO":
+      case "1V1":
+        return 2;
+      case "2V2":
+      case "TEAM":
+        return 4;
+      case "3V3":
+        return 6;
+      case "4V4":
+        return 8;
+      default:
+        return MAX_ROOM_PLAYERS;
+    }
+  }
   const ledgers = new Map(); // uid -> ledger
   const disconnectTimers = new Map(); // `${roomId}:${uid}` -> Timeout
   let nextZombieId = 1;
@@ -514,7 +550,7 @@ function createServerApp(options = {}) {
       stage: room.stage,
       status: room.status,
       playerCount: room.players.size,
-      maxPlayers: MAX_ROOM_PLAYERS,
+      maxPlayers: room.maxPlayers || maxPlayersForRoom(room.mode, room.pvpFormat),
     };
   }
 
@@ -575,12 +611,15 @@ function createServerApp(options = {}) {
     let inviteCode = makeCode(6);
     while (inviteIndex.has(inviteCode)) inviteCode = makeCode(6);
     const reg = REGIONS.includes(region) ? region : REGIONS[0];
+    const normalizedMode = mode === "PVP" ? "PVP" : "COOP";
+    const normalizedFormat = normalizedMode === "PVP" ? normalizePvpFormat(pvpFormat) : "SOLO";
     const room = {
       id,
       inviteCode,
       region: reg,
-      mode: mode === "PVP" ? "PVP" : "COOP",
-      pvpFormat: pvpFormat === "TEAM" ? "TEAM" : "SOLO",
+      mode: normalizedMode,
+      pvpFormat: normalizedFormat,
+      maxPlayers: maxPlayersForRoom(normalizedMode, normalizedFormat),
       stage: clamp(parseInt(stage || "1", 10), 1, MAX_STAGE),
       status: "WAITING",
       hostUid,
@@ -998,7 +1037,8 @@ function createServerApp(options = {}) {
           return;
         }
         const room = rooms.get(invite.roomId);
-        if (!room || room.players.size >= MAX_ROOM_PLAYERS) {
+        const cap = room ? (room.maxPlayers || maxPlayersForRoom(room.mode, room.pvpFormat)) : MAX_ROOM_PLAYERS;
+        if (!room || room.players.size >= cap) {
           send(ws, { type: "tx_rejected", reason: "Room is no longer available or full" });
           return;
         }
@@ -1020,7 +1060,7 @@ function createServerApp(options = {}) {
           ready: false,
           weaponId,
           teamIndex: idx,
-          team: room.pvpFormat === "TEAM" && idx % 2 === 1 ? "B" : "A",
+          team: isTeamPvpFormat(room.pvpFormat) && idx % 2 === 1 ? "B" : "A",
           x: 0, y: 0, z: 0, yaw: 0, hp: 100, score: 0, connected: true, lastMoveAt: now, ws,
         });
         broadcast(room, roomSnapshot(room));
@@ -1043,13 +1083,17 @@ function createServerApp(options = {}) {
 
       if (msg.type === "matchmake") {
         const mode = msg.mode === "PVP" ? "PVP" : "COOP";
-        const queue = matchmakeQueues[mode];
+        const requestedFormat = mode === "PVP" ? normalizePvpFormat(msg.pvpFormat) : "SOLO";
+        const queueKey = mode === "PVP"
+          ? (requestedFormat === "SOLO" ? "PVP" : `PVP_${requestedFormat}`)
+          : "COOP";
+        const queue = matchmakeQueues[queueKey] || matchmakeQueues.PVP;
         // Remove stale entries for this user
         for (let i = queue.length - 1; i >= 0; i--) {
           if (queue[i].uid === sessionUid || queue[i].ws.readyState !== 1) queue.splice(i, 1);
         }
         if (msg.cancel) {
-          send(ws, { type: "matchmake_status", mode, status: "CANCELLED", queueSize: queue.length });
+          send(ws, { type: "matchmake_status", mode, pvpFormat: requestedFormat, status: "CANCELLED", queueSize: queue.length });
           return;
         }
         const opponent = queue.shift();
@@ -1057,7 +1101,7 @@ function createServerApp(options = {}) {
           const room = createRoom({
             region: msg.region || REGIONS[0],
             mode,
-            pvpFormat: "SOLO",
+            pvpFormat: requestedFormat,
             stage: mode === "PVP" ? 1 : clamp(parseInt(msg.stage || "1", 10), 1, MAX_STAGE),
             hostUid: opponent.uid,
           });
@@ -1193,7 +1237,8 @@ function createServerApp(options = {}) {
             return;
           }
         }
-        if (room.players.size >= MAX_ROOM_PLAYERS && !room.players.has(sessionUid)) {
+        const roomCap = room.maxPlayers || maxPlayersForRoom(room.mode, room.pvpFormat);
+        if (room.players.size >= roomCap && !room.players.has(sessionUid)) {
           send(ws, { type: "error", message: "Room full" });
           return;
         }
@@ -1218,7 +1263,7 @@ function createServerApp(options = {}) {
           ready: existing?.ready ?? (room.hostUid === sessionUid),
           weaponId,
           teamIndex: idx,
-          team: room.pvpFormat === "TEAM" && idx % 2 === 1 ? "B" : "A",
+          team: isTeamPvpFormat(room.pvpFormat) && idx % 2 === 1 ? "B" : "A",
           x: existing?.x ?? 0,
           y: existing?.y ?? 0,
           z: existing?.z ?? 0,
@@ -1414,8 +1459,7 @@ function createServerApp(options = {}) {
         onlineSockets.delete(sessionUid);
         notifyFriendsPresence(sessionUid);
       }
-      for (const mode of ["COOP", "PVP"]) {
-        const q = matchmakeQueues[mode];
+      for (const q of Object.values(matchmakeQueues)) {
         for (let i = q.length - 1; i >= 0; i--) {
           if (q[i].ws === ws) q.splice(i, 1);
         }

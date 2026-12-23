@@ -1111,5 +1111,36 @@ class GameSystemsUnitTest {
         assertTrue("Expected Riot Shield + Greaves dmg reduction >= 0.20, got ${profile.equipmentDamageReduction()}", profile.equipmentDamageReduction() >= 0.20f)
         assertTrue("Expected HP bonus >= 36, got ${profile.equipmentMaxHpBonus()}", profile.equipmentMaxHpBonus() >= 36f)
     }
+
+    @Test
+    fun remoteCharacterSyncTeamFormatsAndDefaultRenderUrlWork() {
+        assertEquals(
+            "wss://zombie-survival-3d-server.onrender.com",
+            com.example.data.GameServerClient.DEFAULT_PUBLIC_SERVER_URL
+        )
+        assertEquals(
+            "wss://zombie-survival-3d-server.onrender.com",
+            com.example.data.ServerConnectionState().serverUrl
+        )
+        val rp = com.example.game.model.RoomPlayerState(
+            userId = "remote_u1",
+            displayName = "Nada",
+            gender = SurvivorGender.GIRL.name,
+            selectedCharacter = CharacterPreset.CYBER_VANGUARD.name,
+            equippedWeapon = WeaponId.ASSAULT_RIFLE.name
+        )
+        val resolved = CharacterPreset.fromName(rp.selectedCharacter, SurvivorGender.GIRL)
+        assertEquals(CharacterPreset.CYBER_VANGUARD, resolved)
+
+        val legacyFallback = CharacterPreset.fromName("", SurvivorGender.GIRL)
+        assertEquals(CharacterPreset.SALMA_SURVIVOR, legacyFallback)
+
+        assertTrue(com.example.game.model.isTeamPvpFormat("TEAM"))
+        assertTrue(com.example.game.model.isTeamPvpFormat("2V2"))
+        assertTrue(com.example.game.model.isTeamPvpFormat("3V3"))
+        assertTrue(com.example.game.model.isTeamPvpFormat("4V4"))
+        assertFalse(com.example.game.model.isTeamPvpFormat("SOLO"))
+        assertFalse(com.example.game.model.isTeamPvpFormat("1V1"))
+    }
 }
 

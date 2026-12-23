@@ -262,6 +262,9 @@ class OnlineRoomRepository(
                 "memberUids" to room.memberUids.take(4),
                 "displayName" to state.displayName.take(40).ifBlank { "Survivor" },
                 "gender" to state.gender,
+                "selectedCharacter" to state.selectedCharacter.ifBlank {
+                    if (state.gender == "GIRL") "SALMA_SURVIVOR" else "FARES_TACTICAL"
+                },
                 "equippedWeapon" to state.equippedWeapon,
                 "team" to if (state.team == "B") "B" else "A",
                 "x" to state.x.coerceIn(-490.0, 490.0),

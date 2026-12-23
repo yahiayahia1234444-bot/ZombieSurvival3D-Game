@@ -318,4 +318,74 @@ test("squad lobby enforces max 4 players, ready toggle, leader transfer, and kic
 
 });
 
+test("PvP 4v4 supports 8 balanced players, rejects 9th, and reconnects without duplicate", async (t) => {
+  const app = createServerApp({ persist: false, tickIntervalMs: 120, disconnectGraceMs: 1000 });
+  await new Promise((resolve) => app.httpServer.listen(0, "127.0.0.1", resolve));
+  const sockets = [];
+  t.after(async () => {
+    sockets.forEach((s) => { try { s.close(); } catch {} });
+    await app.close();
+  });
+  const wsUrl = `ws://127.0.0.1:${app.httpServer.address().port}`;
+  const tokens = {};
+  for (let i = 1; i <= 9; i++) {
+    const ws = new WebSocket(wsUrl);
+    await new Promise((r) => ws.once("open", r));
+    const authP = waitForMsg(ws, (m) => m.type === "auth_ok");
+    ws.send(JSON.stringify({
+      type: "auth",
+      uid: `pvp4v4_u_${i}`,
+      displayName: `Fighter${i}`,
+      selectedCharacter: i % 2 === 0 ? "CYBER_VANGUARD" : "KAREEM_SWAT",
+    }));
+    const auth = await authP;
+    tokens[i] = auth.sessionToken;
+    sockets.push(ws);
+  }
+
+  const createP = waitForMsg(sockets[0], (m) => m.type === "room_snapshot");
+  sockets[0].send(JSON.stringify({ type: "create_room", region: "eu-west", mode: "PVP", pvpFormat: "4V4", stage: 1 }));
+  const room = await createP;
+  assert.equal(room.maxPlayers, 8);
+  assert.equal(room.pvpFormat, "4V4");
+
+  let lastSnap = room;
+  for (let i = 1; i < 8; i++) {
+    const jP = waitForMsg(sockets[i], (m) => m.type === "room_snapshot" && m.players.length === i + 1);
+    sockets[i].send(JSON.stringify({ type: "join_room", inviteCode: room.inviteCode, name: `Fighter${i + 1}` }));
+    lastSnap = await jP;
+  }
+  assert.equal(lastSnap.players.length, 8);
+  assert.equal(lastSnap.players.filter((p) => p.team === "A").length, 4);
+  assert.equal(lastSnap.players.filter((p) => p.team === "B").length, 4);
+  assert.ok(lastSnap.players.some((p) => p.characterId === "CYBER_VANGUARD"));
+  assert.ok(lastSnap.players.some((p) => p.characterId === "KAREEM_SWAT"));
+
+  // 9th player rejected
+  const fullP = waitForMsg(sockets[8], (m) => m.type === "error");
+  sockets[8].send(JSON.stringify({ type: "join_room", inviteCode: room.inviteCode, name: "Fighter9" }));
+  const fullErr = await fullP;
+  assert.match(fullErr.message, /full/i);
+
+  // Drop player 1 and reconnect within grace window using sessionToken — no duplicate
+  const discP = waitForMsg(sockets[1], (m) => m.type === "player_disconnected" && m.uid === "pvp4v4_u_1");
+  sockets[0].close();
+  await discP;
+
+  const wsRe = new WebSocket(wsUrl);
+  sockets.push(wsRe);
+  await new Promise((r) => wsRe.once("open", r));
+  const reAuthP = waitForMsg(wsRe, (m) => m.type === "auth_ok");
+  wsRe.send(JSON.stringify({ type: "auth", uid: "pvp4v4_u_1", sessionToken: tokens[1] }));
+  const reAuth = await reAuthP;
+  assert.equal(reAuth.uid, "pvp4v4_u_1");
+
+  const reJoinP = waitForMsg(wsRe, (m) => m.type === "room_snapshot");
+  wsRe.send(JSON.stringify({ type: "join_room", inviteCode: room.inviteCode, name: "Fighter1" }));
+  const reSnap = await reJoinP;
+  assert.equal(reSnap.players.length, 8);
+  assert.equal(reSnap.players.filter((p) => p.uid === "pvp4v4_u_1").length, 1);
+  assert.equal(reSnap.players.find((p) => p.uid === "pvp4v4_u_1").connected, true);
+});
+
 

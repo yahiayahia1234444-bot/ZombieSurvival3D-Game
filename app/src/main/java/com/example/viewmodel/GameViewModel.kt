@@ -332,12 +332,13 @@ class GameViewModel(
         if (activeRoom != null) {
             val allStates = _onlineState.value.roomStates
             val myIdx = activeRoom.memberUids.indexOf(currentUserId).coerceAtLeast(0)
-            val myTeam = if (activeRoom.pvpFormat == "TEAM" && myIdx % 2 == 1) "B" else "A"
+            val isTeamFmt = com.example.game.model.isTeamPvpFormat(activeRoom.pvpFormat)
+            val myTeam = if (isTeamFmt && myIdx % 2 == 1) "B" else "A"
 
             if (activeRoom.mode == "PVP") {
                 pvpScoreInc = summary.score.toLong().coerceAtLeast(0L)
                 val opponents = allStates.filter { it.userId != currentUserId }
-                if (activeRoom.pvpFormat == "TEAM") {
+                if (isTeamFmt) {
                     val myTeamScore = summary.score.toLong() + opponents.filter { it.team == myTeam }.sumOf { it.score }
                     val enemyTeamScore = opponents.filter { it.team != myTeam }.sumOf { it.score }
                     val myWon = myTeamScore >= enemyTeamScore && opponents.isNotEmpty()
@@ -1071,7 +1072,7 @@ class GameViewModel(
                 val room = _onlineState.value.activeRoom ?: break
                 val snap = _hudState.value
                 val idx = room.memberUids.indexOf(currentUserId).coerceAtLeast(0)
-                val team = if (room.pvpFormat == "TEAM" && idx % 2 == 1) "B" else "A"
+                val team = if (com.example.game.model.isTeamPvpFormat(room.pvpFormat) && idx % 2 == 1) "B" else "A"
                 repo.syncPlayerState(
                     room,
                     RoomPlayerState(
@@ -1079,6 +1080,7 @@ class GameViewModel(
                         memberUids = room.memberUids,
                         displayName = latestProfile.displayName,
                         gender = latestProfile.selectedGender,
+                        selectedCharacter = latestProfile.selectedCharacter,
                         equippedWeapon = snap.equippedWeapon.name,
                         team = team,
                         x = snap.playerX.toDouble(),

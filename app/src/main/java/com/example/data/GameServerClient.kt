@@ -10,6 +10,8 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 data class FriendSummary(
@@ -47,9 +49,10 @@ data class SquadMemberSummary(
 )
 
 data class ServerConnectionState(
-    val serverUrl: String = "",
+    val serverUrl: String = GameServerClient.DEFAULT_PUBLIC_SERVER_URL,
     val connected: Boolean = false,
     val connecting: Boolean = false,
+    val reconnectAttempt: Int = 0,
     val pingMs: Int = -1,
     val sessionToken: String = "",
     val playerId: String = "",
@@ -66,8 +69,10 @@ data class ServerConnectionState(
     val serverRoomId: String = "",
     val serverRoomHostUid: String = "",
     val serverRoomMode: String = "COOP",
+    val serverRoomPvpFormat: String = "SOLO",
     val serverRoomStage: Int = 1,
     val serverRoomStatus: String = "",
+    val serverRoomMaxPlayers: Int = 4,
     val matchmakingStatus: String = "",
     val matchmakingMode: String = "",
     val regions: List<String> = listOf("eu-west", "us-east", "me-central", "ap-south"),
@@ -77,19 +82,33 @@ data class ServerConnectionState(
 )
 
 /**
- * Real OkHttp WebSocket client for the optional self-hosted Node.js server (`server/index.js`).
- * By default `serverUrl` is empty and multiplayer runs via Firebase Firestore Real-Time.
- * When a user enters or configures a deployed `wss://` endpoint, this client connects directly.
+ * Real OkHttp WebSocket client for the live Node.js multiplayer server (`server/index.js`).
+ * Defaults to the deployed Render endpoint (`wss://zombie-survival-3d-server.onrender.com`)
+ * and performs automatic exponential-backoff reconnection restoring `sessionToken` and room membership.
  */
 class GameServerClient(
     private val onGiftReceived: (kind: String, amount: Int) -> Unit = { _, _ -> },
     private val onPvpDamage: (damage: Int) -> Unit = {}
 ) {
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(8, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
+
+    private val reconnectExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "zs-ws-reconnect").apply { isDaemon = true }
+    }
+    private var reconnectFuture: ScheduledFuture<*>? = null
+    @Volatile private var userRequestedDisconnect = false
+    private var reconnectAttempt = 0
+    private var lastAuthUrl = ""
+    private var lastAuthUid = ""
+    private var lastAuthCharacter = ""
+    private var lastAuthDisplayName = ""
+    private var lastAuthPhotoUrl = ""
+    private var lastAuthProviders: List<String> = emptyList()
+    private var lastWeaponId = "RED9"
 
     private var webSocket: WebSocket? = null
     private var lastPingSentMs: Long = 0L
@@ -114,7 +133,7 @@ class GameServerClient(
         photoUrl: String = "",
         providers: List<String> = emptyList()
     ) {
-        val url = rawUrl.trim()
+        val url = rawUrl.trim().ifBlank { DEFAULT_PUBLIC_SERVER_URL }
         if (!isValidServerUrl(url)) {
             _state.value = _state.value.copy(
                 connected = false,
@@ -123,11 +142,41 @@ class GameServerClient(
             )
             return
         }
-        disconnect()
-        _state.value = _state.value.copy(serverUrl = url, connecting = true, lastError = null)
+        lastAuthUrl = url
+        lastAuthUid = uid
+        lastAuthCharacter = selectedCharacter
+        lastAuthDisplayName = displayName
+        lastAuthPhotoUrl = photoUrl
+        lastAuthProviders = providers
+        userRequestedDisconnect = false
+        reconnectAttempt = 0
+        cancelScheduledReconnect()
+        openSocket(url, uid, selectedCharacter, displayName, photoUrl, providers, preserveRoom = false)
+    }
+
+    private fun openSocket(
+        url: String,
+        uid: String,
+        selectedCharacter: String,
+        displayName: String,
+        photoUrl: String,
+        providers: List<String>,
+        preserveRoom: Boolean
+    ) {
+        webSocket?.close(1000, "Replacing socket")
+        webSocket = null
+        val savedInvite = if (preserveRoom) _state.value.activeInviteCode else ""
+        _state.value = _state.value.copy(
+            serverUrl = url,
+            connecting = true,
+            reconnectAttempt = reconnectAttempt,
+            activeInviteCode = if (preserveRoom) savedInvite else _state.value.activeInviteCode,
+            lastError = null
+        )
         val request = Request.Builder().url(url).build()
         webSocket = httpClient.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (webSocket !== this@GameServerClient.webSocket) return
                 val authMsg = JSONObject().apply {
                     put("type", "auth")
                     put("uid", uid)
@@ -143,27 +192,73 @@ class GameServerClient(
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
+                if (webSocket !== this@GameServerClient.webSocket) return
                 handleMessage(text)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                if (webSocket !== this@GameServerClient.webSocket) return
                 _state.value = _state.value.copy(
                     connected = false,
                     connecting = false,
                     lastError = t.localizedMessage ?: "Connection failed"
                 )
+                scheduleReconnectIfNeeded()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                if (webSocket !== this@GameServerClient.webSocket) return
                 _state.value = _state.value.copy(connected = false, connecting = false)
+                if (code != 1000) {
+                    scheduleReconnectIfNeeded()
+                }
             }
         })
     }
 
+    private fun scheduleReconnectIfNeeded() {
+        if (userRequestedDisconnect || lastAuthUrl.isBlank() || lastAuthUid.isBlank()) return
+        if (reconnectAttempt >= MAX_RECONNECT_ATTEMPTS) {
+            _state.value = _state.value.copy(reconnectAttempt = 0)
+            return
+        }
+        val delayMs = BACKOFF_DELAYS_MS[reconnectAttempt.coerceAtMost(BACKOFF_DELAYS_MS.lastIndex)]
+        reconnectAttempt += 1
+        _state.value = _state.value.copy(reconnectAttempt = reconnectAttempt)
+        cancelScheduledReconnect()
+        reconnectFuture = reconnectExecutor.schedule({
+            if (!userRequestedDisconnect && !_state.value.connected) {
+                openSocket(
+                    lastAuthUrl,
+                    lastAuthUid,
+                    lastAuthCharacter,
+                    lastAuthDisplayName,
+                    lastAuthPhotoUrl,
+                    lastAuthProviders,
+                    preserveRoom = true
+                )
+            }
+        }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun cancelScheduledReconnect() {
+        reconnectFuture?.cancel(false)
+        reconnectFuture = null
+    }
+
     fun disconnect() {
+        userRequestedDisconnect = true
+        reconnectAttempt = 0
+        cancelScheduledReconnect()
         webSocket?.close(1000, "User disconnect")
         webSocket = null
-        _state.value = _state.value.copy(connected = false, connecting = false, activeInviteCode = "", pingMs = -1)
+        _state.value = _state.value.copy(
+            connected = false,
+            connecting = false,
+            reconnectAttempt = 0,
+            activeInviteCode = "",
+            pingMs = -1
+        )
     }
 
     fun sendPing() {
@@ -222,12 +317,21 @@ class GameServerClient(
         )
     }
 
-    fun requestMatchmake(mode: String, stage: Int, weaponId: String, name: String, cancel: Boolean = false) {
+    fun requestMatchmake(
+        mode: String,
+        stage: Int,
+        weaponId: String,
+        name: String,
+        cancel: Boolean = false,
+        pvpFormat: String = "SOLO"
+    ) {
         if (!_state.value.connected) return
+        lastWeaponId = weaponId
         sendJson(
             JSONObject()
                 .put("type", "matchmake")
                 .put("mode", mode)
+                .put("pvpFormat", pvpFormat)
                 .put("region", _state.value.selectedRegion)
                 .put("stage", stage)
                 .put("weaponId", weaponId)
@@ -340,9 +444,13 @@ class GameServerClient(
                 }
                 val providersArr = msg.optJSONArray("authProviders") ?: JSONArray()
                 val providers = (0 until providersArr.length()).mapNotNull { providersArr.optString(it).takeIf(String::isNotBlank) }
+                val wasReconnecting = reconnectAttempt > 0
+                val inviteToRejoin = _state.value.activeInviteCode
+                reconnectAttempt = 0
                 _state.value = _state.value.copy(
                     connected = true,
                     connecting = false,
+                    reconnectAttempt = 0,
                     sessionToken = msg.optString("sessionToken"),
                     playerId = msg.optString("playerId", _state.value.playerId),
                     photoUrl = msg.optString("photoUrl", _state.value.photoUrl),
@@ -356,6 +464,9 @@ class GameServerClient(
                     regions = regions,
                     lastError = null
                 )
+                if (wasReconnecting && inviteToRejoin.isNotBlank()) {
+                    joinByInviteCode(inviteToRejoin, lastWeaponId, lastAuthDisplayName.ifBlank { "Survivor" })
+                }
             }
             "account_linked" -> {
                 val providersArr = msg.optJSONArray("authProviders") ?: JSONArray()
@@ -415,8 +526,10 @@ class GameServerClient(
                     serverRoomId = msg.optString("roomId", _state.value.serverRoomId),
                     serverRoomHostUid = msg.optString("hostUid", _state.value.serverRoomHostUid),
                     serverRoomMode = msg.optString("mode", _state.value.serverRoomMode),
+                    serverRoomPvpFormat = msg.optString("pvpFormat", _state.value.serverRoomPvpFormat),
                     serverRoomStage = msg.optInt("stage", _state.value.serverRoomStage),
                     serverRoomStatus = msg.optString("status", _state.value.serverRoomStatus),
+                    serverRoomMaxPlayers = msg.optInt("maxPlayers", _state.value.serverRoomMaxPlayers),
                     activeInviteCode = msg.optString("inviteCode", _state.value.activeInviteCode),
                     selectedRegion = msg.optString("region", _state.value.selectedRegion),
                     squadMembers = parseSquadMembers(msg.optJSONArray("players")),
@@ -512,6 +625,13 @@ class GameServerClient(
 
     fun release() {
         disconnect()
+        reconnectExecutor.shutdownNow()
         httpClient.dispatcher.executorService.shutdown()
+    }
+
+    companion object {
+        const val DEFAULT_PUBLIC_SERVER_URL = "wss://zombie-survival-3d-server.onrender.com"
+        private const val MAX_RECONNECT_ATTEMPTS = 5
+        private val BACKOFF_DELAYS_MS = longArrayOf(2000L, 4000L, 8000L, 15000L, 15000L)
     }
 }

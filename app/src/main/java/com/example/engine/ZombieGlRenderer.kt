@@ -621,12 +621,18 @@ class ZombieGlRenderer(
             }
             remoteWalkPhases[rp.userId] = phase
             val g = enumValues<SurvivorGender>().firstOrNull { it.name == rp.gender } ?: SurvivorGender.BOY
+            val remotePreset = CharacterPreset.fromName(rp.selectedCharacter, g)
             val w = enumValues<WeaponId>().firstOrNull { it.name == rp.equippedWeapon } ?: WeaponId.RED9
-            val isEnemy = sim.isPvpMode && (sim.pvpFormat != "TEAM" || rp.team != sim.localTeam)
+            val isEnemy = sim.isPvpMode && (!com.example.game.model.isTeamPvpFormat(sim.pvpFormat) || rp.team != sim.localTeam)
             val tint = if (isEnemy) floatArrayOf(0.96f, 0.28f, 0.25f) else floatArrayOf(0.14f, 0.84f, 0.96f)
             if (rp.alive && rp.hp > 0) {
                 val dist = Math3D.dist2D(sim.playerX, sim.playerZ, rpx, rpz)
-                drawSculptedSurvivor(rpx, rp.y.toFloat(), rpz, rp.yaw.toFloat(), g, w, phase, 0f, false, dist < 38f && tier != GraphicsTier.SMOOTH, tint)
+                drawSculptedSurvivor(
+                    x = rpx, y = rp.y.toFloat(), z = rpz, yaw = rp.yaw.toFloat(),
+                    gender = g, weapon = w, walkPhase = phase, recoil = 0f,
+                    muzzleFlash = false, highLod = dist < 38f && tier != GraphicsTier.SMOOTH,
+                    teamTint = tint, preset = remotePreset
+                )
                 val barY = rp.y.toFloat() + 2.55f
                 val hpFrac = (rp.hp.toFloat() / rp.maxHp.coerceAtLeast(1).toFloat()).coerceIn(0f, 1f)
                 GLES20.glUniform1f(uEmissiveMode, 1f)

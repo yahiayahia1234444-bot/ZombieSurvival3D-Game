@@ -115,6 +115,7 @@ service cloud.firestore {
              data.memberUids[0] is string &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
              isValidGender(data.gender) &&
+             (!('selectedCharacter' in data) || isValidCharacter(data.selectedCharacter)) &&
              isValidWeapon(data.equippedWeapon) &&
              data.team in ['A', 'B'] &&
              data.x is number && data.x >= -600 && data.x <= 600 &&
@@ -276,9 +277,9 @@ service cloud.firestore {
                            'alive', 'updatedAt'
                          ]) &&
                          incoming().keys().hasOnly([
-                           'userId', 'memberUids', 'displayName', 'gender', 'equippedWeapon',
-                           'team', 'x', 'y', 'z', 'yaw', 'hp', 'maxHp', 'score', 'kills',
-                           'alive', 'updatedAt'
+                           'userId', 'memberUids', 'displayName', 'gender', 'selectedCharacter',
+                           'equippedWeapon', 'team', 'x', 'y', 'z', 'yaw', 'hp', 'maxHp', 'score',
+                           'kills', 'alive', 'updatedAt'
                          ]);
 
         allow update: if isSignedIn() &&
@@ -288,9 +289,9 @@ service cloud.firestore {
                          incoming().userId == existing().userId && (
                            (request.auth.uid == playerId &&
                             incoming().diff(existing()).affectedKeys().hasOnly([
-                              'memberUids', 'displayName', 'gender', 'equippedWeapon',
-                              'team', 'x', 'y', 'z', 'yaw', 'hp', 'maxHp', 'score',
-                              'kills', 'alive', 'updatedAt'
+                              'memberUids', 'displayName', 'gender', 'selectedCharacter',
+                              'equippedWeapon', 'team', 'x', 'y', 'z', 'yaw', 'hp', 'maxHp',
+                              'score', 'kills', 'alive', 'updatedAt'
                             ])) ||
                            (request.auth.uid in existing().memberUids &&
                             incoming().diff(existing()).affectedKeys().hasOnly([

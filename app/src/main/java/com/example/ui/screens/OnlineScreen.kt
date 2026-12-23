@@ -63,6 +63,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.GameServerClient
 import com.example.game.model.AppLanguage
 import com.example.game.model.CharacterPreset
 import com.example.game.model.OnlineRoom
@@ -111,8 +112,10 @@ fun OnlineScreen(
     val isAr = lang == AppLanguage.AR
     val clipboard = LocalClipboardManager.current
     var selectedMode by remember { mutableStateOf("COOP") }
-    var selectedPvpFormat by remember { mutableStateOf("SOLO") }
-    var serverUrlInput by remember { mutableStateOf(onlineState.serverState.serverUrl) }
+    var selectedPvpFormat by remember { mutableStateOf("1V1") }
+    var serverUrlInput by remember {
+        mutableStateOf(onlineState.serverState.serverUrl.ifBlank { GameServerClient.DEFAULT_PUBLIC_SERVER_URL })
+    }
     var friendCodeInput by remember { mutableStateOf("") }
     var inviteCodeInput by remember { mutableStateOf("") }
     var copiedId by remember { mutableStateOf(false) }
@@ -494,18 +497,27 @@ fun OnlineScreen(
                                 )
                             }
                             if (selectedMode == "PVP") {
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilterChip(
-                                        selected = selectedPvpFormat == "SOLO",
-                                        onClick = { selectedPvpFormat = "SOLO" },
-                                        label = { Text(if (isAr) "1 ضد 1 (بدون زومبي)" else "1v1 (No Zombies)") }
-                                    )
-                                    FilterChip(
-                                        selected = selectedPvpFormat == "TEAM",
-                                        onClick = { selectedPvpFormat = "TEAM" },
-                                        label = { Text(if (isAr) "جماعي" else "Team") }
-                                    )
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    listOf(
+                                        "1V1" to (if (isAr) "1v1" else "1v1"),
+                                        "2V2" to (if (isAr) "2v2" else "2v2"),
+                                        "3V3" to (if (isAr) "3v3*" else "3v3*"),
+                                        "4V4" to (if (isAr) "4v4*" else "4v4*")
+                                    ).forEach { (fmt, label) ->
+                                        FilterChip(
+                                            selected = selectedPvpFormat == fmt,
+                                            onClick = { selectedPvpFormat = fmt },
+                                            label = { Text(label) },
+                                            modifier = Modifier.testTag("pvp_format_${fmt.lowercase()}")
+                                        )
+                                    }
                                 }
+                                Text(
+                                    if (isAr) "* صيغ 3v3 و4v4 تعمل على خادم WebSocket المخصص (wss://) حتى 8 لاعبين بدون زومبي."
+                                    else "* 3v3 & 4v4 run on the dedicated wss:// server (up to 8 players, zero zombies).",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = SignalCyan
+                                )
                             }
                             Text(
                                 if (isAr) "تجهيزك الحالي (خانتان كحد أقصى): ${profile.weaponEnum().nameAr}"
@@ -514,8 +526,16 @@ fun OnlineScreen(
                                 color = HazardAmber
                             )
                             Button(
-                                onClick = { onCreateRoom(selectedMode, selectedPvpFormat, profile.highestStage.toInt()) },
-                                enabled = onlineState.connected && !offlineMode,
+                                onClick = {
+                                    val needsDedicated = selectedMode == "PVP" && (selectedPvpFormat == "3V3" || selectedPvpFormat == "4V4")
+                                    if (needsDedicated && srv.connected) {
+                                        onCreateServerRoom(selectedMode, selectedPvpFormat, 1)
+                                    } else {
+                                        val cloudFmt = if (selectedPvpFormat == "1V1" || selectedPvpFormat == "SOLO") "SOLO" else "TEAM"
+                                        onCreateRoom(selectedMode, cloudFmt, profile.highestStage.toInt())
+                                    }
+                                },
+                                enabled = (onlineState.connected && !offlineMode) || (srv.connected && selectedMode == "PVP" && (selectedPvpFormat == "3V3" || selectedPvpFormat == "4V4")),
                                 colors = ButtonDefaults.buttonColors(containerColor = EmeraldBio, contentColor = ObsidianNight),
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -576,21 +596,32 @@ fun OnlineScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            if (srv.connected) {
-                                if (isAr) "متصل • بنغ: ${srv.pingMs}ms • كود الصديق: ${srv.friendCode}"
-                                else "Connected • Ping: ${srv.pingMs}ms • Friend Code: ${srv.friendCode}"
-                            } else {
-                                srv.lastError ?: if (isAr) "أدخل رابط خادم wss:// من Render/Fly.io أو استمر على Firestore Live"
-                                else "Enter a deployed wss:// URL (Render/Fly.io) or use Firestore Live"
+                            when {
+                                srv.connected -> {
+                                    if (isAr) "متصل بالخادم المنشور • بنغ: ${srv.pingMs}ms • كود الصديق: ${srv.friendCode}"
+                                    else "Connected to live server • Ping: ${srv.pingMs}ms • Friend Code: ${srv.friendCode}"
+                                }
+                                srv.reconnectAttempt > 0 -> {
+                                    if (isAr) "جاري إعادة الاتصال تلقائياً (محاولة ${srv.reconnectAttempt}/5)..."
+                                    else "Auto-reconnecting (attempt ${srv.reconnectAttempt}/5)..."
+                                }
+                                else -> {
+                                    srv.lastError ?: if (isAr) "متجهز للاتصال بخادم Render المنشور (wss://)"
+                                    else "Ready to connect to live Render server (wss://)"
+                                }
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (srv.connected) EmeraldBio else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = when {
+                                srv.connected -> EmeraldBio
+                                srv.reconnectAttempt > 0 -> HazardAmber
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                         )
                         OutlinedTextField(
                             value = serverUrlInput,
                             onValueChange = { serverUrlInput = it },
                             singleLine = true,
-                            label = { Text("wss://your-server.example") },
+                            label = { Text("wss://zombie-survival-3d-server.onrender.com") },
                             modifier = Modifier.fillMaxWidth().testTag("server_url_input")
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
