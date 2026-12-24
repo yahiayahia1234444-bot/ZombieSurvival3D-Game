@@ -37,11 +37,11 @@ enum class GraphicsTier(
     val cloudFallback: GraphicsQuality
 ) {
     ULTRA(
-        orderIndex = 1,
-        nameAr = "قوي جداً",
+        orderIndex = 4,
+        nameAr = "فائقة",
         nameEn = "Ultra",
-        subtitleAr = "خامات 1024px وظلال وانعكاسات ومدى رؤية كامل",
-        subtitleEn = "1024px textures, full reflections & max draw distance",
+        subtitleAr = "خامات 1024px وظلال متقدمة وانعكاسات ومدى رؤية كامل",
+        subtitleEn = "1024px textures, advanced shadows, reflections & max view",
         renderScale = 1.0f,
         textureSize = 1024,
         useMipmaps = true,
@@ -58,10 +58,10 @@ enum class GraphicsTier(
         cloudFallback = GraphicsQuality.MEDIUM
     ),
     SMOOTH(
-        orderIndex = 2,
-        nameAr = "ناعم",
-        nameEn = "Smooth",
-        subtitleAr = "خامات 128px وأداء سريع (72% دقة)",
+        orderIndex = 1,
+        nameAr = "منخفضة",
+        nameEn = "Low",
+        subtitleAr = "خامات 128px وأداء سريع للأجهزة الاقتصادية (72% دقة)",
         subtitleEn = "Fast mode with 128px textures (72% res)",
         renderScale = 0.72f,
         textureSize = 128,
@@ -79,9 +79,9 @@ enum class GraphicsTier(
         cloudFallback = GraphicsQuality.LOW
     ),
     STANDARD(
-        orderIndex = 3,
-        nameAr = "قياسي",
-        nameEn = "Standard",
+        orderIndex = 2,
+        nameAr = "متوسطة",
+        nameEn = "Medium",
         subtitleAr = "متوازن بخامات 256px وظلال ناعمة (88% دقة)",
         subtitleEn = "Balanced 256px textures & soft shadows (88% res)",
         renderScale = 0.88f,
@@ -100,8 +100,8 @@ enum class GraphicsTier(
         cloudFallback = GraphicsQuality.MEDIUM
     ),
     HIGH(
-        orderIndex = 4,
-        nameAr = "مرتفع",
+        orderIndex = 3,
+        nameAr = "عالية",
         nameEn = "High",
         subtitleAr = "دقة كاملة 100% وخامات 512px وظلال واضحة",
         subtitleEn = "Native 100% res, 512px textures & sharp shadows",
@@ -125,7 +125,7 @@ enum class GraphicsTier(
     fun subtitle(lang: AppLanguage): String = if (lang == AppLanguage.AR) subtitleAr else subtitleEn
 
     companion object {
-        val displayOrder: List<GraphicsTier> = listOf(ULTRA, SMOOTH, STANDARD, HIGH)
+        val displayOrder: List<GraphicsTier> = listOf(SMOOTH, STANDARD, HIGH, ULTRA)
         fun fromName(raw: String?): GraphicsTier = entries.firstOrNull { it.name == raw } ?: STANDARD
     }
 }

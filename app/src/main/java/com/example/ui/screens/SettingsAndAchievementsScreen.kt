@@ -1,5 +1,12 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,7 +31,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
@@ -51,12 +61,19 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.data.CrashDiagnostics
 import com.example.data.onFacebookSignInClicked
+import java.io.File
+import java.io.FileOutputStream
 import com.example.game.model.AppLanguage
 import com.example.game.model.ControlAndGraphicsSettings
 import com.example.game.model.DeviceCapabilities
@@ -102,6 +119,29 @@ fun SettingsAndAchievementsScreen(
     var linkError by remember { mutableStateOf<String?>(null) }
     val fbLinked = profile.authProviders.contains("facebook.com") || profile.facebookId.isNotBlank()
     val googleLinked = profile.authProviders.contains("google.com")
+
+    val refImageFile = remember(context) { File(context.filesDir, "reference_avatar.jpg") }
+    var refBitmap by remember { mutableStateOf(loadReferenceBitmap(refImageFile)) }
+    var refImageStatus by remember { mutableStateOf<String?>(null) }
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val saved = saveReferenceBitmap(context, uri, refImageFile)
+            if (saved != null) {
+                refBitmap = saved
+                refImageStatus = if (isAr) "تم حفظ الصورة المرجعية محلياً." else "Reference image saved locally."
+            } else {
+                refImageStatus = if (isAr) "تعذر قراءة الصورة المختارة." else "Could not decode selected image."
+            }
+        }
+    }
+
+    var showCrashLogs by remember { mutableStateOf(false) }
+    var diagRefreshKey by remember { mutableStateOf(0) }
+    val diagLogs = remember(diagRefreshKey, showCrashLogs) { CrashDiagnostics.readRecentLogs(4000) }
+    val diagCount = remember(diagRefreshKey) { CrashDiagnostics.logCount() }
+    val ramSummary = remember(diagRefreshKey, showCrashLogs) { CrashDiagnostics.memorySummary() }
 
     Row(
         modifier = Modifier
@@ -668,6 +708,153 @@ fun SettingsAndAchievementsScreen(
                 }
             }
 
+            // Reference Photo Import (Zero-Permission Android Photo Picker)
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, SignalCyan.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.Image, null, tint = SignalCyan, modifier = Modifier.size(18.dp))
+                            Text(
+                                if (isAr) "صورة مرجعية للشخصية (Photo Picker)" else "Character Reference Photo",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (refBitmap != null) {
+                            Image(
+                                bitmap = refBitmap!!.asImageBitmap(),
+                                contentDescription = if (isAr) "الصورة المرجعية المحفوظة" else "Saved reference portrait",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(110.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(1.dp, EmeraldBio, RoundedCornerShape(10.dp))
+                            )
+                        }
+                        Text(
+                            if (isAr) "صورة مرجعية ثنائية الأبعاد فقط بدون صلاحيات تخزين (لا تتحول تلقائياً إلى مجسم 3D داخل الهاتف)."
+                            else "Zero-permission 2D reference image only (does not auto-generate a 3D mesh on device).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (refImageStatus != null) {
+                            Text(refImageStatus ?: "", style = MaterialTheme.typography.labelSmall, color = EmeraldBio)
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = {
+                                    photoPickerLauncher.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = SignalCyan, contentColor = ObsidianNight),
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("pick_reference_photo_button")
+                            ) {
+                                Icon(Icons.Default.Image, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(if (isAr) "اختيار صورة" else "Choose Photo", style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (refBitmap != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        runCatching { if (refImageFile.exists()) refImageFile.delete() }
+                                        refBitmap = null
+                                        refImageStatus = if (isAr) "تم حذف الصورة." else "Photo removed."
+                                    },
+                                    modifier = Modifier.height(48.dp).testTag("remove_reference_photo_button")
+                                ) {
+                                    Icon(Icons.Default.Delete, null, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Crash Diagnostics & Memory Monitor
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, HazardAmber.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Icon(Icons.Default.BugReport, null, tint = HazardAmber, modifier = Modifier.size(18.dp))
+                            Text(
+                                if (isAr) "التشخيص وسجل الأعطال" else "Diagnostics & Crash Logs",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Text(
+                            "$ramSummary • " + (if (isAr) "أخطاء مسجلة: $diagCount" else "Recorded errors: $diagCount"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = EmeraldBio
+                        )
+                        Text(
+                            if (isAr) "آخر إجراء: ${CrashDiagnostics.lastActionSnapshot()} • مرحلة: ${CrashDiagnostics.lastStageSnapshot()}"
+                            else "Last action: ${CrashDiagnostics.lastActionSnapshot()} • Stage: ${CrashDiagnostics.lastStageSnapshot()}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = {
+                                    diagRefreshKey++
+                                    showCrashLogs = !showCrashLogs
+                                },
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("toggle_crash_logs_button")
+                            ) {
+                                Text(
+                                    if (showCrashLogs) (if (isAr) "إخفاء السجل" else "Hide Logs")
+                                    else (if (isAr) "عرض السجل" else "View Logs"),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    CrashDiagnostics.clearLogs()
+                                    diagRefreshKey++
+                                },
+                                modifier = Modifier.height(48.dp).testTag("clear_crash_logs_button")
+                            ) {
+                                Icon(Icons.Default.Delete, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text(if (isAr) "مسح" else "Clear", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        if (showCrashLogs) {
+                            Surface(
+                                color = ObsidianNight,
+                                shape = RoundedCornerShape(8.dp),
+                                modifier = Modifier.fillMaxWidth().border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(8.dp))
+                            ) {
+                                Text(
+                                    text = diagLogs.ifBlank {
+                                        if (isAr) "لا توجد أعطال مسجلة." else "No crashes recorded."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(8.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 Text(
                     if (isAr) "الإنجازات (${profile.achievements.size}/${GameCatalog.achievements.size})"
@@ -730,3 +917,36 @@ private fun SettingSliderRow(
         )
     }
 }
+
+private fun loadReferenceBitmap(file: File): Bitmap? {
+    if (!file.exists()) return null
+    return try {
+        BitmapFactory.decodeFile(file.absolutePath)
+    } catch (_: Throwable) {
+        null
+    }
+}
+
+private fun saveReferenceBitmap(context: android.content.Context, uri: Uri, dest: File): Bitmap? {
+    return try {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+        var sample = 1
+        while (maxDim / sample > 512) sample *= 2
+        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bmp = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return null
+        FileOutputStream(dest).use { out ->
+            bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        }
+        bmp
+    } catch (t: Throwable) {
+        CrashDiagnostics.recordError("REF_IMAGE_IMPORT", t)
+        null
+    }
+}
+

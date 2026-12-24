@@ -385,6 +385,7 @@ class ZombieGlRenderer(
         }
 
         sim.step(dt)
+        val frame = sim.captureRenderSnapshot()
 
         fpsCount++
         fpsTimer += dt
@@ -400,7 +401,8 @@ class ZombieGlRenderer(
             onHudTick(sim.snapshot(currentFps))
         }
 
-        // Bind offscreen scaled FBO when renderScale < 1.0, otherwise draw directly at native resolution
+        try {
+            // Bind offscreen scaled FBO when renderScale < 1.0, otherwise draw directly at native resolution
         val useFbo = fboId != 0 && targetScale < 0.99f
         if (useFbo) {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, fboId)
@@ -596,8 +598,8 @@ class ZombieGlRenderer(
             GLES20.glUniform1f(uEmissiveMode, 1f)
             GLES20.glUniform1f(uAlpha, if (effShadow >= 2) 0.88f else 0.56f)
             drawGroundShadow(sim.playerX, sim.playerZ, 1.35f, effShadow)
-            sim.zombies.forEach { z -> drawGroundShadow(z.x, z.z, 1.35f * z.scale, effShadow) }
-            sim.remotePlayers.forEach { rp ->
+            frame.zombies.forEach { z -> drawGroundShadow(z.x, z.z, 1.35f * z.scale, effShadow) }
+            frame.remotePlayers.forEach { rp ->
                 if (rp.alive && rp.hp > 0) drawGroundShadow(rp.x.toFloat(), rp.z.toFloat(), 1.35f, effShadow)
             }
             GLES20.glDepthMask(true)
@@ -627,7 +629,7 @@ class ZombieGlRenderer(
         )
 
         // Draw remote online Co-op / PvP players
-        sim.remotePlayers.forEach { rp ->
+        frame.remotePlayers.forEach { rp ->
             val rpx = rp.x.toFloat(); val rpz = rp.z.toFloat()
             val prev = remoteLastPos[rp.userId]
             val moved = if (prev != null) Math3D.dist2D(prev.first, prev.second, rpx, rpz) else 0f
@@ -668,7 +670,7 @@ class ZombieGlRenderer(
         val aimLenXZ = sqrt(aimDirX * aimDirX + aimDirZ * aimDirZ).coerceAtLeast(0.001f)
         val fwdX = aimDirX / aimLenXZ
         val fwdZ = aimDirZ / aimLenXZ
-        sim.zombies.forEach { z ->
+        frame.zombies.forEach { z ->
             val dx = z.x - smoothCamX
             val dz = z.z - smoothCamZ
             val d = Math3D.dist2D(sim.playerX, sim.playerZ, z.x, z.z)
@@ -683,7 +685,7 @@ class ZombieGlRenderer(
         }
 
         // Draw fallen zombies collapsing backward onto ground
-        sim.fallenZombies.forEach { fz ->
+        frame.fallenZombies.forEach { fz ->
             val progress = (1f - (fz.life / fz.maxLife)).coerceIn(0f, 1f)
             val fallAngle = -progress * 88f
             val sinkY = if (progress > 0.72f) -(progress - 0.72f) * 1.2f else 0f
@@ -693,7 +695,7 @@ class ZombieGlRenderer(
         // Emissive 3D sloped tracers, loot, projectiles, explosions & weather particles
         bindTexture(textures.whiteTex)
         GLES20.glUniform1f(uEmissiveMode, 1f)
-        sim.tracers.forEach { tr ->
+        frame.tracers.forEach { tr ->
             val dx = tr.x1 - tr.x0
             val dy = tr.y1 - tr.y0
             val dz = tr.z1 - tr.z0
@@ -716,9 +718,9 @@ class ZombieGlRenderer(
         bindTexture(textures.metalTex)
         GLES20.glUniform1f(uSpecStrength, specOn)
         GLES20.glUniform1f(uReflectStrength, reflOn * 0.5f)
-        sim.lootItems.forEach { l -> drawLoot3D(l) }
+        frame.lootItems.forEach { l -> drawLoot3D(l) }
 
-        sim.projectiles.forEach { pr ->
+        frame.projectiles.forEach { pr ->
             val pYaw = Math.toDegrees(atan2(pr.vx.toDouble(), pr.vz.toDouble())).toFloat()
             if (pr.isEnemyAcid) {
                 GLES20.glUniform1f(uEmissiveMode, 1f)
@@ -744,7 +746,7 @@ class ZombieGlRenderer(
 
         GLES20.glUniform1f(uEmissiveMode, 1f)
         bindTexture(textures.whiteTex)
-        sim.effects.forEach { ef ->
+        frame.effects.forEach { ef ->
             val progress = 1f - (ef.life / ef.maxLife).coerceIn(0f, 1f)
             val s = Math3D.lerp(0.35f, ef.maxScale, progress)
             drawBeaconRing(ef.x, ef.y, ef.z, s, ef.colorR, ef.colorG, ef.colorB)
@@ -771,6 +773,10 @@ class ZombieGlRenderer(
             GLES20.glVertexAttribPointer(bUv, 2, GLES20.GL_FLOAT, false, 16, blitQuad)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 6)
             GLES20.glEnable(GLES20.GL_DEPTH_TEST)
+        }
+        } catch (t: Throwable) {
+            com.example.data.CrashDiagnostics.recordError("GL_DRAW_FRAME", t, "stage=${sim.stageNumber}")
+            runCatching { GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0) }
         }
     }
 

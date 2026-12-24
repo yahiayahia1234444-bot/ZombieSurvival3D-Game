@@ -65,4 +65,220 @@ class ExampleRobolectricTest {
     val context = ApplicationProvider.getApplicationContext<Context>()
     assertFalse("Expected unconfigured Meta App ID / Client Token to return false safely", isFacebookConfigured(context))
   }
+
+  @Test
+  fun `localSaveStore persists purchases synchronously and merge preserves unsynced purchases`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val store1 = com.example.data.LocalSaveStore(context)
+    val purchased = com.example.game.model.PlayerProfile(
+      userId = "test_buyer_uid",
+      playerId = "ZS-TEST9999",
+      cash = 240L,
+      gems = 5L,
+      ownedWeapons = listOf("RED9", "SHOTGUN"),
+      ownedEquipment = listOf("SWAT_HELMET"),
+      equippedHelmet = "SWAT_HELMET",
+      equippedWeapon = "SHOTGUN",
+      primaryWeaponSlot = "SHOTGUN",
+      secondaryWeaponSlot = "RED9",
+      activeSlot = 1,
+      weaponUpgrades = mapOf("SHOTGUN" to mapOf("DAMAGE" to 3L, "RELOAD" to 2L, "CAPACITY" to 1L, "FIRERATE" to 1L)),
+      backpackTier = 2L,
+      medkits = 4L,
+      grenades = 3L,
+      ammoReserve = mapOf("RED9" to 84L, "SHOTGUN" to 40L),
+      scrap = 12L
+    )
+    store1.save(purchased, pendingSync = true)
+
+    // Fresh store instance simulating app restart
+    val store2 = com.example.data.LocalSaveStore(context)
+    val loaded = store2.load("test_buyer_uid")
+    assertNotNull(loaded)
+    assertTrue(store2.hasPendingSync("test_buyer_uid"))
+    assertEquals(240L, loaded!!.cash)
+    assertTrue(loaded.ownedWeapons.contains("SHOTGUN"))
+    assertTrue(loaded.ownedEquipment.contains("SWAT_HELMET"))
+    assertEquals("SWAT_HELMET", loaded.equippedHelmet)
+    assertEquals("SHOTGUN", loaded.equippedWeapon)
+    assertEquals(2L, loaded.backpackTier)
+    assertEquals(3L, loaded.weaponUpgrades["SHOTGUN"]?.get("DAMAGE"))
+    assertEquals(40L, loaded.ammoReserve["SHOTGUN"])
+
+    // Stale cloud snapshot arriving before sync completes MUST NOT wipe purchase or resurrect spent cash
+    val staleCloud = com.example.game.model.PlayerProfile(
+      userId = "test_buyer_uid",
+      playerId = "ZS-TEST9999",
+      cash = 990L,
+      gems = 8L,
+      ownedWeapons = listOf("RED9"),
+      ownedEquipment = emptyList(),
+      equippedWeapon = "RED9",
+      primaryWeaponSlot = "RED9",
+      backpackTier = 1L,
+      medkits = 3L,
+      ammoReserve = mapOf("RED9" to 84L)
+    )
+    val merged = com.example.data.LocalSaveStore.mergeOfflineAndCloud(
+      local = loaded,
+      cloud = staleCloud,
+      preferLocalBalances = true
+    )
+    assertEquals("Must keep local post-purchase cash", 240L, merged.cash)
+    assertTrue("Must keep purchased SHOTGUN", merged.ownedWeapons.contains("SHOTGUN"))
+    assertTrue("Must keep purchased SWAT_HELMET", merged.ownedEquipment.contains("SWAT_HELMET"))
+    assertEquals("SWAT_HELMET", merged.equippedHelmet)
+    assertEquals("SHOTGUN", merged.equippedWeapon)
+    assertEquals(2L, merged.backpackTier)
+    assertEquals(40L, merged.ammoReserve["SHOTGUN"])
+    assertEquals(4L, merged.medkits)
+  }
+
+  @Test
+  fun `graphics tiers expose Low Medium High Ultra in ascending order`() {
+    val labels = com.example.game.model.GraphicsTier.displayOrder.map { it.nameEn }
+    assertEquals(listOf("Low", "Medium", "High", "Ultra"), labels)
+  }
+
+  @Test
+  fun `all 10 showcase biomes build non-empty 3D landmark geometry`() {
+    val zones = listOf(
+      com.example.game.model.ZoneId.ABANDONED_CITY,
+      com.example.game.model.ZoneId.INFECTED_VILLAGE,
+      com.example.game.model.ZoneId.DARK_FOREST,
+      com.example.game.model.ZoneId.MILITARY_BASE,
+      com.example.game.model.ZoneId.ABANDONED_HOSPITAL,
+      com.example.game.model.ZoneId.INDUSTRIAL_ZONE,
+      com.example.game.model.ZoneId.SCORCHED_DESERT,
+      com.example.game.model.ZoneId.COASTAL_DOCKS,
+      com.example.game.model.ZoneId.SNOW_MOUNTAINS,
+      com.example.game.model.ZoneId.ABANDONED_MALL
+    )
+    zones.forEach { zone ->
+      val ground = com.example.engine.MeshBuilder(8192)
+      val road = com.example.engine.MeshBuilder(8192)
+      val concrete = com.example.engine.MeshBuilder(16384)
+      val metal = com.example.engine.MeshBuilder(16384)
+      val bark = com.example.engine.MeshBuilder(8192)
+      val foliage = com.example.engine.MeshBuilder(8192)
+      val emissive = com.example.engine.MeshBuilder(8192)
+      val obstacles = mutableListOf<com.example.engine.AabbObstacle>()
+      com.example.engine.ZoneBiomeBuilders.populateZone(
+        zone = zone,
+        cx = 0f,
+        cz = 0f,
+        detail = 1.0f,
+        veg = 1.0f,
+        ground = ground,
+        road = road,
+        concrete = concrete,
+        metal = metal,
+        bark = bark,
+        foliage = foliage,
+        emissive = emissive,
+        obstacles = obstacles
+      )
+      assertTrue("Zone ${zone.name} ground mesh must be non-empty", ground.build().vertexCount > 0)
+      val structVerts = concrete.build().vertexCount + metal.build().vertexCount + bark.build().vertexCount
+      assertTrue("Zone ${zone.name} must build rich 3D structures", structVerts > 100)
+      assertTrue("Zone ${zone.name} must register obstacles", obstacles.isNotEmpty())
+    }
+  }
+
+  @Test
+  fun `concurrent chest opening and GL render snapshotting never throws or duplicates rewards`() {
+    val sound = com.example.engine.SoundEngine().apply { enabled = false }
+    val sim = com.example.engine.GameSimulation(sound) {}
+    val profile = com.example.game.model.PlayerProfile(userId = "u_crate", playerId = "PLR-CRATE")
+    sim.startSession(profile, stage = 1, replay = false)
+
+    // Place a single chest right next to the player
+    sim.lootItems.clear()
+    sim.lootItems.add(
+      com.example.engine.SimLoot(
+        id = 777,
+        kind = com.example.engine.LootKind.TREASURE_CHEST,
+        x = sim.playerX,
+        z = sim.playerZ,
+        amount = 1,
+        treasureId = com.example.game.model.TreasureId.GOLD_WATCH
+      )
+    )
+
+    val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+    val renderThread = Thread {
+      repeat(500) {
+        try {
+          val frame = sim.captureRenderSnapshot()
+          frame.lootItems.forEach { it.id }
+          frame.zombies.forEach { it.x }
+          frame.effects.forEach { it.life }
+        } catch (t: Throwable) {
+          errors.add(t)
+        }
+      }
+    }
+    val uiThreads = (1..4).map {
+      Thread {
+        repeat(100) {
+          try {
+            sim.interactNearest()
+          } catch (t: Throwable) {
+            errors.add(t)
+          }
+        }
+      }
+    }
+    renderThread.start()
+    uiThreads.forEach { it.start() }
+    renderThread.join()
+    uiThreads.forEach { it.join() }
+
+    assertTrue("Expected zero concurrency errors, got: $errors", errors.isEmpty())
+    assertEquals("Chest must grant reward exactly once", 90, sim.cashEarned)
+    assertEquals("Chest must grant exactly 1 gem", 1, sim.gemsEarned)
+    assertEquals("Chest must be removed from world", 0, sim.lootItems.size)
+  }
+
+  @Test
+  fun `CrashDiagnostics records reads counts and clears error logs safely`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.data.CrashDiagnostics.initDir(context.filesDir)
+    com.example.data.CrashDiagnostics.clearLogs()
+    com.example.data.CrashDiagnostics.recordAction("TEST_OPEN_CHEST", stage = 7)
+    com.example.data.CrashDiagnostics.recordError("UNIT_TEST", IllegalStateException("Simulated crate glitch"))
+
+    val logs = com.example.data.CrashDiagnostics.readRecentLogs()
+    assertTrue(logs.contains("UNIT_TEST"))
+    assertTrue(logs.contains("stage=7"))
+    assertTrue(logs.contains("TEST_OPEN_CHEST"))
+    assertTrue(com.example.data.CrashDiagnostics.logCount() >= 1)
+    assertTrue(com.example.data.CrashDiagnostics.memorySummary().contains("RAM"))
+
+    com.example.data.CrashDiagnostics.clearLogs()
+    assertEquals(0, com.example.data.CrashDiagnostics.logCount())
+  }
+
+  @Test
+  fun `WorldMetaStore persists shelter upgrades and WorldMetaCatalog unlocks cleanly`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val store = com.example.data.WorldMetaStore(context)
+    val updated = com.example.game.model.ShelterState(
+      roomLevels = mapOf(
+        com.example.game.model.ShelterRoom.ARMORY to 3,
+        com.example.game.model.ShelterRoom.MED_BAY to 2,
+        com.example.game.model.ShelterRoom.WATCHTOWER to 1,
+        com.example.game.model.ShelterRoom.GENERATOR to 4
+      ),
+      shelterSupplies = 12
+    )
+    store.save("u_meta", updated)
+    val reloaded = com.example.data.WorldMetaStore(context).load("u_meta")
+    assertEquals(3, reloaded.levelOf(com.example.game.model.ShelterRoom.ARMORY))
+    assertEquals(2, reloaded.levelOf(com.example.game.model.ShelterRoom.MED_BAY))
+    assertEquals(4, reloaded.levelOf(com.example.game.model.ShelterRoom.GENERATOR))
+    assertEquals(12, reloaded.shelterSupplies)
+    assertTrue(com.example.game.model.WorldMetaCatalog.unlockedSurvivors(30).size >= 4)
+    assertTrue(com.example.game.model.WorldMetaCatalog.unlockedIntel(25).size >= 3)
+  }
 }

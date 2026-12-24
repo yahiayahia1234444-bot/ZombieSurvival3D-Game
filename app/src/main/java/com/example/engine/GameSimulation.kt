@@ -1,6 +1,8 @@
 package com.example.engine
 
+import com.example.data.CrashDiagnostics
 import com.example.game.model.BiomeFamily
+import java.util.concurrent.atomic.AtomicBoolean
 import com.example.game.model.BossArchetype
 import com.example.game.model.CampaignCatalog
 import com.example.game.model.CharacterPreset
@@ -245,6 +247,8 @@ class GameSimulation(
         private set
 
     private val lock = Any()
+    private val chestOpening = AtomicBoolean(false)
+    private val openedChestIds = mutableSetOf<Int>()
     private var nextId = 1
 
     var profile: PlayerProfile = PlayerProfile()
@@ -531,9 +535,12 @@ class GameSimulation(
             zombies.clear()
             fallenZombies.clear()
             lootItems.clear()
+            openedChestIds.clear()
+            chestOpening.set(false)
             projectiles.clear()
             effects.clear()
             tracers.clear()
+            CrashDiagnostics.recordAction("START_STAGE", stageNumber)
             cameraShake = 0f
             hitMarkerTimer = 0f
             aimBlend = 0f
@@ -673,12 +680,27 @@ class GameSimulation(
     }
 
     fun interactNearest() {
-        synchronized(lock) {
-            val chest = lootItems.firstOrNull {
-                it.kind == LootKind.TREASURE_CHEST && Math3D.dist2D(playerX, playerZ, it.x, it.z) <= 5.2f
-            } ?: return
-            lootItems.remove(chest)
-            collectLoot(chest)
+        if (!chestOpening.compareAndSet(false, true)) return
+        try {
+            synchronized(lock) {
+                if (paused || finished) return
+                val chest = lootItems.firstOrNull {
+                    it.kind == LootKind.TREASURE_CHEST &&
+                        !openedChestIds.contains(it.id) &&
+                        Math3D.dist2D(playerX, playerZ, it.x, it.z) <= 5.2f
+                } ?: return
+                openedChestIds.add(chest.id)
+                lootItems.remove(chest)
+                CrashDiagnostics.recordAction("OPEN_CHEST:${chest.id}", stageNumber)
+                try {
+                    collectLoot(chest)
+                } catch (t: Throwable) {
+                    CrashDiagnostics.recordError("OPEN_CHEST", t, "chestId=${chest.id}")
+                    showBanner("تعذر فتح الصندوق، تم حفظ التقدم", "Crate error safely handled", 2.2f)
+                }
+            }
+        } finally {
+            chestOpening.set(false)
         }
     }
 
@@ -1750,4 +1772,29 @@ class GameSimulation(
             )
         }
     }
+
+    /** Thread-safe immutable copy of active render lists consumed exclusively by GLThread. */
+    fun captureRenderSnapshot(): RenderFrameSnapshot {
+        synchronized(lock) {
+            return RenderFrameSnapshot(
+                zombies = zombies.map { it.copy() },
+                fallenZombies = fallenZombies.map { it.copy() },
+                lootItems = lootItems.map { it.copy() },
+                projectiles = projectiles.map { it.copy() },
+                effects = effects.map { it.copy() },
+                tracers = tracers.map { it.copy() },
+                remotePlayers = remotePlayers.toList()
+            )
+        }
+    }
 }
+
+data class RenderFrameSnapshot(
+    val zombies: List<SimZombie>,
+    val fallenZombies: List<FallenZombie>,
+    val lootItems: List<SimLoot>,
+    val projectiles: List<SimProjectile>,
+    val effects: List<SimEffect>,
+    val tracers: List<SimTracer>,
+    val remotePlayers: List<RoomPlayerState>
+)

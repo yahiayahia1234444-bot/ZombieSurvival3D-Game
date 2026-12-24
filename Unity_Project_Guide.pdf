@@ -1,0 +1,205 @@
+%PDF-1.4
+%‚„œ”
+1 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+2 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+3 0 obj
+<< /Type /Pages /Kids [ 5 0 R 7 0 R ] /Count 2 >>
+endobj
+4 0 obj
+<< /Length 4042 >>
+stream
+BT
+/F2 18 Tf
+1 0 0 1 50 740 Tm
+(Zombie Survival 3D - Unity 2022.3 LTS / URP Guide) Tj
+/F2 13 Tf
+1 0 0 1 50 704 Tm
+(1. Honest Architecture Overview) Tj
+/F1 10 Tf
+1 0 0 1 50 686 Tm
+(The playable Android application in this repository is built with Native Android) Tj
+/F1 10 Tf
+1 0 0 1 50 671 Tm
+(\(Kotlin, Jetpack Compose, OpenGL ES 2.0\) and a Node.js WebSocket multiplayer server.) Tj
+/F1 10 Tf
+1 0 0 1 50 656 Tm
+(Because this build container does not include Unity Editor or Blender,) Tj
+/F1 10 Tf
+1 0 0 1 50 641 Tm
+(ZombieSurvival3D_Unity_Project.zip provides a structured Unity 2022.3.48f1 LTS / URP) Tj
+/F1 10 Tf
+1 0 0 1 50 626 Tm
+(migration project with real C# ports and custom visual Editor windows. Unity will) Tj
+/F1 10 Tf
+1 0 0 1 50 611 Tm
+(automatically generate .meta GUID files the first time you open the folder.) Tj
+/F2 13 Tf
+1 0 0 1 50 585 Tm
+(2. Opening the Project in Unity Hub) Tj
+/F1 10 Tf
+1 0 0 1 50 567 Tm
+(Step 1: Unzip ZombieSurvival3D_Unity_Project.zip to a local folder.) Tj
+/F1 10 Tf
+1 0 0 1 50 552 Tm
+(Step 2: Open Unity Hub -> Install Unity 2022.3.48f1 LTS \(with Android Build Support,) Tj
+/F1 10 Tf
+1 0 0 1 50 537 Tm
+(SDK/NDK, OpenJDK\).) Tj
+/F1 10 Tf
+1 0 0 1 50 522 Tm
+(Step 3: Click Add -> Add project from disk -> select ZombieSurvival3D_Unity.) Tj
+/F1 10 Tf
+1 0 0 1 50 507 Tm
+(Step 4: Wait for Unity to resolve Packages/manifest.json \(URP, Input System,) Tj
+/F1 10 Tf
+1 0 0 1 50 492 Tm
+(TextMeshPro, uGUI\) and generate .meta files.) Tj
+/F1 10 Tf
+1 0 0 1 50 477 Tm
+(Step 5: Open Assets/Scenes/MainMenu.unity or Gameplay.unity and re-save \(Ctrl+S\).) Tj
+/F2 13 Tf
+1 0 0 1 50 451 Tm
+(3. Using the Visual No-Code Editor Windows) Tj
+/F1 10 Tf
+1 0 0 1 50 433 Tm
+(Four custom Unity Editor windows are included under Window -> Zombie Survival:) Tj
+/F1 10 Tf
+1 0 0 1 50 418 Tm
+(- Character Editor: Customize character name, speed, HP, tint, portrait sprite, and) Tj
+/F1 10 Tf
+1 0 0 1 50 403 Tm
+(assign rigged FBX/GLB prefabs. Saves JSON presets to Assets/Settings/.) Tj
+/F1 10 Tf
+1 0 0 1 50 388 Tm
+(- Zombie Editor: Browse and adjust all 300 deterministic zombie variants across 11) Tj
+/F1 10 Tf
+1 0 0 1 50 373 Tm
+(archetypes \(HP, speed, scale, tint, eye glow, custom prefab\).) Tj
+/F1 10 Tf
+1 0 0 1 50 358 Tm
+(- Map & Biome Editor: Inspect all 400 campaign stages, zones, boss stages, waves, time) Tj
+/F1 10 Tf
+1 0 0 1 50 343 Tm
+(of day, and spawn TreasureCrate objects directly in the scene.) Tj
+/F1 10 Tf
+1 0 0 1 50 328 Tm
+(- Import 3D Model or Reference Image: Import .fbx/.obj/.glb/.gltf models into) Tj
+/F1 10 Tf
+1 0 0 1 50 313 Tm
+(Assets/Models/ or 2D reference textures into Assets/Textures/.) Tj
+/F2 13 Tf
+1 0 0 1 50 287 Tm
+(4. Turning Reference Photos into Real 3D Models) Tj
+/F1 10 Tf
+1 0 0 1 50 269 Tm
+(A flat 2D JPG/PNG image CANNOT become a rigged 3D humanoid mesh automatically inside) Tj
+/F1 10 Tf
+1 0 0 1 50 254 Tm
+(Unity or Android. Recommended workflow:) Tj
+/F1 10 Tf
+1 0 0 1 50 239 Tm
+(1\) Generate or sculpt your base mesh externally using Blender, Tripo3D, or Meshy and) Tj
+/F1 10 Tf
+1 0 0 1 50 224 Tm
+(export .FBX or .GLB.) Tj
+/F1 10 Tf
+1 0 0 1 50 209 Tm
+(2\) Rig humanoid characters via Mixamo and download Idle, Walk, Run, Aim, Shoot,) Tj
+/F1 10 Tf
+1 0 0 1 50 194 Tm
+(Reload, and Death clips.) Tj
+/F1 10 Tf
+1 0 0 1 50 179 Tm
+(3\) Drop files into Assets/Models/ and Assets/Animations/ and assign them in Character) Tj
+/F1 10 Tf
+1 0 0 1 50 164 Tm
+(Editor or Zombie Editor.) Tj
+/F2 13 Tf
+1 0 0 1 50 138 Tm
+(5. Connecting to the Existing Render Multiplayer Server) Tj
+/F1 10 Tf
+1 0 0 1 50 120 Tm
+(Attach Assets/Scripts/Core/GameServerWebSocketClient.cs to a persistent scene object.) Tj
+/F1 10 Tf
+1 0 0 1 50 105 Tm
+(It connects silently to the existing Node.js WebSocket server using the exact same) Tj
+/F1 10 Tf
+1 0 0 1 50 90 Tm
+(JSON protocol \(auth, restore_inventory, sync_inventory, buy_weapon, equip_weapon,) Tj
+/F1 10 Tf
+1 0 0 1 50 75 Tm
+(friends, squad, PvP 1v1-4v4\). Keep server URLs hidden from player-facing UI.) Tj
+/F1 8 Tf 1 0 0 1 50 30 Tm (Zombie Survival 3D - Page 1/2) Tj
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> /Contents 4 0 R >>
+endobj
+6 0 obj
+<< /Length 1103 >>
+stream
+BT
+/F2 13 Tf
+1 0 0 1 50 729 Tm
+(6. Crash Safety & Atomic Purchases) Tj
+/F1 10 Tf
+1 0 0 1 50 711 Tm
+(CrateSystem.cs mirrors the Android thread-safe idempotent crate opening lock to) Tj
+/F1 10 Tf
+1 0 0 1 50 696 Tm
+(eliminate duplicate rewards and race crashes. CrashDiagnostics.cs writes timestamped) Tj
+/F1 10 Tf
+1 0 0 1 50 681 Tm
+(logs, stage, last action, and GC memory to persistentDataPath/crash_logs/latest.log.) Tj
+/F1 10 Tf
+1 0 0 1 50 666 Tm
+(InventorySaveStore.cs performs atomic .tmp -> replace JSON writes with txId) Tj
+/F1 10 Tf
+1 0 0 1 50 651 Tm
+(deduplication.) Tj
+/F2 13 Tf
+1 0 0 1 50 625 Tm
+(7. Exporting Android APK from Unity) Tj
+/F1 10 Tf
+1 0 0 1 50 607 Tm
+(File -> Build Settings -> Android -> Switch Platform. Set Package Name to) Tj
+/F1 10 Tf
+1 0 0 1 50 592 Tm
+(com.aistudio.zombiesurvival3d.kqzmpw, Scripting Backend to IL2CPP, Target) Tj
+/F1 10 Tf
+1 0 0 1 50 577 Tm
+(Architectures ARM64, Orientation Landscape Left/Right. Assign your own Release) Tj
+/F1 10 Tf
+1 0 0 1 50 562 Tm
+(Keystore before Play Store upload.) Tj
+/F1 8 Tf 1 0 0 1 50 30 Tm (Zombie Survival 3D - Page 2/2) Tj
+ET
+endstream
+endobj
+7 0 obj
+<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> /Contents 6 0 R >>
+endobj
+8 0 obj
+<< /Type /Catalog /Pages 3 0 R >>
+endobj
+xref
+0 9
+0000000000 65535 f 
+0000000015 00000 n 
+0000000085 00000 n 
+0000000160 00000 n 
+0000000225 00000 n 
+0000004319 00000 n 
+0000004455 00000 n 
+0000005610 00000 n 
+0000005746 00000 n 
+trailer
+<< /Size 9 /Root 8 0 R >>
+startxref
+5795
+%%EOF

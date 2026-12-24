@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.game.model.PlayerProfile
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -56,6 +57,36 @@ data class SquadMemberSummary(
     val connected: Boolean
 )
 
+data class ServerInventorySnapshot(
+    val playerId: String,
+    val inventoryVersion: Long,
+    val cash: Long,
+    val gems: Long,
+    val highestStage: Long,
+    val clearedStages: List<Long>,
+    val selectedCharacter: String,
+    val ownedWeapons: List<String>,
+    val ownedEquipment: List<String>,
+    val equippedHelmet: String,
+    val equippedArmor: String,
+    val equippedUtility: String,
+    val equippedWeapon: String,
+    val primaryWeaponSlot: String,
+    val secondaryWeaponSlot: String,
+    val activeSlot: Int,
+    val upgrades: Map<String, Map<String, Long>>,
+    val backpackTier: Long,
+    val medkits: Long,
+    val grenades: Long,
+    val ammoReserve: Map<String, Long>,
+    val scrap: Long,
+    val gunpowder: Long,
+    val herbs: Long,
+    val electronics: Long,
+    val rareParts: Long,
+    val treasures: Map<String, Long>
+)
+
 data class ServerConnectionState(
     val serverUrl: String = GameServerClient.DEFAULT_PUBLIC_SERVER_URL,
     val connected: Boolean = false,
@@ -105,7 +136,10 @@ data class ServerConnectionState(
  */
 class GameServerClient(
     private val onGiftReceived: (kind: String, amount: Int) -> Unit = { _, _ -> },
-    private val onPvpDamage: (damage: Int) -> Unit = {}
+    private val onPvpDamage: (damage: Int) -> Unit = {},
+    private val onInventoryRestored: (ServerInventorySnapshot) -> Unit = {},
+    private val onPurchaseConfirmed: (txId: String, snapshot: ServerInventorySnapshot, duplicate: Boolean) -> Unit = { _, _, _ -> },
+    private val onPurchaseRejected: (txId: String, reason: String) -> Unit = { _, _ -> }
 ) {
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
@@ -509,6 +543,165 @@ class GameServerClient(
         )
     }
 
+    fun restoreInventory() {
+        if (!_state.value.connected) return
+        sendJson(JSONObject().put("type", "restore_inventory"))
+    }
+
+    fun syncInventory(profile: PlayerProfile, initialSeed: Boolean = false) {
+        if (!_state.value.connected) return
+        val upgradesObj = JSONObject().apply {
+            profile.weaponUpgrades.forEach { (w, stats) ->
+                put(w, JSONObject().apply { stats.forEach { (s, v) -> put(s, v) } })
+            }
+        }
+        val ammoObj = JSONObject().apply {
+            profile.ammoReserve.forEach { (w, v) -> put(w, v) }
+        }
+        val treasuresObj = JSONObject().apply {
+            profile.treasures.forEach { (k, v) -> put(k, v) }
+        }
+        sendJson(
+            JSONObject()
+                .put("type", "sync_inventory")
+                .put("initialSeed", initialSeed)
+                .put("cash", profile.cash)
+                .put("gems", profile.gems)
+                .put("highestStage", profile.highestStage)
+                .put("clearedStages", JSONArray(profile.clearedStages))
+                .put("selectedCharacter", profile.selectedCharacter)
+                .put("ownedWeapons", JSONArray(profile.ownedWeapons))
+                .put("ownedEquipment", JSONArray(profile.ownedEquipment))
+                .put("equippedHelmet", profile.equippedHelmet)
+                .put("equippedArmor", profile.equippedArmor)
+                .put("equippedUtility", profile.equippedUtility)
+                .put("equippedWeapon", profile.equippedWeapon)
+                .put("primaryWeaponSlot", profile.primaryWeaponSlot)
+                .put("secondaryWeaponSlot", profile.secondaryWeaponSlot)
+                .put("activeSlot", profile.activeSlot)
+                .put("upgrades", upgradesObj)
+                .put("backpackTier", profile.backpackTier)
+                .put("medkits", profile.medkits)
+                .put("grenades", profile.grenades)
+                .put("ammoReserve", ammoObj)
+                .put("scrap", profile.scrap)
+                .put("gunpowder", profile.gunpowder)
+                .put("herbs", profile.herbs)
+                .put("electronics", profile.electronics)
+                .put("rareParts", profile.rareParts)
+                .put("treasures", treasuresObj)
+        )
+    }
+
+    fun buyWeapon(txId: String, weaponId: String, specialOffer: Boolean = false) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "buy_weapon")
+                .put("txId", txId)
+                .put("weaponId", weaponId)
+                .put("specialOffer", specialOffer)
+        )
+    }
+
+    fun equipWeapon(weaponId: String, slot: Int = 1) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "equip_weapon")
+                .put("weaponId", weaponId)
+                .put("slot", slot)
+        )
+    }
+
+    fun upgradeWeapon(txId: String, weaponId: String, stat: String) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "upgrade_weapon")
+                .put("txId", txId)
+                .put("weaponId", weaponId)
+                .put("stat", stat)
+        )
+    }
+
+    fun buyEquipment(txId: String, equipmentId: String) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "buy_equipment")
+                .put("txId", txId)
+                .put("equipmentId", equipmentId)
+        )
+    }
+
+    fun equipEquipment(equipmentId: String) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "equip_equipment")
+                .put("equipmentId", equipmentId)
+        )
+    }
+
+    fun buyBackpack(txId: String, tier: Int) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "buy_backpack")
+                .put("txId", txId)
+                .put("tier", tier)
+        )
+    }
+
+    fun buySupply(txId: String, kind: String) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "buy_supply")
+                .put("txId", txId)
+                .put("kind", kind)
+        )
+    }
+
+    fun buyAmmo(txId: String, weaponId: String) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "buy_ammo")
+                .put("txId", txId)
+                .put("weaponId", weaponId)
+        )
+    }
+
+    fun sellGem(txId: String) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "sell_gem")
+                .put("txId", txId)
+        )
+    }
+
+    fun craftItem(txId: String, recipeId: String) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "craft")
+                .put("txId", txId)
+                .put("recipeId", recipeId)
+        )
+    }
+
+    fun selectCharacter(characterId: String) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "select_character")
+                .put("characterId", characterId)
+        )
+    }
+
     private fun sendJson(obj: JSONObject) {
         webSocket?.send(obj.toString())
     }
@@ -548,8 +741,21 @@ class GameServerClient(
                     regions = regions,
                     lastError = null
                 )
+                if (msg.has("ownedWeapons") || msg.has("cash")) {
+                    onInventoryRestored(parseInventorySnapshot(msg))
+                }
                 if (wasReconnecting && inviteToRejoin.isNotBlank()) {
                     joinByInviteCode(inviteToRejoin, lastWeaponId, lastAuthDisplayName.ifBlank { "Survivor" })
+                }
+            }
+            "inventory_restored" -> {
+                onInventoryRestored(parseInventorySnapshot(msg))
+            }
+            "tx_ok" -> {
+                val txId = msg.optString("txId")
+                val duplicate = msg.optBoolean("duplicate", false)
+                if (msg.has("ownedWeapons") || msg.has("cash")) {
+                    onPurchaseConfirmed(txId, parseInventorySnapshot(msg), duplicate)
                 }
             }
             "account_linked" -> {
@@ -653,11 +859,74 @@ class GameServerClient(
             "pvp_damage" -> {
                 onPvpDamage(msg.optInt("damage", 10))
             }
-            "error", "auth_error", "tx_rejected" -> {
+            "tx_rejected" -> {
+                val txId = msg.optString("txId")
+                val reason = msg.optString("reason").ifBlank { msg.optString("message", "PURCHASE_REJECTED") }
+                _state.value = _state.value.copy(lastError = reason)
+                onPurchaseRejected(txId, reason)
+            }
+            "error", "auth_error" -> {
                 val err = msg.optString("message").ifBlank { msg.optString("reason", "Server error") }
                 _state.value = _state.value.copy(lastError = err)
             }
         }
+    }
+
+    private fun parseInventorySnapshot(msg: JSONObject): ServerInventorySnapshot {
+        val clearedArr = msg.optJSONArray("clearedStages") ?: JSONArray()
+        val cleared = (0 until clearedArr.length()).mapNotNull { clearedArr.optLong(it).takeIf { v -> v > 0L } }
+        val weaponsArr = msg.optJSONArray("ownedWeapons") ?: JSONArray()
+        val ownedWeapons = (0 until weaponsArr.length()).mapNotNull { weaponsArr.optString(it).takeIf(String::isNotBlank) }
+            .ifEmpty { listOf("RED9") }
+        val eqArr = msg.optJSONArray("ownedEquipment") ?: JSONArray()
+        val ownedEquipment = (0 until eqArr.length()).mapNotNull { eqArr.optString(it).takeIf(String::isNotBlank) }
+        val upgrades = mutableMapOf<String, Map<String, Long>>()
+        msg.optJSONObject("upgrades")?.let { uObj ->
+            uObj.keys().forEach { w ->
+                val sObj = uObj.optJSONObject(w) ?: return@forEach
+                val m = mutableMapOf<String, Long>()
+                sObj.keys().forEach { s -> m[s] = sObj.optLong(s, 1L) }
+                upgrades[w] = m
+            }
+        }
+        val ammo = mutableMapOf<String, Long>()
+        msg.optJSONObject("ammoReserve")?.let { aObj ->
+            aObj.keys().forEach { k -> ammo[k] = aObj.optLong(k, 0L) }
+        }
+        val treasures = mutableMapOf<String, Long>()
+        msg.optJSONObject("treasures")?.let { tObj ->
+            tObj.keys().forEach { k -> treasures[k] = tObj.optLong(k, 0L) }
+        }
+        val eqWeapon = msg.optString("equippedWeapon", "RED9").ifBlank { "RED9" }
+        return ServerInventorySnapshot(
+            playerId = msg.optString("playerId", _state.value.playerId),
+            inventoryVersion = msg.optLong("inventoryVersion", 0L),
+            cash = msg.optLong("cash", 600L).coerceAtLeast(0L),
+            gems = msg.optLong("gems", 8L).coerceAtLeast(0L),
+            highestStage = msg.optLong("highestStage", 1L).coerceIn(1L, 400L),
+            clearedStages = cleared,
+            selectedCharacter = msg.optString("selectedCharacter", "FARES_TACTICAL"),
+            ownedWeapons = ownedWeapons,
+            ownedEquipment = ownedEquipment,
+            equippedHelmet = msg.optString("equippedHelmet", ""),
+            equippedArmor = msg.optString("equippedArmor", ""),
+            equippedUtility = msg.optString("equippedUtility", ""),
+            equippedWeapon = eqWeapon,
+            primaryWeaponSlot = msg.optString("primaryWeaponSlot", eqWeapon).ifBlank { eqWeapon },
+            secondaryWeaponSlot = msg.optString("secondaryWeaponSlot", ""),
+            activeSlot = msg.optInt("activeSlot", 1).coerceIn(1, 2),
+            upgrades = upgrades,
+            backpackTier = msg.optLong("backpackTier", 1L).coerceIn(1L, 4L),
+            medkits = msg.optLong("medkits", 3L).coerceAtLeast(0L),
+            grenades = msg.optLong("grenades", 2L).coerceAtLeast(0L),
+            ammoReserve = ammo,
+            scrap = msg.optLong("scrap", 8L).coerceAtLeast(0L),
+            gunpowder = msg.optLong("gunpowder", 6L).coerceAtLeast(0L),
+            herbs = msg.optLong("herbs", 5L).coerceAtLeast(0L),
+            electronics = msg.optLong("electronics", 3L).coerceAtLeast(0L),
+            rareParts = msg.optLong("rareParts", 0L).coerceAtLeast(0L),
+            treasures = treasures
+        )
     }
 
     private fun parseFriendsList(arr: JSONArray?): List<FriendSummary> {

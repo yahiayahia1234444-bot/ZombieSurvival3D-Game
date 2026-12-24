@@ -229,7 +229,7 @@ class GameSystemsUnitTest {
     @Test
     fun fourGraphicsTiersAreOrderedAndScaleRealEngineParameters() {
         assertEquals(
-            listOf(GraphicsTier.ULTRA, GraphicsTier.SMOOTH, GraphicsTier.STANDARD, GraphicsTier.HIGH),
+            listOf(GraphicsTier.SMOOTH, GraphicsTier.STANDARD, GraphicsTier.HIGH, GraphicsTier.ULTRA),
             GraphicsTier.displayOrder
         )
         assertTrue(GraphicsTier.SMOOTH.renderScale < GraphicsTier.STANDARD.renderScale)

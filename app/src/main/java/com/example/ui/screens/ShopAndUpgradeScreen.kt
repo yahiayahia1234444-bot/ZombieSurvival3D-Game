@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Backpack
 import androidx.compose.material.icons.filled.Diamond
 import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MonetizationOn
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Upgrade
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -81,7 +82,9 @@ fun ShopAndUpgradeScreen(
     onSellGem: () -> Unit,
     onSellTreasure: (TreasureId) -> Unit,
     onBuyEquipment: (EquipmentId) -> Unit = {},
-    onEquipEquipment: (EquipmentId) -> Unit = {}
+    onEquipEquipment: (EquipmentId) -> Unit = {},
+    purchaseInProgress: Boolean = false,
+    onRestorePurchases: () -> Unit = {}
 ) {
     val lang = profile.languageEnum()
     val isAr = lang == AppLanguage.AR
@@ -125,9 +128,37 @@ fun ShopAndUpgradeScreen(
                     fontWeight = FontWeight.Bold
                 )
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    if (profile.playerId.isNotBlank()) {
+                        Surface(
+                            color = SignalCyan.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.border(1.dp, SignalCyan.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                        ) {
+                            Text(
+                                "ID: ${profile.playerId}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SignalCyan,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = onRestorePurchases,
+                        enabled = !purchaseInProgress,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                        modifier = Modifier.height(48.dp).testTag("restore_purchases_button")
+                    ) {
+                        Icon(Icons.Default.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            if (isAr) "استعادة المشتريات" else "Restore Purchases",
+                            style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1
+                        )
+                    }
                     Surface(
                         color = CashGold.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(10.dp),
@@ -202,6 +233,7 @@ fun ShopAndUpgradeScreen(
                             Spacer(Modifier.width(8.dp))
                             Button(
                                 onClick = { onBuyWeapon(GameCatalog.specialOfferWeapon, true) },
+                                enabled = !purchaseInProgress,
                                 colors = ButtonDefaults.buttonColors(containerColor = HazardAmber, contentColor = ObsidianNight),
                                 modifier = Modifier.height(48.dp).testTag("buy_special_offer_button")
                             ) {
@@ -220,20 +252,23 @@ fun ShopAndUpgradeScreen(
                         R.drawable.ic_item_medkit,
                         EmeraldBio,
                         Modifier.weight(1f),
-                        onBuyMedkit
+                        enabled = !purchaseInProgress,
+                        onClick = onBuyMedkit
                     )
                     SupplyButton(
                         if (isAr) "قنبلة +1\n${GameCatalog.GRENADE_PRICE}$" else "Grenade +1\n$${GameCatalog.GRENADE_PRICE}",
                         R.drawable.ic_item_grenade,
                         HazardAmber,
                         Modifier.weight(1f),
-                        onBuyGrenade
+                        enabled = !purchaseInProgress,
+                        onClick = onBuyGrenade
                     )
                     SupplyButton(
                         if (isAr) "ذخيرة\n${GameCatalog.AMMO_BUNDLE_PRICE}$" else "Ammo\n$${GameCatalog.AMMO_BUNDLE_PRICE}",
                         R.drawable.ic_item_ammo,
                         SignalCyan,
-                        Modifier.weight(1f)
+                        Modifier.weight(1f),
+                        enabled = !purchaseInProgress
                     ) {
                         onBuyAmmo(profile.weaponEnum())
                     }
@@ -286,6 +321,7 @@ fun ShopAndUpgradeScreen(
                         weapon = weapon,
                         profile = profile,
                         lang = lang,
+                        purchaseInProgress = purchaseInProgress,
                         modifier = Modifier.weight(1f),
                         onBuyWeapon = onBuyWeapon,
                         onEquipWeapon = onEquipWeapon,
@@ -318,6 +354,7 @@ fun ShopAndUpgradeScreen(
                         item = item,
                         profile = profile,
                         lang = lang,
+                        purchaseInProgress = purchaseInProgress,
                         modifier = Modifier.weight(1f),
                         onBuy = { onBuyEquipment(item) },
                         onEquip = { onEquipEquipment(item) }
@@ -382,6 +419,7 @@ fun ShopAndUpgradeScreen(
                                         } else {
                                             Button(
                                                 onClick = { onBuyBackpack(bp) },
+                                                enabled = !purchaseInProgress,
                                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                                 colors = ButtonDefaults.buttonColors(containerColor = HazardAmber, contentColor = ObsidianNight),
                                                 modifier = Modifier.height(48.dp)
@@ -469,6 +507,7 @@ private fun WeaponShopCard(
     weapon: WeaponId,
     profile: PlayerProfile,
     lang: AppLanguage,
+    purchaseInProgress: Boolean = false,
     modifier: Modifier = Modifier,
     onBuyWeapon: (WeaponId, Boolean) -> Unit,
     onEquipWeapon: (WeaponId) -> Unit,
@@ -562,6 +601,7 @@ private fun WeaponShopCard(
                 } else {
                     Button(
                         onClick = { onBuyWeapon(weapon, false) },
+                        enabled = !purchaseInProgress,
                         colors = ButtonDefaults.buttonColors(containerColor = HazardAmber, contentColor = ObsidianNight),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                         modifier = Modifier.height(48.dp).testTag("buy_${weapon.name.lowercase()}")
@@ -599,7 +639,7 @@ private fun WeaponShopCard(
                                 Text("Lv.$lvl", style = MaterialTheme.typography.labelSmall, color = EmeraldBio)
                                 Button(
                                     onClick = { onUpgradeStat(weapon, stat) },
-                                    enabled = !max,
+                                    enabled = !max && !purchaseInProgress,
                                     contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = EmeraldBio, contentColor = ObsidianNight),
                                     modifier = Modifier
@@ -620,9 +660,10 @@ private fun WeaponShopCard(
 }
 
 @Composable
-private fun SupplyButton(label: String, iconRes: Int, accent: Color, modifier: Modifier = Modifier, onClick: () -> Unit) {
+private fun SupplyButton(label: String, iconRes: Int, accent: Color, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
     Button(
         onClick = onClick,
+        enabled = enabled,
         colors = ButtonDefaults.buttonColors(containerColor = accent.copy(alpha = 0.2f), contentColor = accent),
         shape = RoundedCornerShape(12.dp),
         modifier = modifier
@@ -647,6 +688,7 @@ private fun EquipmentShopCard(
     item: EquipmentId,
     profile: PlayerProfile,
     lang: AppLanguage,
+    purchaseInProgress: Boolean = false,
     modifier: Modifier = Modifier,
     onBuy: () -> Unit,
     onEquip: () -> Unit
@@ -710,6 +752,7 @@ private fun EquipmentShopCard(
             if (!owned) {
                 Button(
                     onClick = onBuy,
+                    enabled = !purchaseInProgress,
                     colors = ButtonDefaults.buttonColors(containerColor = HazardAmber, contentColor = ObsidianNight),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                     modifier = Modifier.height(48.dp).testTag("buy_eq_${item.name.lowercase()}")

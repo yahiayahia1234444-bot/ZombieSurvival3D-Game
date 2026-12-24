@@ -446,6 +446,18 @@ object ZoneBiomeBuilders {
             emissive.addBox(bx, 8.2f, bz, 2.4f, 0.4f, 2.4f, ac[0], ac[1], ac[2])
             obstacles.add(AabbObstacle(bx - 3.1f, bx + 3.1f, bz - 2.6f, bz + 2.6f, 8.0f))
         }
+        // Night-city neon signage accents (magenta/cyan glowing storefronts & towers) for Abandoned Mall / Night City vibe
+        if (zone == ZoneId.ABANDONED_MALL) {
+            listOf(-18f to -14f, 18f to -14f, -18f to 16f, 18f to 16f).forEachIndexed { idx, (nx, nz) ->
+                val isCyan = idx % 2 == 0
+                val r = if (isCyan) 0.14f else 0.96f
+                val g = if (isCyan) 0.92f else 0.18f
+                val b = if (isCyan) 1.0f else 0.78f
+                metal.addBox(cx + nx, 4.5f, cz + nz, 0.4f, 9.0f, 0.4f, 0.16f, 0.18f, 0.24f)
+                emissive.addBox(cx + nx, 8.2f, cz + nz + 0.3f, 4.8f, 1.15f, 0.22f, r, g, b)
+                emissive.addBox(cx + nx, 5.4f, cz + nz + 0.3f, 2.8f, 0.45f, 0.18f, b, g, r)
+            }
+        }
 
         // Perimeter streetlamps + roadblocks (skip Secret Lab which has overhead interior lights & Dark Forest which has campfire)
         if (zone != ZoneId.SECRET_LAB && zone != ZoneId.DARK_FOREST) {
@@ -531,6 +543,16 @@ object ZoneBiomeBuilders {
 
         addVehicle(metal, emissive, cx + 18f, cz + 10f, 0.44f, 0.42f, 0.34f, isTruck = true)
         obstacles.add(AabbObstacle(cx + 16.8f, cx + 19.2f, cz + 7.0f, cz + 13.0f, 2.1f))
+
+        // Abandoned weathered yellow van & overgrown sandbag barricade (matches overgrown city reference)
+        addVehicle(metal, emissive, cx - 13.5f, cz - 19.5f, 0.78f, 0.58f, 0.16f, isAmbulance = false, isTruck = true)
+        obstacles.add(AabbObstacle(cx - 14.8f, cx - 12.2f, cz - 22.6f, cz - 16.4f, 2.0f))
+        listOf(10.5f to 15.5f, -9.5f to -26f).forEach { (sx, sz) ->
+            for (r in 0..1) {
+                concrete.addBox(cx + sx, 0.34f + r * 0.38f, cz + sz, 4.2f, 0.36f, 1.05f, 0.44f, 0.46f, 0.38f, 0.55f)
+            }
+            obstacles.add(AabbObstacle(cx + sx - 2.1f, cx + sx + 2.1f, cz + sz - 0.6f, cz + sz + 0.6f, 1.1f))
+        }
 
         // Concrete Jersey barriers & burning barrels
         listOf(-5.2f to -20f, 5.2f to -25f, -20f to 6.5f).forEach { (bx, bz) ->
@@ -952,6 +974,25 @@ object ZoneBiomeBuilders {
             obstacles.add(AabbObstacle(sx - 2.3f, sx + 2.3f, sz - 0.7f, sz + 0.7f, 1.3f))
         }
 
+        // Rustic wooden pasture fence + parked red farm tractor
+        val fz = cz - 19f
+        for (px in listOf(-28f, -24f, -20f, -16f, 16f, 20f, 24f, 28f)) {
+            bark.addBox(cx + px, 0.65f, fz, 0.24f, 1.3f, 0.24f, 0.42f, 0.28f, 0.16f)
+        }
+        bark.addBox(cx - 22f, 0.98f, fz, 12.6f, 0.18f, 0.16f, 0.46f, 0.32f, 0.18f)
+        bark.addBox(cx - 22f, 0.50f, fz, 12.6f, 0.18f, 0.16f, 0.46f, 0.32f, 0.18f)
+        bark.addBox(cx + 22f, 0.98f, fz, 12.6f, 0.18f, 0.16f, 0.46f, 0.32f, 0.18f)
+        bark.addBox(cx + 22f, 0.50f, fz, 12.6f, 0.18f, 0.16f, 0.46f, 0.32f, 0.18f)
+        // Farm tractor silhouette beside barn/windmill
+        val trx = cx + 11.5f; val trz = cz - 23.5f
+        metal.addBox(trx, 0.95f, trz, 1.85f, 1.05f, 3.2f, 0.72f, 0.18f, 0.16f)
+        metal.addBox(trx, 1.95f, trz - 0.55f, 1.45f, 1.15f, 1.4f, 0.20f, 0.22f, 0.24f)
+        metal.addWheelX(trx - 1.05f, 0.78f, trz - 0.7f, 0.78f, 0.42f, 10, 0.08f, 0.08f, 0.09f)
+        metal.addWheelX(trx + 1.05f, 0.78f, trz - 0.7f, 0.78f, 0.42f, 10, 0.08f, 0.08f, 0.09f)
+        metal.addWheelX(trx - 0.9f, 0.42f, trz + 1.15f, 0.42f, 0.28f, 8, 0.08f, 0.08f, 0.09f)
+        metal.addWheelX(trx + 0.9f, 0.42f, trz + 1.15f, 0.42f, 0.28f, 8, 0.08f, 0.08f, 0.09f)
+        obstacles.add(AabbObstacle(trx - 1.3f, trx + 1.3f, trz - 1.7f, trz + 1.7f, 2.5f))
+
         addVehicle(metal, emissive, cx - 10.5f, cz + 14f, 0.42f, 0.36f, 0.28f)
         obstacles.add(AabbObstacle(cx - 11.8f, cx - 9.2f, cz + 11.6f, cz + 16.4f, 1.9f))
         if (veg > 0.25f) {
@@ -1055,6 +1096,21 @@ object ZoneBiomeBuilders {
         obstacles.add(AabbObstacle(kx + kw * 0.5f - 0.4f, kx + kw * 0.5f + 0.4f, kz - kd * 0.5f, kz + kd * 0.5f, 5f))
         obstacles.add(AabbObstacle(kx - kw * 0.5f, kx + kw * 0.5f, kz + kd * 0.5f - 0.4f, kz + kd * 0.5f + 0.4f, 5f))
 
+        // Iconic Concrete Mountain Military Bunker "B1" + perimeter wall + shipping containers (matches reference image #1!)
+        val bkx = cx + 22f; val bkz = cz - 26f
+        concrete.addBox(bkx, 6.2f, bkz, 18f, 12.4f, 14f, 0.56f, 0.56f, 0.58f, 0.28f)
+        concrete.addBox(bkx, 12.8f, bkz, 18.8f, 1.1f, 14.8f, 0.88f, 0.92f, 0.96f) // snow roof cap
+        // Red B1 bunker identification stripe + narrow horizontal observation slits
+        emissive.addBox(bkx - 5.2f, 8.2f, bkz + 7.12f, 2.2f, 3.6f, 0.16f, 0.88f, 0.16f, 0.14f)
+        emissive.addBox(bkx - 2.2f, 8.2f, bkz + 7.12f, 1.0f, 3.6f, 0.16f, 0.88f, 0.16f, 0.14f)
+        emissive.addBox(bkx, 10.6f, bkz + 7.12f, 14.4f, 0.45f, 0.16f, 0.98f, 0.72f, 0.34f)
+        // Reinforced blast wall & courtyard containers
+        concrete.addBox(bkx - 10f, 2.8f, bkz + 10.5f, 22f, 5.6f, 1.6f, 0.58f, 0.58f, 0.60f, 0.32f)
+        metal.addTaperedCylinderY(bkx + 5.5f, 13.3f, bkz - 3f, 0.14f, 0.05f, 7.2f, 5, 0.24f, 0.26f, 0.28f) // roof antenna
+        addShippingContainer(metal, bkx - 14f, bkz + 5f, 0f, false, 0.68f, 0.18f, 0.16f)
+        obstacles.add(AabbObstacle(bkx - 9.1f, bkx + 9.1f, bkz - 7.1f, bkz + 7.1f, 13f))
+        obstacles.add(AabbObstacle(bkx - 21f, bkx + 1f, bkz + 9.7f, bkz + 11.3f, 5.6f))
+
         // Snowdrifts & abandoned snowcat SUV
         addVehicle(metal, emissive, cx - 12f, cz + 12f, 0.86f, 0.90f, 0.94f, isHumvee = true)
         obstacles.add(AabbObstacle(cx - 13.3f, cx - 10.7f, cz + 9.5f, cz + 14.5f, 2.0f))
@@ -1119,6 +1175,10 @@ object ZoneBiomeBuilders {
         obstacles.add(AabbObstacle(cx + 19.7f, cx + 22.3f, cz + 11.0f, cz + 17.0f, 2.1f))
         addCrateStack(bark, metal, cx - 10f, cz - 11f, 3)
 
+        // Shimmering desert oasis water pool beside the palm trees
+        metal.addEllipsoid(cx - 19f, 0.03f, cz - 17f, 6.2f, 0.08f, 4.6f, 4, 10, 0.14f, 0.52f, 0.68f)
+        concrete.addEllipsoid(cx - 19f, 0.02f, cz - 17f, 7.2f, 0.06f, 5.5f, 4, 10, 0.66f, 0.56f, 0.36f)
+
         // Desert palm trees near outpost oasis
         if (veg > 0.2f) {
             listOf(-12f to 16f, -32f to 12f, 16f to 24f, 28f to -14f, -14f to -18f).forEachIndexed { idx, (pxOff, pzOff) ->
@@ -1158,6 +1218,22 @@ object ZoneBiomeBuilders {
         obstacles.add(AabbObstacle(bx - 6.9f, bx - 6.1f, bz - 5f, bz + 5f, 5.2f))
         obstacles.add(AabbObstacle(bx + 6.1f, bx + 6.9f, bz - 5f, bz + 5f, 5.2f))
         obstacles.add(AabbObstacle(bx - 6.5f, bx + 6.5f, bz + 4.6f, bz + 5.4f, 5.2f))
+        // Large docked cargo ship hull, bridge & containers + tall blue gantry port crane
+        val shx = cx - 22f; val shz = cz - 34f
+        metal.addBox(shx, 1.8f, shz, 28f, 3.6f, 8.2f, 0.14f, 0.18f, 0.24f) // dark steel upper hull
+        metal.addBox(shx, 0.55f, shz, 27.6f, 1.1f, 8.4f, 0.72f, 0.18f, 0.16f) // red waterline hull
+        concrete.addBox(shx - 10f, 6.2f, shz, 5.2f, 5.4f, 6.8f, 0.90f, 0.90f, 0.92f) // ship bridge superstructure
+        emissive.addBox(shx - 7.3f, 7.6f, shz, 0.2f, 1.1f, 5.6f, 0.18f, 0.82f, 0.96f) // bridge windows
+        addShippingContainer(metal, shx + 1f, shz, 3.6f, true, 0.76f, 0.22f, 0.16f)
+        addShippingContainer(metal, shx + 10f, shz, 3.6f, true, 0.18f, 0.46f, 0.72f)
+        // Tall blue/yellow Seaport Gantry Crane along dock edge
+        val crx = cx + 10f; val crz = cz - 14f
+        addLatticeTower(metal, crx - 3.6f, crz, 1.1f, 0.85f, 19f, 5, 0.20f, 0.42f, 0.68f, 0.16f)
+        addLatticeTower(metal, crx + 3.6f, crz, 1.1f, 0.85f, 19f, 5, 0.20f, 0.42f, 0.68f, 0.16f)
+        metal.addBox(crx, 19.2f, crz - 4.5f, 9.6f, 1.2f, 18f, 0.92f, 0.72f, 0.14f)
+        obstacles.add(AabbObstacle(crx - 4.8f, crx - 2.4f, crz - 1.2f, crz + 1.2f, 19f))
+        obstacles.add(AabbObstacle(crx + 2.4f, crx + 4.8f, crz - 1.2f, crz + 1.2f, 19f))
+
         addShippingContainer(metal, cx + 16f, cz + 16f, 0f, true, 0.16f, 0.48f, 0.72f)
         addShippingContainer(metal, cx + 16f, cz + 21f, 0f, true, ac[0], ac[1] * 0.6f, 0.20f)
         obstacles.add(AabbObstacle(cx + 12.2f, cx + 19.8f, cz + 14.5f, cz + 17.5f, 2.8f))

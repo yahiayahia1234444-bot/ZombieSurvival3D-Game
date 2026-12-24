@@ -65,7 +65,7 @@ class LocalSaveStore(context: Context) {
             put("language", profile.language)
             put("pendingSync", pendingSync)
         }
-        prefs.edit().putString(KEY_PREFIX + profile.userId, obj.toString()).apply()
+        prefs.edit().putString(KEY_PREFIX + profile.userId, obj.toString()).commit()
     }
 
     fun load(userId: String): PlayerProfile? {
@@ -83,7 +83,7 @@ class LocalSaveStore(context: Context) {
         runCatching {
             val obj = JSONObject(raw)
             obj.put("pendingSync", false)
-            prefs.edit().putString(KEY_PREFIX + userId, obj.toString()).apply()
+            prefs.edit().putString(KEY_PREFIX + userId, obj.toString()).commit()
         }
     }
 
@@ -176,12 +176,18 @@ class LocalSaveStore(context: Context) {
         const val OFFLINE_USER_ID = "offline_local_survivor"
 
         /**
-         * Safely reconciles an offline local save with a cloud save:
+         * Safely reconciles an offline local save with a cloud/server save:
          * - Immutable playerId preserved from cloud if set.
          * - Stage completions and boss defeats are unioned so rewards are never claimed twice.
-         * - Owned weapons and achievements are unioned without losing unlocks.
+         * - Owned weapons, equipment, upgrades, ammo, materials, and treasures are merged without losing unlocks.
+         * - When [preferLocalBalances] is true (pending local purchases not yet synced), local cash/gems/consumables win
+         *   so stale cloud snapshots never wipe purchases or resurrect already-spent currency.
          */
-        fun mergeOfflineAndCloud(local: PlayerProfile, cloud: PlayerProfile): PlayerProfile {
+        fun mergeOfflineAndCloud(
+            local: PlayerProfile,
+            cloud: PlayerProfile,
+            preferLocalBalances: Boolean = false
+        ): PlayerProfile {
             val mergedCleared = (cloud.clearedStages + local.clearedStages).distinct().sorted()
             val mergedBosses = (cloud.bossDefeatedStages + local.bossDefeatedStages).distinct().sorted()
             val mergedWeapons = (cloud.ownedWeapons + local.ownedWeapons).distinct()
@@ -195,6 +201,38 @@ class LocalSaveStore(context: Context) {
                 }
                 mergedUpgrades[w] = cur
             }
+            val mergedAmmo = cloud.ammoReserve.toMutableMap()
+            local.ammoReserve.forEach { (w, localCount) ->
+                mergedAmmo[w] = if (preferLocalBalances) {
+                    maxOf(mergedAmmo[w] ?: 0L, localCount)
+                } else {
+                    maxOf(mergedAmmo[w] ?: 0L, localCount)
+                }
+            }
+            val mergedTreasures = cloud.treasures.toMutableMap()
+            local.treasures.forEach { (k, localCount) ->
+                mergedTreasures[k] = if (preferLocalBalances) localCount else maxOf(mergedTreasures[k] ?: 0L, localCount)
+            }
+            val chosenEquippedWeapon = when {
+                preferLocalBalances && local.equippedWeapon.isNotBlank() && local.equippedWeapon in mergedWeapons -> local.equippedWeapon
+                cloud.equippedWeapon.isNotBlank() && cloud.equippedWeapon in mergedWeapons -> cloud.equippedWeapon
+                local.equippedWeapon.isNotBlank() && local.equippedWeapon in mergedWeapons -> local.equippedWeapon
+                else -> "RED9"
+            }
+            val chosenPrimarySlot = when {
+                preferLocalBalances && local.primaryWeaponSlot.isNotBlank() && local.primaryWeaponSlot in mergedWeapons -> local.primaryWeaponSlot
+                cloud.primaryWeaponSlot.isNotBlank() && cloud.primaryWeaponSlot in mergedWeapons -> cloud.primaryWeaponSlot
+                else -> chosenEquippedWeapon
+            }
+            val chosenSecondarySlot = when {
+                preferLocalBalances && local.secondaryWeaponSlot.isNotBlank() && local.secondaryWeaponSlot in mergedWeapons -> local.secondaryWeaponSlot
+                cloud.secondaryWeaponSlot.isNotBlank() && cloud.secondaryWeaponSlot in mergedWeapons -> cloud.secondaryWeaponSlot
+                local.secondaryWeaponSlot.isNotBlank() && local.secondaryWeaponSlot in mergedWeapons -> local.secondaryWeaponSlot
+                else -> ""
+            }
+            val chosenHelmet = if (preferLocalBalances && local.equippedHelmet.isNotBlank()) local.equippedHelmet else cloud.equippedHelmet.ifBlank { local.equippedHelmet }
+            val chosenArmor = if (preferLocalBalances && local.equippedArmor.isNotBlank()) local.equippedArmor else cloud.equippedArmor.ifBlank { local.equippedArmor }
+            val chosenUtility = if (preferLocalBalances && local.equippedUtility.isNotBlank()) local.equippedUtility else cloud.equippedUtility.ifBlank { local.equippedUtility }
             return cloud.copy(
                 playerId = cloud.playerId.ifBlank { local.playerId },
                 highestStage = maxOf(cloud.highestStage, local.highestStage).coerceIn(1L, 400L),
@@ -202,16 +240,29 @@ class LocalSaveStore(context: Context) {
                 bossDefeatedStages = mergedBosses,
                 ownedWeapons = mergedWeapons,
                 ownedEquipment = mergedEquipment,
-                equippedHelmet = cloud.equippedHelmet.ifBlank { local.equippedHelmet },
-                equippedArmor = cloud.equippedArmor.ifBlank { local.equippedArmor },
-                equippedUtility = cloud.equippedUtility.ifBlank { local.equippedUtility },
+                equippedHelmet = chosenHelmet,
+                equippedArmor = chosenArmor,
+                equippedUtility = chosenUtility,
+                equippedWeapon = chosenEquippedWeapon,
+                primaryWeaponSlot = chosenPrimarySlot,
+                secondaryWeaponSlot = chosenSecondarySlot,
+                activeSlot = if (preferLocalBalances) local.activeSlot else cloud.activeSlot,
                 weaponUpgrades = mergedUpgrades,
                 achievements = mergedAchievements,
                 totalKills = maxOf(cloud.totalKills, local.totalKills),
                 bossesDefeated = maxOf(cloud.bossesDefeated, local.bossesDefeated),
-                cash = maxOf(cloud.cash, local.cash),
-                gems = maxOf(cloud.gems, local.gems),
-                backpackTier = maxOf(cloud.backpackTier, local.backpackTier)
+                cash = if (preferLocalBalances) local.cash else maxOf(cloud.cash, local.cash),
+                gems = if (preferLocalBalances) local.gems else maxOf(cloud.gems, local.gems),
+                backpackTier = maxOf(cloud.backpackTier, local.backpackTier),
+                medkits = if (preferLocalBalances) maxOf(cloud.medkits, local.medkits) else maxOf(cloud.medkits, local.medkits),
+                grenades = if (preferLocalBalances) maxOf(cloud.grenades, local.grenades) else maxOf(cloud.grenades, local.grenades),
+                ammoReserve = mergedAmmo,
+                scrap = if (preferLocalBalances) local.scrap else maxOf(cloud.scrap, local.scrap),
+                gunpowder = if (preferLocalBalances) local.gunpowder else maxOf(cloud.gunpowder, local.gunpowder),
+                herbs = if (preferLocalBalances) local.herbs else maxOf(cloud.herbs, local.herbs),
+                electronics = if (preferLocalBalances) local.electronics else maxOf(cloud.electronics, local.electronics),
+                rareParts = if (preferLocalBalances) local.rareParts else maxOf(cloud.rareParts, local.rareParts),
+                treasures = mergedTreasures
             )
         }
     }

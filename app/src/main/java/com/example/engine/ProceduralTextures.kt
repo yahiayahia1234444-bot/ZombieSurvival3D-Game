@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.opengl.GLES20
 import android.opengl.GLUtils
+import com.example.data.CrashDiagnostics
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -27,20 +28,34 @@ class ProceduralTextures {
     private var builtMip: Boolean = false
 
     fun ensureBuilt(size: Int, useMipmaps: Boolean) {
-        if (builtSize == size && builtMip == useMipmaps && groundTex != 0) return
-        release()
-        builtSize = size
-        builtMip = useMipmaps
-
-        whiteTex = uploadBitmap(createSolidWhite(), false)
-        shadowTex = uploadBitmap(createSoftShadowBitmap(size.coerceAtMost(256)), false, clampEdge = true)
-        groundTex = uploadBitmap(createGroundBitmap(size), useMipmaps)
-        roadTex = uploadBitmap(createAsphaltBitmap(size), useMipmaps)
-        concreteTex = uploadBitmap(createConcreteBitmap(size), useMipmaps)
-        metalTex = uploadBitmap(createMetalBitmap(size), useMipmaps)
-        barkTex = uploadBitmap(createBarkBitmap(size), useMipmaps)
-        foliageTex = uploadBitmap(createFoliageBitmap(size), useMipmaps)
-        fabricTex = uploadBitmap(createFabricBitmap(size.coerceAtMost(512)), useMipmaps)
+        val requested = size.coerceIn(128, 1024)
+        if (builtSize == requested && builtMip == useMipmaps && groundTex != 0) return
+        val candidates = listOf(requested, 512, 256, 128).filter { it <= requested }.distinct()
+        for (candidate in candidates) {
+            try {
+                release()
+                val mip = useMipmaps && candidate >= 256
+                whiteTex = uploadBitmap(createSolidWhite(), false)
+                shadowTex = uploadBitmap(createSoftShadowBitmap(candidate.coerceAtMost(256)), false, clampEdge = true)
+                groundTex = uploadBitmap(createGroundBitmap(candidate), mip)
+                roadTex = uploadBitmap(createAsphaltBitmap(candidate), mip)
+                concreteTex = uploadBitmap(createConcreteBitmap(candidate), mip)
+                metalTex = uploadBitmap(createMetalBitmap(candidate), mip)
+                barkTex = uploadBitmap(createBarkBitmap(candidate), mip)
+                foliageTex = uploadBitmap(createFoliageBitmap(candidate), mip)
+                fabricTex = uploadBitmap(createFabricBitmap(candidate.coerceAtMost(512)), mip)
+                builtSize = requested
+                builtMip = useMipmaps
+                return
+            } catch (oom: OutOfMemoryError) {
+                CrashDiagnostics.recordError("TEXTURE_OOM", oom, "Fallback from ${candidate}px")
+                release()
+                System.gc()
+            } catch (t: Throwable) {
+                CrashDiagnostics.recordError("TEXTURE_BUILD", t, "size=${candidate}px")
+                release()
+            }
+        }
     }
 
     fun release() {
@@ -67,6 +82,7 @@ class ProceduralTextures {
             GLES20.GL_TEXTURE_MIN_FILTER,
             if (mipmap) GLES20.GL_LINEAR_MIPMAP_LINEAR else GLES20.GL_LINEAR
         )
+        if (bmp.isRecycled) return 0
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
         if (mipmap) {
             GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
@@ -161,11 +177,15 @@ class ProceduralTextures {
             for (x in 0 until size) {
                 val u = x.toFloat() / size
                 val grit = hash2(x, y, 21) * 0.14f
-                val wear = valueNoise(u, v, 8, 31) * 0.22f
+                val wear = valueNoise(u, v, 8, 31) * 0.24f
+                val puddle = valueNoise(u, v, 5, 77)
                 val crackWave = sin((u * 12f + fbm(u, v, 44) * 3.5f).toDouble()).toFloat()
-                val crack = if (kotlin.math.abs(crackWave) > 0.985f) -0.28f else 0f
-                val lum = (0.68f + wear + grit + crack).coerceIn(0.32f, 1f)
-                px[y * size + x] = gray(lum)
+                val crack = if (kotlin.math.abs(crackWave) > 0.982f) -0.32f else 0f
+                val sheen = if (puddle > 0.74f) 0.14f else 0f
+                val lum = (0.64f + wear + grit + crack + sheen).coerceIn(0.28f, 1f)
+                val c = (lum * 255f).toInt()
+                val bBoost = if (puddle > 0.74f) (c + 14).coerceAtMost(255) else c
+                px[y * size + x] = Color.rgb(c, c, bBoost)
             }
         }
         bmp.setPixels(px, 0, size, 0, 0, size, size)
@@ -184,11 +204,16 @@ class ProceduralTextures {
                 val colShift = if (row % 2 == 0) 0f else 0.5f
                 val brickU = (u * 4f + colShift)
                 val mortarV = (brickU - brickU.toInt()) < 0.05f
-                val grime = fbm(u, v, 73) * 0.20f
-                val stain = ((1f - v) * 0.08f) // darker near bottom
-                val seam = if (mortarH || mortarV) -0.18f else 0f
-                val lum = (0.78f + grime - stain + seam).coerceIn(0.40f, 1f)
-                px[y * size + x] = gray(lum)
+                val grime = fbm(u, v, 73) * 0.22f
+                val drip = valueNoise(u, v * 0.35f, 12, 91)
+                val stain = ((1f - v) * 0.10f) + if (drip > 0.70f && v < 0.65f) 0.10f else 0f
+                val seam = if (mortarH || mortarV) -0.22f else 0f
+                val moss = valueNoise(u, v, 9, 131) > 0.74f && v < 0.38f
+                val lum = (0.78f + grime - stain + seam).coerceIn(0.36f, 1f)
+                val r = ((lum - if (moss) 0.10f else 0f).coerceIn(0f, 1f) * 255f).toInt()
+                val g = ((lum + if (moss) 0.05f else 0f).coerceIn(0f, 1f) * 255f).toInt()
+                val b = ((lum - if (moss) 0.09f else 0f).coerceIn(0f, 1f) * 255f).toInt()
+                px[y * size + x] = Color.rgb(r, g, b)
             }
         }
         bmp.setPixels(px, 0, size, 0, 0, size, size)
@@ -225,9 +250,9 @@ class ProceduralTextures {
             val v = y.toFloat() / size
             for (x in 0 until size) {
                 val u = x.toFloat() / size
-                val ridge = sin((u * 26f + fbm(u, v, 14) * 4f).toDouble()).toFloat() * 0.18f
-                val n = valueNoise(u, v, 12, 47) * 0.18f
-                val lum = (0.68f + ridge + n).coerceIn(0.35f, 1f)
+                val ridge = sin((u * 30f + fbm(u, v, 14) * 4.5f).toDouble()).toFloat() * 0.22f
+                val n = valueNoise(u, v, 16, 47) * 0.20f
+                val lum = (0.64f + ridge + n).coerceIn(0.30f, 1f)
                 px[y * size + x] = gray(lum)
             }
         }
@@ -243,8 +268,9 @@ class ProceduralTextures {
             for (x in 0 until size) {
                 val u = x.toFloat() / size
                 val leaf = fbm(u, v, 105)
-                val sparkle = cos((u * 30f + v * 20f).toDouble()).toFloat() * 0.08f
-                val lum = (0.62f + leaf * 0.42f + sparkle).coerceIn(0.40f, 1f)
+                val cluster = valueNoise(u, v, 20, 151) * 0.22f
+                val sparkle = cos((u * 34f + v * 22f).toDouble()).toFloat() * 0.09f
+                val lum = (0.56f + leaf * 0.36f + cluster + sparkle).coerceIn(0.34f, 1f)
                 px[y * size + x] = gray(lum)
             }
         }

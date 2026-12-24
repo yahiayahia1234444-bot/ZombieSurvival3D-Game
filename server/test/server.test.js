@@ -467,3 +467,134 @@ test("facebook status, privacy/deletion pages, and expired token rejection work 
     await expiredApp.close();
   }
 });
+
+test("durable purchases persist across server restart and deduplicate repeated txId", async (t) => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zs3d-persist-test-"));
+  t.after(() => {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  });
+
+  // Instance #1: authenticate, earn cash, buy items/upgrades/equipment/backpack/ammo/supply/craft, replay txId
+  const app1 = createServerApp({ persist: true, dataDir: tmpDir, tickIntervalMs: 120 });
+  await new Promise((resolve) => app1.httpServer.listen(0, "127.0.0.1", resolve));
+  const ws1 = new WebSocket(`ws://127.0.0.1:${app1.httpServer.address().port}`);
+  await new Promise((r) => ws1.once("open", r));
+
+  const auth1P = waitForMsg(ws1, (m) => m.type === "auth_ok");
+  ws1.send(JSON.stringify({ type: "auth", uid: "persist_buyer_01", displayName: "PersistTester" }));
+  const auth1 = await auth1P;
+  assert.ok(auth1.playerId);
+
+  // Clear several stages so buyer has plenty of server-authoritative cash
+  let lastCash = auth1.cash;
+  for (const st of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) {
+    const rwP = waitForMsg(ws1, (m) => m.type === "stage_reward" && m.stage === st);
+    ws1.send(JSON.stringify({ type: "stage_clear", stage: st }));
+    const rw = await rwP;
+    lastCash = rw.cash;
+  }
+
+  // Buy special offer SHOTGUN with idempotent txId
+  const buyTxId = "tx-shotgun-unique-001";
+  const buy1P = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.txId === buyTxId);
+  ws1.send(JSON.stringify({ type: "buy_weapon", txId: buyTxId, weaponId: "SHOTGUN", specialOffer: true }));
+  const buy1 = await buy1P;
+  assert.ok(buy1.ownedWeapons.includes("SHOTGUN"));
+  const cashAfterShotgun = buy1.cash;
+  assert.equal(cashAfterShotgun, lastCash - 650);
+
+  // Replay exact same txId -> must return duplicate: true with ZERO extra deduction
+  const dupP = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.txId === buyTxId);
+  ws1.send(JSON.stringify({ type: "buy_weapon", txId: buyTxId, weaponId: "SHOTGUN", specialOffer: true }));
+  const dup = await dupP;
+  assert.equal(dup.duplicate, true);
+  assert.equal(dup.cash, cashAfterShotgun);
+
+  // Buy SWAT_HELMET equipment
+  const eqTxId = "tx-helmet-001";
+  const eqP = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.txId === eqTxId);
+  ws1.send(JSON.stringify({ type: "buy_equipment", txId: eqTxId, equipmentId: "SWAT_HELMET" }));
+  const eqRes = await eqP;
+  assert.ok(eqRes.ownedEquipment.includes("SWAT_HELMET"));
+  assert.equal(eqRes.equippedHelmet, "SWAT_HELMET");
+
+  // Upgrade SHOTGUN DAMAGE stat
+  const upgTxId = "tx-upg-001";
+  const upgP = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.txId === upgTxId);
+  ws1.send(JSON.stringify({ type: "upgrade_weapon", txId: upgTxId, weaponId: "SHOTGUN", stat: "DAMAGE" }));
+  const upgRes = await upgP;
+  assert.equal(upgRes.upgrades.SHOTGUN.DAMAGE, 2);
+
+  // Buy backpack tier 2
+  const bpTxId = "tx-bp-001";
+  const bpP = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.txId === bpTxId);
+  ws1.send(JSON.stringify({ type: "buy_backpack", txId: bpTxId, tier: 2 }));
+  const bpRes = await bpP;
+  assert.equal(bpRes.backpackTier, 2);
+
+  // Buy supply MEDKIT + ammo + craft ammo
+  const medP = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.txId === "tx-med-001");
+  ws1.send(JSON.stringify({ type: "buy_supply", txId: "tx-med-001", kind: "MEDKIT" }));
+  const medRes = await medP;
+  assert.equal(medRes.medkits, auth1.medkits + 1);
+
+  const ammoP = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.txId === "tx-ammo-001");
+  ws1.send(JSON.stringify({ type: "buy_ammo", txId: "tx-ammo-001", weaponId: "SHOTGUN" }));
+  const ammoRes = await ammoP;
+  const shotgunAmmoBeforeCraft = ammoRes.ammoReserve.SHOTGUN;
+
+  const craftP = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.txId === "tx-craft-001");
+  ws1.send(JSON.stringify({ type: "craft", txId: "tx-craft-001", recipeId: "CRAFT_AMMO" }));
+  const craftRes = await craftP;
+  assert.ok(craftRes.ammoReserve.SHOTGUN >= shotgunAmmoBeforeCraft + 18 || craftRes.ammoReserve[craftRes.equippedWeapon] >= 18);
+
+  const finalCashBeforeRestart = craftRes.cash;
+  const finalWeapons = craftRes.ownedWeapons;
+  const finalEquipment = craftRes.ownedEquipment;
+
+  ws1.terminate();
+  app1.httpServer.closeAllConnections?.();
+  await app1.close();
+
+  // Instance #2: completely fresh server pointing at same DATA_DIR -> restore everything!
+  const app2 = createServerApp({ persist: true, dataDir: tmpDir, tickIntervalMs: 120 });
+  await new Promise((resolve) => app2.httpServer.listen(0, "127.0.0.1", resolve));
+  const ws2 = new WebSocket(`ws://127.0.0.1:${app2.httpServer.address().port}`);
+  t.after(async () => {
+    ws2.terminate();
+    app2.httpServer.closeAllConnections?.();
+    await app2.close();
+  });
+  await new Promise((r) => ws2.once("open", r));
+
+  const auth2P = waitForMsg(ws2, (m) => m.type === "auth_ok");
+  ws2.send(JSON.stringify({ type: "auth", uid: "persist_buyer_01" }));
+  const auth2 = await auth2P;
+  assert.equal(auth2.playerId, auth1.playerId);
+  assert.equal(auth2.cash, finalCashBeforeRestart);
+  assert.deepEqual(auth2.ownedWeapons, finalWeapons);
+  assert.deepEqual(auth2.ownedEquipment, finalEquipment);
+  assert.equal(auth2.equippedHelmet, "SWAT_HELMET");
+  assert.equal(auth2.backpackTier, 2);
+  assert.equal(auth2.upgrades.SHOTGUN.DAMAGE, 2);
+  assert.equal(auth2.medkits, auth1.medkits + 1);
+
+  const restoreP = waitForMsg(ws2, (m) => m.type === "inventory_restored");
+  ws2.send(JSON.stringify({ type: "restore_inventory" }));
+  const restored = await restoreP;
+  assert.equal(restored.playerId, auth1.playerId);
+  assert.equal(restored.cash, finalCashBeforeRestart);
+  assert.ok(restored.ownedWeapons.includes("SHOTGUN"));
+  assert.ok(restored.ownedEquipment.includes("SWAT_HELMET"));
+
+  // Replaying old txId after restart STILL deduplicates!
+  const dupAfterRestartP = waitForMsg(ws2, (m) => m.type === "tx_ok" && m.txId === buyTxId);
+  ws2.send(JSON.stringify({ type: "buy_weapon", txId: buyTxId, weaponId: "SHOTGUN", specialOffer: true }));
+  const dupAfterRestart = await dupAfterRestartP;
+  assert.equal(dupAfterRestart.duplicate, true);
+  assert.equal(dupAfterRestart.cash, finalCashBeforeRestart);
+});
+

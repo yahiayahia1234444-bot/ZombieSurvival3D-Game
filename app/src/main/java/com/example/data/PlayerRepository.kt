@@ -134,7 +134,15 @@ class PlayerRepository(
             check(uid == profile.userId) { "Refusing cross-user profile write" }
             val ref = db.collection("players").document(uid)
             val payload = toUpdatePayload(profile, allowInitialPlayerId = false)
-            ref.update(payload).await()
+            try {
+                ref.update(payload).await()
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.NOT_FOUND) {
+                    ref.set(toCreatePayload(profile)).await()
+                } else {
+                    throw e
+                }
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

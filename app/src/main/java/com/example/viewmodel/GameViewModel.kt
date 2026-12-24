@@ -7,7 +7,10 @@ import com.example.data.GameServerClient
 import com.example.data.LocalSaveStore
 import com.example.data.OnlineRoomRepository
 import com.example.data.PlayerRepository
+import com.example.data.ServerInventorySnapshot
 import com.example.data.generateStablePlayerId
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import com.example.engine.GameSimulation
 import com.example.engine.HudSnapshot
 import com.example.engine.SimMatchSummary
@@ -44,6 +47,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -86,17 +90,28 @@ class GameViewModel(
     private val _onlineState = MutableStateFlow(OnlineLobbyState())
     val onlineState: StateFlow<OnlineLobbyState> = _onlineState.asStateFlow()
 
+    private val purchaseLock = Any()
+    private val inFlightPurchaseKeys = mutableSetOf<String>()
+    private val inFlightTxIds = ConcurrentHashMap<String, String>()
+    private val _purchaseInProgress = MutableStateFlow(false)
+    val purchaseInProgress: StateFlow<Boolean> = _purchaseInProgress.asStateFlow()
+    @Volatile private var initialServerSyncSent = false
+
     val gameServerClient = GameServerClient(
         onGiftReceived = { kind, amount ->
             if (kind == "AMMO") simulation.applyIncomingAmmo(amount)
             else simulation.applyIncomingHeal(amount)
         },
-        onPvpDamage = { dmg -> simulation.applyIncomingPvpDamage(dmg) }
+        onPvpDamage = { dmg -> simulation.applyIncomingPvpDamage(dmg) },
+        onInventoryRestored = { snap -> handleServerInventoryRestored(snap) },
+        onPurchaseConfirmed = { txId, snap, duplicate -> handleServerPurchaseConfirmed(txId, snap, duplicate) },
+        onPurchaseRejected = { txId, reason -> handleServerPurchaseRejected(txId, reason) }
     )
 
     private var activeRoomJob: Job? = null
     private var roomSyncJob: Job? = null
     private var lastProcessedEventIds = mutableSetOf<String>()
+    @Volatile
     private var latestProfile: PlayerProfile = (localSaveStore?.load(currentUserId) ?: PlayerProfile(
         userId = currentUserId,
         playerId = generateStablePlayerId(currentUserId),
@@ -113,35 +128,40 @@ class GameViewModel(
     val profileState: StateFlow<UiState<PlayerProfile>> = if (offlineMode || playerRepo == null) {
         _offlineProfileState.asStateFlow()
     } else {
-        playerRepo.observeProfile(currentUserId)
-            .map<PlayerProfile?, UiState<PlayerProfile>> { prof ->
-                if (prof != null) {
-                    latestProfile = prof
-                    localSaveStore?.save(prof, pendingSync = false)
-                    soundEngine.enabled = prof.soundEnabled
-                    UiState.Success(prof)
+        combine(
+            playerRepo.observeProfile(currentUserId)
+                .catch { error ->
+                    val fsError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (fsError == null && error is CancellationException) throw error
+                    Log.w(TAG, "Profile observe error (falling back to local save)", fsError ?: error)
+                    emit(null)
+                },
+            _offlineProfileState
+        ) { cloudProf, localState ->
+            val localProf = (localState as? UiState.Success)?.data ?: latestProfile
+            if (cloudProf != null) {
+                val pending = localSaveStore?.hasPendingSync(currentUserId) == true
+                val inFlight = hasInFlightPurchases()
+                val resolved = if (pending || inFlight) {
+                    LocalSaveStore.mergeOfflineAndCloud(localProf, cloudProf, preferLocalBalances = true)
                 } else {
-                    UiState.Success(latestProfile)
+                    LocalSaveStore.mergeOfflineAndCloud(localProf, cloudProf, preferLocalBalances = false)
                 }
+                latestProfile = resolved
+                localSaveStore?.save(resolved, pendingSync = pending || inFlight)
+                soundEngine.enabled = resolved.soundEnabled
+                UiState.Success(resolved)
+            } else {
+                soundEngine.enabled = localProf.soundEnabled
+                UiState.Success(localProf)
             }
-            .catch { error ->
-                val fsError = generateSequence(error) { it.cause }
-                    .filterIsInstance<FirebaseFirestoreException>()
-                    .firstOrNull()
-                if (fsError == null && error is CancellationException) throw error
-                Log.w(TAG, "Profile observe error (falling back to local save)", fsError ?: error)
-                val cached = localSaveStore?.load(currentUserId)
-                if (cached != null) {
-                    latestProfile = cached
-                    emit(UiState.Success(cached))
-                } else {
-                    emit(UiState.Error((fsError ?: error).message ?: "Failed to load cloud profile"))
-                }
-            }
+        }
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000L),
-                initialValue = UiState.Loading
+                initialValue = UiState.Success(latestProfile)
             )
     }
 
@@ -174,13 +194,21 @@ class GameViewModel(
                 res.onSuccess { cloud ->
                     val localPending = localSaveStore?.takeIf { it.hasPendingSync(currentUserId) }?.load(currentUserId)
                     if (localPending != null) {
-                        val merged = LocalSaveStore.mergeOfflineAndCloud(localPending, cloud)
+                        val merged = LocalSaveStore.mergeOfflineAndCloud(localPending, cloud, preferLocalBalances = true)
                         latestProfile = merged
-                        playerRepo.updateProfile(merged)
-                        localSaveStore.save(merged, pendingSync = false)
+                        localSaveStore.save(merged, pendingSync = true)
+                        _offlineProfileState.value = UiState.Success(merged)
+                        playerRepo.updateProfile(merged).onSuccess {
+                            if (!hasInFlightPurchases()) localSaveStore.markSynced(currentUserId)
+                        }
                     } else {
-                        latestProfile = cloud
-                        localSaveStore?.save(cloud, pendingSync = false)
+                        val merged = LocalSaveStore.mergeOfflineAndCloud(latestProfile, cloud, preferLocalBalances = hasInFlightPurchases())
+                        latestProfile = merged
+                        localSaveStore?.save(merged, pendingSync = hasInFlightPurchases())
+                        _offlineProfileState.value = UiState.Success(merged)
+                    }
+                    if (gameServerClient.state.value.connected) {
+                        gameServerClient.syncInventory(latestProfile, initialSeed = true)
                     }
                     val updatedSnapshot = Triple(latestProfile.displayName, latestProfile.selectedCharacter, latestProfile.photoUrl)
                     val curState = gameServerClient.state.value
@@ -236,6 +264,172 @@ class GameViewModel(
 
     private fun ar(): Boolean = latestProfile.languageEnum() == AppLanguage.AR
 
+    private fun hasInFlightPurchases(): Boolean = synchronized(purchaseLock) {
+        inFlightPurchaseKeys.isNotEmpty()
+    }
+
+    private fun tryAcquirePurchaseLock(itemKey: String): String? {
+        val txId = UUID.randomUUID().toString()
+        val acquired = synchronized(purchaseLock) {
+            if (!inFlightPurchaseKeys.add(itemKey)) {
+                false
+            } else {
+                inFlightTxIds[txId] = itemKey
+                _purchaseInProgress.value = true
+                true
+            }
+        }
+        return if (acquired) txId else null
+    }
+
+    private fun releasePurchaseLock(txId: String) {
+        synchronized(purchaseLock) {
+            val key = inFlightTxIds.remove(txId)
+            if (key != null) {
+                inFlightPurchaseKeys.remove(key)
+            }
+            _purchaseInProgress.value = inFlightPurchaseKeys.isNotEmpty()
+        }
+    }
+
+    private fun scheduleLockSafetyRelease(txId: String) {
+        viewModelScope.launch {
+            delay(4000L)
+            releasePurchaseLock(txId)
+        }
+    }
+
+    private fun mergeServerSnapshot(base: PlayerProfile, snap: ServerInventorySnapshot, authoritativeBalances: Boolean): PlayerProfile {
+        val snapProfile = base.copy(
+            playerId = snap.playerId.ifBlank { base.playerId },
+            cash = snap.cash,
+            gems = snap.gems,
+            highestStage = maxOf(base.highestStage, snap.highestStage).coerceIn(1L, 400L),
+            clearedStages = (base.clearedStages + snap.clearedStages).distinct().sorted(),
+            selectedCharacter = snap.selectedCharacter.ifBlank { base.selectedCharacter },
+            ownedWeapons = (base.ownedWeapons + snap.ownedWeapons).distinct().ifEmpty { listOf("RED9") },
+            ownedEquipment = (base.ownedEquipment + snap.ownedEquipment).distinct(),
+            equippedHelmet = snap.equippedHelmet.ifBlank { base.equippedHelmet },
+            equippedArmor = snap.equippedArmor.ifBlank { base.equippedArmor },
+            equippedUtility = snap.equippedUtility.ifBlank { base.equippedUtility },
+            equippedWeapon = snap.equippedWeapon.ifBlank { base.equippedWeapon },
+            primaryWeaponSlot = snap.primaryWeaponSlot.ifBlank { base.primaryWeaponSlot },
+            secondaryWeaponSlot = snap.secondaryWeaponSlot.ifBlank { base.secondaryWeaponSlot },
+            activeSlot = snap.activeSlot.coerceIn(1, 2),
+            weaponUpgrades = snap.upgrades.ifEmpty { base.weaponUpgrades },
+            backpackTier = maxOf(base.backpackTier, snap.backpackTier).coerceIn(1L, 4L),
+            medkits = snap.medkits,
+            grenades = snap.grenades,
+            ammoReserve = snap.ammoReserve.ifEmpty { base.ammoReserve },
+            scrap = snap.scrap,
+            gunpowder = snap.gunpowder,
+            herbs = snap.herbs,
+            electronics = snap.electronics,
+            rareParts = snap.rareParts,
+            treasures = snap.treasures.ifEmpty { base.treasures }
+        )
+        return LocalSaveStore.mergeOfflineAndCloud(
+            local = base,
+            cloud = snapProfile,
+            preferLocalBalances = !authoritativeBalances
+        )
+    }
+
+    private fun handleServerInventoryRestored(snap: ServerInventorySnapshot) {
+        val pendingLocal = localSaveStore?.hasPendingSync(currentUserId) == true || hasInFlightPurchases()
+        val shouldSeedServer = !initialServerSyncSent
+        initialServerSyncSent = true
+        val merged = mergeServerSnapshot(
+            base = latestProfile,
+            snap = snap,
+            authoritativeBalances = !pendingLocal && snap.inventoryVersion > 0L
+        )
+        latestProfile = merged
+        localSaveStore?.save(merged, pendingSync = pendingLocal)
+        _offlineProfileState.value = UiState.Success(merged)
+        if (shouldSeedServer && gameServerClient.state.value.connected) {
+            gameServerClient.syncInventory(merged, initialSeed = snap.inventoryVersion == 0L)
+        }
+        if (!offlineMode && playerRepo != null && !pendingLocal) {
+            viewModelScope.launch {
+                playerRepo.updateProfile(merged)
+            }
+        }
+    }
+
+    private fun handleServerPurchaseConfirmed(txId: String, snap: ServerInventorySnapshot, duplicate: Boolean) {
+        releasePurchaseLock(txId)
+        val merged = mergeServerSnapshot(latestProfile, snap, authoritativeBalances = true)
+        val stillPending = hasInFlightPurchases()
+        latestProfile = merged
+        localSaveStore?.save(merged, pendingSync = stillPending)
+        _offlineProfileState.value = UiState.Success(merged)
+        if (!offlineMode && playerRepo != null) {
+            viewModelScope.launch {
+                playerRepo.updateProfile(merged).onSuccess {
+                    if (!hasInFlightPurchases()) localSaveStore?.markSynced(currentUserId)
+                }
+            }
+        }
+        if (!duplicate) {
+            val pid = merged.playerId.ifBlank { currentUserId.take(8) }
+            emitToast(
+                if (ar()) "تم تأكيد الشراء وحفظه في حسابك ($pid)"
+                else "Purchase confirmed & saved ($pid)"
+            )
+        }
+    }
+
+    private fun handleServerPurchaseRejected(txId: String, reason: String) {
+        releasePurchaseLock(txId)
+        val msg = when (reason) {
+            "INSUFFICIENT_FUNDS" -> if (ar()) "الرصيد غير كافٍ على الخادم" else "Insufficient funds on server"
+            "ALREADY_OWNED" -> if (ar()) "هذا العنصر مملوك بالفعل" else "Item already owned"
+            "INSUFFICIENT_MATERIALS" -> if (ar()) "مواد التصنيع غير كافية" else "Insufficient crafting materials"
+            else -> if (ar()) "تعذر إتمام الشراء ($reason)" else "Purchase rejected ($reason)"
+        }
+        emitToast(msg, isError = true)
+        if (gameServerClient.state.value.connected) {
+            gameServerClient.restoreInventory()
+        }
+    }
+
+    fun restorePurchasesFromServer() {
+        val localSaved = localSaveStore?.load(currentUserId)
+        if (localSaved != null) {
+            latestProfile = LocalSaveStore.mergeOfflineAndCloud(
+                local = localSaved,
+                cloud = latestProfile,
+                preferLocalBalances = localSaveStore.hasPendingSync(currentUserId)
+            )
+            _offlineProfileState.value = UiState.Success(latestProfile)
+        }
+        if (gameServerClient.state.value.connected) {
+            gameServerClient.restoreInventory()
+            emitToast(if (ar()) "جارٍ استعادة المشتريات..." else "Restoring purchases...")
+        } else if (!offlineMode && playerRepo != null) {
+            viewModelScope.launch {
+                playerRepo.ensureProfile(
+                    userId = currentUserId,
+                    defaultName = latestProfile.displayName,
+                    defaultPhotoUrl = latestProfile.photoUrl,
+                    providers = latestProfile.authProviders,
+                    facebookId = latestProfile.facebookId
+                ).onSuccess { cloud ->
+                    val merged = LocalSaveStore.mergeOfflineAndCloud(latestProfile, cloud, preferLocalBalances = false)
+                    latestProfile = merged
+                    localSaveStore?.save(merged, pendingSync = false)
+                    _offlineProfileState.value = UiState.Success(merged)
+                    emitToast(if (ar()) "تمت استعادة المشتريات (${merged.playerId})" else "Purchases restored (${merged.playerId})")
+                }.onFailure {
+                    emitToast(if (ar()) "تم تحميل المشتريات المحفوظة محلياً" else "Loaded locally saved purchases")
+                }
+            }
+        } else {
+            emitToast(if (ar()) "تم تحديث المشتريات المحفوظة على الجهاز" else "Refreshed local saved purchases")
+        }
+    }
+
     private fun persist(next: PlayerProfile, okMsgAr: String? = null, okMsgEn: String? = null) {
         latestProfile = next
         localSaveStore?.save(next, pendingSync = true)
@@ -248,7 +442,9 @@ class GameViewModel(
         viewModelScope.launch {
             playerRepo.updateProfile(next)
                 .onSuccess {
-                    localSaveStore?.markSynced(currentUserId)
+                    if (!hasInFlightPurchases()) {
+                        localSaveStore?.markSynced(currentUserId)
+                    }
                     val m = if (ar()) okMsgAr else okMsgEn
                     if (!m.isNullOrBlank()) emitToast(m)
                 }
@@ -433,6 +629,7 @@ class GameViewModel(
             "تم اختيار ${preset.nameAr} (${preset.roleAr})",
             "Selected ${preset.nameEn} (${preset.roleEn})"
         )
+        gameServerClient.selectCharacter(preset.name)
     }
 
     fun updatePerformanceMode(enabled: Boolean) {
@@ -550,11 +747,13 @@ class GameViewModel(
             emitToast(if (ar()) "الحقيبة ممتلئة! قم بترقيتها أولاً" else "Backpack full! Upgrade it first", true)
             return
         }
-        val price = if (specialOffer && weapon == GameCatalog.specialOfferWeapon) GameCatalog.SPECIAL_OFFER_DISCOUNT_PRICE else weapon.price
+        val useOffer = specialOffer && weapon == GameCatalog.specialOfferWeapon
+        val price = if (useOffer) GameCatalog.SPECIAL_OFFER_DISCOUNT_PRICE else weapon.price
         if (p.cash < price) {
             emitToast(if (ar()) "رصيد النقود غير كافٍ" else "Insufficient cash", true)
             return
         }
+        val txId = tryAcquirePurchaseLock("weapon:${weapon.name}") ?: return
         val nextWeapons = (p.ownedWeapons + weapon.name).distinct()
         val nextUpgrades = p.weaponUpgrades.toMutableMap().apply { put(weapon.name, PlayerProfile.defaultStatMap()) }
         val nextAmmo = p.ammoReserve.toMutableMap().apply { put(weapon.name, weapon.startingReserve.toLong()) }
@@ -567,7 +766,13 @@ class GameViewModel(
                 ammoReserve = nextAmmo
             )
         )
-        persist(next, "تم شراء ${weapon.nameAr}!", "Purchased ${weapon.nameEn}!")
+        persist(next, "تم شراء ${weapon.nameAr} وحفظه (${next.playerId})!", "Purchased & saved ${weapon.nameEn} (${next.playerId})!")
+        if (gameServerClient.state.value.connected) {
+            gameServerClient.buyWeapon(txId, weapon.name, useOffer)
+            scheduleLockSafetyRelease(txId)
+        } else {
+            releasePurchaseLock(txId)
+        }
     }
 
     fun equipWeapon(weapon: WeaponId) {
@@ -603,6 +808,7 @@ class GameViewModel(
             "تم تجهيز ${weapon.nameAr} في الخانة $targetSlot",
             "Equipped ${weapon.nameEn} in Slot $targetSlot"
         )
+        gameServerClient.equipWeapon(weapon.name, targetSlot)
     }
 
     fun swapActiveWeaponSlot() {
@@ -644,6 +850,7 @@ class GameViewModel(
             emitToast(if (ar()) "تحتاج $cost$ للتطوير" else "Need $$cost to upgrade", true)
             return
         }
+        val txId = tryAcquirePurchaseLock("upgrade:${weapon.name}:${stat.name}") ?: return
         val wMap = (p.weaponUpgrades[weapon.name] ?: PlayerProfile.defaultStatMap()).toMutableMap()
         wMap[stat.name] = (lvl + 1).toLong()
         val all = p.weaponUpgrades.toMutableMap().apply { put(weapon.name, wMap) }
@@ -652,6 +859,12 @@ class GameViewModel(
             "تم تطوير ${stat.nameAr} للمستوى ${lvl + 1}",
             "Upgraded ${stat.nameEn} to Lv.${lvl + 1}"
         )
+        if (gameServerClient.state.value.connected) {
+            gameServerClient.upgradeWeapon(txId, weapon.name, stat.name)
+            scheduleLockSafetyRelease(txId)
+        } else {
+            releasePurchaseLock(txId)
+        }
     }
 
     fun buyBackpack(tier: BackpackTier) {
@@ -661,8 +874,15 @@ class GameViewModel(
             emitToast(if (ar()) "رصيد النقود غير كافٍ" else "Insufficient cash", true)
             return
         }
+        val txId = tryAcquirePurchaseLock("backpack:${tier.tier}") ?: return
         val next = checkAchievements(p.copy(cash = p.cash - tier.price, backpackTier = tier.tier.toLong()))
         persist(next, "تم ترقية الحقيبة إلى ${tier.nameAr}", "Upgraded to ${tier.nameEn}")
+        if (gameServerClient.state.value.connected) {
+            gameServerClient.buyBackpack(txId, tier.tier)
+            scheduleLockSafetyRelease(txId)
+        } else {
+            releasePurchaseLock(txId)
+        }
     }
 
     fun buyEquipment(item: EquipmentId) {
@@ -675,6 +895,7 @@ class GameViewModel(
             emitToast(if (ar()) "رصيد النقود غير كافٍ" else "Insufficient cash", true)
             return
         }
+        val txId = tryAcquirePurchaseLock("eq:${item.name}") ?: return
         val nextOwned = (p.ownedEquipment + item.name).distinct()
         val updated = when (item.category) {
             EquipmentCategory.HELMET -> p.copy(cash = p.cash - item.price, ownedEquipment = nextOwned, equippedHelmet = item.name)
@@ -683,6 +904,12 @@ class GameViewModel(
             else -> p.copy(cash = p.cash - item.price, ownedEquipment = nextOwned)
         }
         persist(updated, "تم شراء وتجهيز ${item.nameAr}!", "Purchased ${item.nameEn}!")
+        if (gameServerClient.state.value.connected) {
+            gameServerClient.buyEquipment(txId, item.name)
+            scheduleLockSafetyRelease(txId)
+        } else {
+            releasePurchaseLock(txId)
+        }
     }
 
     fun equipEquipment(item: EquipmentId) {
@@ -695,6 +922,7 @@ class GameViewModel(
             else -> return
         }
         persist(updated, "تم تجهيز ${item.nameAr}", "Equipped ${item.nameEn}")
+        gameServerClient.equipEquipment(item.name)
     }
 
     fun buyMedkit() {
@@ -705,7 +933,14 @@ class GameViewModel(
         if (p.cash < GameCatalog.MEDKIT_PRICE) {
             emitToast(if (ar()) "رصيد غير كافٍ" else "Not enough cash", true); return
         }
+        val txId = tryAcquirePurchaseLock("supply:MEDKIT") ?: return
         persist(p.copy(cash = p.cash - GameCatalog.MEDKIT_PRICE, medkits = p.medkits + 1), "تم شراء علاج", "Bought medkit")
+        if (gameServerClient.state.value.connected) {
+            gameServerClient.buySupply(txId, "MEDKIT")
+            scheduleLockSafetyRelease(txId)
+        } else {
+            releasePurchaseLock(txId)
+        }
     }
 
     fun buyGrenade() {
@@ -716,7 +951,14 @@ class GameViewModel(
         if (p.cash < GameCatalog.GRENADE_PRICE) {
             emitToast(if (ar()) "رصيد غير كافٍ" else "Not enough cash", true); return
         }
+        val txId = tryAcquirePurchaseLock("supply:GRENADE") ?: return
         persist(p.copy(cash = p.cash - GameCatalog.GRENADE_PRICE, grenades = p.grenades + 1), "تم شراء قنبلة", "Bought grenade")
+        if (gameServerClient.state.value.connected) {
+            gameServerClient.buySupply(txId, "GRENADE")
+            scheduleLockSafetyRelease(txId)
+        } else {
+            releasePurchaseLock(txId)
+        }
     }
 
     fun buyAmmoBundle(weapon: WeaponId) {
@@ -725,9 +967,16 @@ class GameViewModel(
         if (p.cash < GameCatalog.AMMO_BUNDLE_PRICE) {
             emitToast(if (ar()) "رصيد غير كافٍ" else "Not enough cash", true); return
         }
+        val txId = tryAcquirePurchaseLock("ammo:${weapon.name}") ?: return
         val add = if (weapon == WeaponId.BAZOOKA) 3 else 24
         val nextAmmo = p.ammoReserve.toMutableMap().apply { put(weapon.name, (this[weapon.name] ?: 0L) + add) }
         persist(p.copy(cash = p.cash - GameCatalog.AMMO_BUNDLE_PRICE, ammoReserve = nextAmmo), "تم شراء +$add ذخيرة", "Bought +$add ammo")
+        if (gameServerClient.state.value.connected) {
+            gameServerClient.buyAmmo(txId, weapon.name)
+            scheduleLockSafetyRelease(txId)
+        } else {
+            releasePurchaseLock(txId)
+        }
     }
 
     fun sellGem() {
@@ -735,7 +984,14 @@ class GameViewModel(
         if (p.gems <= 0) {
             emitToast(if (ar()) "لا تملك جواهر للبيع" else "No gems to sell", true); return
         }
+        val txId = tryAcquirePurchaseLock("sell:GEM") ?: return
         persist(p.copy(gems = p.gems - 1, cash = p.cash + GameCatalog.GEM_SELL_PRICE), "تم بيع جوهرة +${GameCatalog.GEM_SELL_PRICE}$", "Sold 1 gem +$${GameCatalog.GEM_SELL_PRICE}")
+        if (gameServerClient.state.value.connected) {
+            gameServerClient.sellGem(txId)
+            scheduleLockSafetyRelease(txId)
+        } else {
+            releasePurchaseLock(txId)
+        }
     }
 
     fun sellTreasure(t: TreasureId) {
@@ -757,6 +1013,7 @@ class GameViewModel(
             emitToast(if (ar()) "مواد التصنيع غير كافية" else "Not enough crafting materials", true)
             return
         }
+        val txId = tryAcquirePurchaseLock("craft:${recipe.name}") ?: return
         val base = p.copy(
             scrap = p.scrap - recipe.scrapCost,
             gunpowder = p.gunpowder - recipe.gunpowderCost,
@@ -773,6 +1030,12 @@ class GameViewModel(
             CraftRecipeId.CRAFT_MEDKIT -> base.copy(medkits = base.medkits + 1)
         }
         persist(next, "تم التصنيع بنجاح!", "Crafted successfully!")
+        if (gameServerClient.state.value.connected) {
+            gameServerClient.craftItem(txId, recipe.name)
+            scheduleLockSafetyRelease(txId)
+        } else {
+            releasePurchaseLock(txId)
+        }
     }
 
     // --- Daily Reward ---

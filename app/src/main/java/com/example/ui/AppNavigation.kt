@@ -184,6 +184,7 @@ private fun AuthenticatedGameShell(
     val activeMatch by vm.activeMatch.collectAsStateWithLifecycle()
     val hudState by vm.hudState.collectAsStateWithLifecycle()
     val onlineState by vm.onlineState.collectAsStateWithLifecycle()
+    val purchaseInProgress by vm.purchaseInProgress.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(MainTab.HOME) }
@@ -302,7 +303,9 @@ private fun AuthenticatedGameShell(
                                     onSellGem = vm::sellGem,
                                     onSellTreasure = vm::sellTreasure,
                                     onBuyEquipment = vm::buyEquipment,
-                                    onEquipEquipment = vm::equipEquipment
+                                    onEquipEquipment = vm::equipEquipment,
+                                    purchaseInProgress = purchaseInProgress,
+                                    onRestorePurchases = vm::restorePurchasesFromServer
                                 )
                                 MainTab.INVENTORY -> InventoryAndCraftScreen(
                                     profile = p,
