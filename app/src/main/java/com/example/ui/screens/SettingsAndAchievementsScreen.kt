@@ -676,14 +676,19 @@ fun SettingsAndAchievementsScreen(
                         Text(if (isAr) "اللغة والصوت" else "Language & Audio", style = MaterialTheme.typography.titleSmall, color = Color.White, fontWeight = FontWeight.Bold)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip(
-                                selected = isAr,
+                                selected = lang == AppLanguage.AR,
                                 onClick = { onLanguageChanged(AppLanguage.AR) },
                                 label = { Text("العربية (RTL)") }
                             )
                             FilterChip(
-                                selected = !isAr,
+                                selected = lang == AppLanguage.EN,
                                 onClick = { onLanguageChanged(AppLanguage.EN) },
-                                label = { Text("English (LTR)") }
+                                label = { Text("English") }
+                            )
+                            FilterChip(
+                                selected = lang == AppLanguage.FR,
+                                onClick = { onLanguageChanged(AppLanguage.FR) },
+                                label = { Text("Français") }
                             )
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

@@ -20,13 +20,15 @@ import kotlin.math.sqrt
  */
 data class PbrTexPair(
     val albedo: Int,
-    val normal: Int
+    val normal: Int,
+    val avgLum: Float = 0.5f
 )
 
 class ProceduralTextures {
     var whiteTex: Int = 0
     var flatNormalTex: Int = 0
     var shadowTex: Int = 0
+    var neutralFallbackTex: Int = 0
 
     // Active default aliases (kept for compatibility across renderer passes)
     var groundTex: Int = 0
@@ -54,18 +56,29 @@ class ProceduralTextures {
                 val mip = useMipmaps && candidate >= 256
                 whiteTex = uploadBitmap(createSolidColor(Color.WHITE), false)
                 flatNormalTex = uploadBitmap(createSolidColor(Color.rgb(128, 128, 255)), false)
+                neutralFallbackTex = uploadBitmap(createSolidColor(Color.rgb(184, 189, 194)), false)
                 shadowTex = uploadBitmap(createSoftShadowBitmap(candidate.coerceAtMost(256)), false, clampEdge = true)
 
                 if (context != null) {
                     for (name in PBR_MATERIAL_NAMES) {
-                        val albedoId = loadAssetPng(context, "textures/pbr/${name}_albedo.png", candidate, mip)
-                        val normalId = loadAssetPng(context, "textures/pbr/${name}_normal.png", candidate, mip)
+                        val (albedoId, avgLum) = loadAssetPngWithLum(context, "textures/pbr/${name}_albedo.png", candidate, mip)
+                        val (normalId, _) = loadAssetPngWithLum(context, "textures/pbr/${name}_normal.png", candidate, mip, computeLum = false)
                         if (albedoId != 0 && normalId != 0) {
-                            pbrPairs[name] = PbrTexPair(albedoId, normalId)
+                            pbrPairs[name] = PbrTexPair(albedoId, normalId, avgLum.coerceIn(0.18f, 1.0f))
                         } else {
-                            val fbA = if (albedoId != 0) albedoId else uploadBitmap(createProceduralFallback(name, candidate), mip)
+                            val fbBmp = if (albedoId == 0) createProceduralFallback(name, candidate) else null
+                            val fbLum = if (fbBmp != null) computeBitmapMeanLuminance(fbBmp) else avgLum
+                            val fbA = if (albedoId != 0) albedoId else uploadBitmap(fbBmp!!, mip)
                             val fbN = if (normalId != 0) normalId else flatNormalTex
-                            pbrPairs[name] = PbrTexPair(fbA, fbN)
+                            CrashDiagnostics.recordError(
+                                "PBR_TEX_FALLBACK",
+                                IllegalStateException("Fallback used for $name (albedo=$albedoId, normal=$normalId)")
+                            )
+                            pbrPairs[name] = PbrTexPair(
+                                if (fbA != 0) fbA else neutralFallbackTex,
+                                fbN,
+                                fbLum.coerceIn(0.25f, 1.0f)
+                            )
                         }
                     }
                 }
@@ -103,7 +116,12 @@ class ProceduralTextures {
             "concrete", "hospital_tile", "wood_crate" -> concreteTex
             else -> groundTex
         }
-        return PbrTexPair(if (fallbackAlbedo != 0) fallbackAlbedo else whiteTex, flatNormalTex)
+        val safeTex = when {
+            fallbackAlbedo != 0 -> fallbackAlbedo
+            neutralFallbackTex != 0 -> neutralFallbackTex
+            else -> whiteTex
+        }
+        return PbrTexPair(safeTex, flatNormalTex, avgLum = 0.72f)
     }
 
     fun groundPairForZone(zone: ZoneId): PbrTexPair = when (zone.biomeFamily) {
@@ -138,16 +156,51 @@ class ProceduralTextures {
         }
         allLoadedIds.clear()
         pbrPairs.clear()
-        whiteTex = 0; flatNormalTex = 0; shadowTex = 0
+        whiteTex = 0; flatNormalTex = 0; shadowTex = 0; neutralFallbackTex = 0
         groundTex = 0; roadTex = 0; concreteTex = 0
         metalTex = 0; barkTex = 0; foliageTex = 0; fabricTex = 0
         builtSize = -1
     }
 
-    private fun loadAssetPng(context: Context, assetPath: String, targetSize: Int, mipmap: Boolean): Int {
+    private fun computeBitmapMeanLuminance(bmp: Bitmap): Float {
+        return try {
+            val w = bmp.width
+            val h = bmp.height
+            if (w <= 0 || h <= 0) return 0.5f
+            val stepX = (w / 16).coerceAtLeast(1)
+            val stepY = (h / 16).coerceAtLeast(1)
+            var sum = 0.0
+            var count = 0
+            var y = 0
+            while (y < h) {
+                var x = 0
+                while (x < w) {
+                    val px = bmp.getPixel(x, y)
+                    val r = Color.red(px) / 255f
+                    val g = Color.green(px) / 255f
+                    val b = Color.blue(px) / 255f
+                    sum += PbrShadingMath.luminance(r, g, b)
+                    count++
+                    x += stepX
+                }
+                y += stepY
+            }
+            if (count > 0) (sum / count).toFloat().coerceIn(0.18f, 1.0f) else 0.5f
+        } catch (_: Throwable) {
+            0.5f
+        }
+    }
+
+    private fun loadAssetPngWithLum(
+        context: Context,
+        assetPath: String,
+        targetSize: Int,
+        mipmap: Boolean,
+        computeLum: Boolean = true
+    ): Pair<Int, Float> {
         return try {
             val raw = context.assets.open(assetPath).use { it.readBytes() }
-            val decoded = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return 0
+            val decoded = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return 0 to 0.5f
             val bmp = if (decoded.width > targetSize || decoded.height > targetSize) {
                 Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true).also {
                     if (it !== decoded) decoded.recycle()
@@ -155,10 +208,12 @@ class ProceduralTextures {
             } else {
                 decoded
             }
-            uploadBitmap(bmp, mipmap)
+            val lum = if (computeLum) computeBitmapMeanLuminance(bmp) else 0.5f
+            val id = uploadBitmap(bmp, mipmap)
+            id to lum
         } catch (t: Throwable) {
             CrashDiagnostics.recordError("PBR_TEX_LOAD", t, assetPath)
-            0
+            0 to 0.5f
         }
     }
 

@@ -163,7 +163,23 @@ const VALID_CHARACTERS = new Set([
   "RIMA_WINTER",
   "DANA_SHADOW",
   "YASMIN_CAPTAIN",
+  "BILAL_PILOT",
+  "FARAH_BIOCHEM",
+  "ADEL_BREACHER",
+  "NOUR_SHARPSHOOTER",
+  "SAMI_HAZMAT",
 ]);
+
+const VALID_AGE_GROUPS = new Set([
+  "",
+  "TEEN_13_15",
+  "YOUNG_16_17",
+  "ADULT_18_PLUS",
+  "PREFER_NOT_TO_SAY",
+]);
+
+const CURRENT_SAVE_VERSION = 3;
+const MAX_OPERATION_LOG = 40;
 
 const VALID_STATS = new Set(["DAMAGE", "FIRE_RATE", "MAG_SIZE", "RELOAD_SPEED"]);
 
@@ -455,11 +471,15 @@ function createServerApp(options = {}) {
         primaryWeaponSlot: "RED9",
         secondaryWeaponSlot: "",
         activeSlot: 1,
+        weaponBagOrder: ["RED9"],
+        loadoutModifiedAt: 0,
         upgrades: { RED9: { DAMAGE: 1, FIRE_RATE: 1, MAG_SIZE: 1, RELOAD_SPEED: 1 } },
         clearedStages: new Set(),
         backpackTier: 1,
         medkits: 3,
         grenades: 2,
+        foodRations: 3,
+        waterBottles: 3,
         ammoReserve: { RED9: 84 },
         scrap: 8,
         gunpowder: 6,
@@ -467,6 +487,10 @@ function createServerApp(options = {}) {
         electronics: 3,
         rareParts: 0,
         treasures: {},
+        ageGroup: "",
+        profileCompleted: false,
+        saveVersion: CURRENT_SAVE_VERSION,
+        operationLog: [],
         processedTxIds: [],
         inventoryVersion: 1,
         updatedAt: Date.now(),
@@ -474,13 +498,21 @@ function createServerApp(options = {}) {
     }
     const l = ledgers.get(uid);
     if (!l.ownedEquipment) l.ownedEquipment = new Set();
+    if (!Array.isArray(l.weaponBagOrder)) l.weaponBagOrder = Array.from(l.ownedWeapons);
+    if (!Number.isFinite(l.loadoutModifiedAt)) l.loadoutModifiedAt = 0;
     if (!l.ammoReserve || typeof l.ammoReserve !== "object") l.ammoReserve = { RED9: 84 };
     if (!l.treasures || typeof l.treasures !== "object") l.treasures = {};
     if (!Array.isArray(l.processedTxIds)) l.processedTxIds = [];
+    if (!Array.isArray(l.operationLog)) l.operationLog = [];
+    if (typeof l.ageGroup !== "string" || !VALID_AGE_GROUPS.has(l.ageGroup)) l.ageGroup = "";
+    if (typeof l.profileCompleted !== "boolean") l.profileCompleted = false;
+    if (!Number.isFinite(l.saveVersion)) l.saveVersion = CURRENT_SAVE_VERSION;
     if (!Number.isFinite(l.inventoryVersion)) l.inventoryVersion = 1;
     if (!Number.isFinite(l.backpackTier)) l.backpackTier = 1;
     if (!Number.isFinite(l.medkits)) l.medkits = 3;
     if (!Number.isFinite(l.grenades)) l.grenades = 2;
+    if (!Number.isFinite(l.foodRations)) l.foodRations = 3;
+    if (!Number.isFinite(l.waterBottles)) l.waterBottles = 3;
     if (!Number.isFinite(l.scrap)) l.scrap = 8;
     if (!Number.isFinite(l.gunpowder)) l.gunpowder = 6;
     if (!Number.isFinite(l.herbs)) l.herbs = 5;
@@ -490,9 +522,26 @@ function createServerApp(options = {}) {
     return l;
   }
 
+  function appendOpLog(ledger, entry) {
+    const clean = sanitizeText(entry, "", 120);
+    if (!clean) return;
+    if (!Array.isArray(ledger.operationLog)) ledger.operationLog = [];
+    ledger.operationLog.push(`${Date.now()}|${clean}`);
+    if (ledger.operationLog.length > MAX_OPERATION_LOG) {
+      ledger.operationLog = ledger.operationLog.slice(-MAX_OPERATION_LOG);
+    }
+    ledger.saveVersion = CURRENT_SAVE_VERSION;
+  }
+
   function inventoryPayload(ledger) {
     return {
       playerId: ledger.playerId,
+      displayName: ledger.displayName || "Survivor",
+      // Private to owner-only inventory sync; NEVER included in friends/rooms/public state
+      ageGroup: VALID_AGE_GROUPS.has(ledger.ageGroup) ? ledger.ageGroup : "",
+      profileCompleted: Boolean(ledger.profileCompleted),
+      saveVersion: Math.max(CURRENT_SAVE_VERSION, Number(ledger.saveVersion) || CURRENT_SAVE_VERSION),
+      operationLog: Array.isArray(ledger.operationLog) ? ledger.operationLog.slice(-MAX_OPERATION_LOG) : [],
       inventoryVersion: ledger.inventoryVersion || 1,
       updatedAt: ledger.updatedAt || Date.now(),
       selectedCharacter: ledger.selectedCharacter,
@@ -509,10 +558,16 @@ function createServerApp(options = {}) {
       primaryWeaponSlot: ledger.primaryWeaponSlot || ledger.equippedWeapon || "RED9",
       secondaryWeaponSlot: ledger.secondaryWeaponSlot || "",
       activeSlot: ledger.activeSlot === 2 ? 2 : 1,
+      weaponBagOrder: Array.isArray(ledger.weaponBagOrder)
+        ? ledger.weaponBagOrder.filter((w) => ledger.ownedWeapons.has(w))
+        : Array.from(ledger.ownedWeapons),
+      loadoutModifiedAt: Number(ledger.loadoutModifiedAt) || 0,
       upgrades: ledger.upgrades,
       backpackTier: clamp(ledger.backpackTier || 1, 1, 4),
       medkits: Math.max(0, Number(ledger.medkits) || 0),
       grenades: Math.max(0, Number(ledger.grenades) || 0),
+      foodRations: Math.max(0, Number(ledger.foodRations ?? 3) || 0),
+      waterBottles: Math.max(0, Number(ledger.waterBottles ?? 3) || 0),
       ammoReserve: ledger.ammoReserve || {},
       scrap: Math.max(0, Number(ledger.scrap) || 0),
       gunpowder: Math.max(0, Number(ledger.gunpowder) || 0),
@@ -600,69 +655,84 @@ function createServerApp(options = {}) {
 
   function loadState() {
     if (!persistEnabled) return;
-    try {
-      if (!isPathInside(dataDir, stateFile) || !fs.existsSync(stateFile)) return;
-      const raw = JSON.parse(fs.readFileSync(stateFile, "utf8"));
-      for (const [uid, data] of Object.entries(raw.ledgers || {})) {
-        const cleanUid = sanitizeUid(uid);
-        if (!cleanUid) continue;
-        const fc = sanitizeText(data.friendCode, makeCode(6), 8);
-        friendCodeIndex.set(fc, cleanUid);
-        const fbId = sanitizeText(data.facebookId || "", "", 64);
-        if (fbId) facebookIndex.set(fbId, cleanUid);
-        const pid = sanitizeText(data.playerId, generateStablePlayerId(cleanUid), 24);
-        playerIdIndex.set(pid, cleanUid);
-        ledgers.set(cleanUid, {
-          uid: cleanUid,
-          playerId: pid,
-          displayName: sanitizeText(data.displayName, "Survivor", 40),
-          photoUrl: sanitizePhotoUrl(data.photoUrl),
-          facebookId: fbId,
-          authProviders: new Set(Array.isArray(data.authProviders) ? data.authProviders.slice(0, 6) : []),
-          friendCode: fc,
-          friends: new Set(Array.isArray(data.friends) ? data.friends : []),
-          incomingRequests: new Set(Array.isArray(data.incomingRequests) ? data.incomingRequests : []),
-          outgoingRequests: new Set(Array.isArray(data.outgoingRequests) ? data.outgoingRequests : []),
-          selectedCharacter: VALID_CHARACTERS.has(data.selectedCharacter) ? data.selectedCharacter : "FARES_TACTICAL",
-          cash: Math.max(0, Number(data.cash) || 0),
-          gems: Math.max(0, Number(data.gems) || 0),
-          highestStage: clamp(data.highestStage || 1, 1, MAX_STAGE),
-          ownedWeapons: new Set(
-            Array.isArray(data.ownedWeapons) && data.ownedWeapons.length > 0
-              ? data.ownedWeapons.filter((w) => WEAPON_PRICES[w] !== undefined)
-              : ["RED9"]
-          ),
-          ownedEquipment: new Set(
-            Array.isArray(data.ownedEquipment)
-              ? data.ownedEquipment.filter((e) => EQUIPMENT_PRICES[e] !== undefined)
-              : []
-          ),
-          equippedHelmet: EQUIPMENT_PRICES[data.equippedHelmet]?.slot === "HELMET" ? data.equippedHelmet : "",
-          equippedArmor: EQUIPMENT_PRICES[data.equippedArmor]?.slot === "ARMOR" ? data.equippedArmor : "",
-          equippedUtility: EQUIPMENT_PRICES[data.equippedUtility]?.slot === "UTILITY" ? data.equippedUtility : "",
-          equippedWeapon: WEAPON_PRICES[data.equippedWeapon] !== undefined ? data.equippedWeapon : "RED9",
-          primaryWeaponSlot: WEAPON_PRICES[data.primaryWeaponSlot] !== undefined ? data.primaryWeaponSlot : (WEAPON_PRICES[data.equippedWeapon] !== undefined ? data.equippedWeapon : "RED9"),
-          secondaryWeaponSlot: WEAPON_PRICES[data.secondaryWeaponSlot] !== undefined ? data.secondaryWeaponSlot : "",
-          activeSlot: data.activeSlot === 2 ? 2 : 1,
-          upgrades: data.upgrades && typeof data.upgrades === "object" ? data.upgrades : { RED9: { DAMAGE: 1, FIRE_RATE: 1, MAG_SIZE: 1, RELOAD_SPEED: 1 } },
-          clearedStages: new Set(Array.isArray(data.clearedStages) ? data.clearedStages : []),
-          backpackTier: clamp(data.backpackTier || 1, 1, 4),
-          medkits: Math.max(0, Number(data.medkits ?? 3) || 0),
-          grenades: Math.max(0, Number(data.grenades ?? 2) || 0),
-          ammoReserve: data.ammoReserve && typeof data.ammoReserve === "object" ? data.ammoReserve : { RED9: 84 },
-          scrap: Math.max(0, Number(data.scrap ?? 8) || 0),
-          gunpowder: Math.max(0, Number(data.gunpowder ?? 6) || 0),
-          herbs: Math.max(0, Number(data.herbs ?? 5) || 0),
-          electronics: Math.max(0, Number(data.electronics ?? 3) || 0),
-          rareParts: Math.max(0, Number(data.rareParts ?? 0) || 0),
-          treasures: data.treasures && typeof data.treasures === "object" ? data.treasures : {},
-          processedTxIds: Array.isArray(data.processedTxIds) ? data.processedTxIds.slice(-MAX_PROCESSED_TX_IDS) : [],
-          inventoryVersion: Math.max(1, Number(data.inventoryVersion) || 1),
-          updatedAt: Number(data.updatedAt) || Date.now(),
-        });
+    const backupFile = `${stateFile}.bak`;
+    const candidates = [stateFile, backupFile];
+    for (const filePath of candidates) {
+      try {
+        if (!isPathInside(dataDir, filePath) || !fs.existsSync(filePath)) continue;
+        const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+        for (const [uid, data] of Object.entries(raw.ledgers || {})) {
+          const cleanUid = sanitizeUid(uid);
+          if (!cleanUid) continue;
+          const fc = sanitizeText(data.friendCode, makeCode(6), 8);
+          friendCodeIndex.set(fc, cleanUid);
+          const fbId = sanitizeText(data.facebookId || "", "", 64);
+          if (fbId) facebookIndex.set(fbId, cleanUid);
+          const pid = sanitizeText(data.playerId, generateStablePlayerId(cleanUid), 24);
+          playerIdIndex.set(pid, cleanUid);
+          ledgers.set(cleanUid, {
+            uid: cleanUid,
+            playerId: pid,
+            displayName: sanitizeText(data.displayName, "Survivor", 40),
+            photoUrl: sanitizePhotoUrl(data.photoUrl),
+            facebookId: fbId,
+            authProviders: new Set(Array.isArray(data.authProviders) ? data.authProviders.slice(0, 6) : []),
+            friendCode: fc,
+            friends: new Set(Array.isArray(data.friends) ? data.friends : []),
+            incomingRequests: new Set(Array.isArray(data.incomingRequests) ? data.incomingRequests : []),
+            outgoingRequests: new Set(Array.isArray(data.outgoingRequests) ? data.outgoingRequests : []),
+            selectedCharacter: VALID_CHARACTERS.has(data.selectedCharacter) ? data.selectedCharacter : "FARES_TACTICAL",
+            cash: Math.max(0, Number(data.cash) || 0),
+            gems: Math.max(0, Number(data.gems) || 0),
+            highestStage: clamp(data.highestStage || 1, 1, MAX_STAGE),
+            ownedWeapons: new Set(
+              Array.isArray(data.ownedWeapons) && data.ownedWeapons.length > 0
+                ? data.ownedWeapons.filter((w) => WEAPON_PRICES[w] !== undefined)
+                : ["RED9"]
+            ),
+            ownedEquipment: new Set(
+              Array.isArray(data.ownedEquipment)
+                ? data.ownedEquipment.filter((e) => EQUIPMENT_PRICES[e] !== undefined)
+                : []
+            ),
+            equippedHelmet: EQUIPMENT_PRICES[data.equippedHelmet]?.slot === "HELMET" ? data.equippedHelmet : "",
+            equippedArmor: EQUIPMENT_PRICES[data.equippedArmor]?.slot === "ARMOR" ? data.equippedArmor : "",
+            equippedUtility: EQUIPMENT_PRICES[data.equippedUtility]?.slot === "UTILITY" ? data.equippedUtility : "",
+            equippedWeapon: WEAPON_PRICES[data.equippedWeapon] !== undefined ? data.equippedWeapon : "RED9",
+            primaryWeaponSlot: WEAPON_PRICES[data.primaryWeaponSlot] !== undefined ? data.primaryWeaponSlot : (WEAPON_PRICES[data.equippedWeapon] !== undefined ? data.equippedWeapon : "RED9"),
+            secondaryWeaponSlot: WEAPON_PRICES[data.secondaryWeaponSlot] !== undefined ? data.secondaryWeaponSlot : "",
+            activeSlot: data.activeSlot === 2 ? 2 : 1,
+            weaponBagOrder: Array.isArray(data.weaponBagOrder)
+              ? data.weaponBagOrder.filter((w) => WEAPON_PRICES[w] !== undefined)
+              : [],
+            loadoutModifiedAt: Math.max(0, Number(data.loadoutModifiedAt) || 0),
+            upgrades: data.upgrades && typeof data.upgrades === "object" ? data.upgrades : { RED9: { DAMAGE: 1, FIRE_RATE: 1, MAG_SIZE: 1, RELOAD_SPEED: 1 } },
+            clearedStages: new Set(Array.isArray(data.clearedStages) ? data.clearedStages : []),
+            backpackTier: clamp(data.backpackTier || 1, 1, 4),
+            medkits: Math.max(0, Number(data.medkits ?? 3) || 0),
+            grenades: Math.max(0, Number(data.grenades ?? 2) || 0),
+            foodRations: Math.max(0, Number(data.foodRations ?? 3) || 0),
+            waterBottles: Math.max(0, Number(data.waterBottles ?? 3) || 0),
+            ammoReserve: data.ammoReserve && typeof data.ammoReserve === "object" ? data.ammoReserve : { RED9: 84 },
+            scrap: Math.max(0, Number(data.scrap ?? 8) || 0),
+            gunpowder: Math.max(0, Number(data.gunpowder ?? 6) || 0),
+            herbs: Math.max(0, Number(data.herbs ?? 5) || 0),
+            electronics: Math.max(0, Number(data.electronics ?? 3) || 0),
+            rareParts: Math.max(0, Number(data.rareParts ?? 0) || 0),
+            treasures: data.treasures && typeof data.treasures === "object" ? data.treasures : {},
+            ageGroup: VALID_AGE_GROUPS.has(data.ageGroup) ? data.ageGroup : "",
+            profileCompleted: Boolean(data.profileCompleted),
+            saveVersion: Math.max(CURRENT_SAVE_VERSION, Number(data.saveVersion) || CURRENT_SAVE_VERSION),
+            operationLog: Array.isArray(data.operationLog) ? data.operationLog.slice(-MAX_OPERATION_LOG) : [],
+            processedTxIds: Array.isArray(data.processedTxIds) ? data.processedTxIds.slice(-MAX_PROCESSED_TX_IDS) : [],
+            inventoryVersion: Math.max(1, Number(data.inventoryVersion) || 1),
+            updatedAt: Number(data.updatedAt) || Date.now(),
+          });
+        }
+        return; // Loaded cleanly from primary or recovered from backup
+      } catch (err) {
+        console.warn(`Could not load state file ${filePath}:`, err.message);
       }
-    } catch (err) {
-      console.warn("Could not load state file:", err.message);
     }
   }
 
@@ -676,7 +746,7 @@ function createServerApp(options = {}) {
     try {
       if (!isPathInside(dataDir, stateFile)) return;
       fs.mkdirSync(dataDir, { recursive: true });
-      const out = { ledgers: {} };
+      const out = { saveSchemaVersion: CURRENT_SAVE_VERSION, ledgers: {} };
       for (const [uid, l] of ledgers.entries()) {
         out.ledgers[uid] = {
           playerId: l.playerId,
@@ -701,11 +771,15 @@ function createServerApp(options = {}) {
           primaryWeaponSlot: l.primaryWeaponSlot || l.equippedWeapon || "RED9",
           secondaryWeaponSlot: l.secondaryWeaponSlot || "",
           activeSlot: l.activeSlot === 2 ? 2 : 1,
+          weaponBagOrder: Array.isArray(l.weaponBagOrder) ? l.weaponBagOrder : Array.from(l.ownedWeapons),
+          loadoutModifiedAt: Math.max(0, Number(l.loadoutModifiedAt) || 0),
           upgrades: l.upgrades,
           clearedStages: Array.from(l.clearedStages),
           backpackTier: clamp(l.backpackTier || 1, 1, 4),
           medkits: Math.max(0, Number(l.medkits) || 0),
           grenades: Math.max(0, Number(l.grenades) || 0),
+          foodRations: Math.max(0, Number(l.foodRations ?? 3) || 0),
+          waterBottles: Math.max(0, Number(l.waterBottles ?? 3) || 0),
           ammoReserve: l.ammoReserve || {},
           scrap: Math.max(0, Number(l.scrap) || 0),
           gunpowder: Math.max(0, Number(l.gunpowder) || 0),
@@ -713,10 +787,21 @@ function createServerApp(options = {}) {
           electronics: Math.max(0, Number(l.electronics) || 0),
           rareParts: Math.max(0, Number(l.rareParts) || 0),
           treasures: l.treasures || {},
+          ageGroup: VALID_AGE_GROUPS.has(l.ageGroup) ? l.ageGroup : "",
+          profileCompleted: Boolean(l.profileCompleted),
+          saveVersion: Math.max(CURRENT_SAVE_VERSION, Number(l.saveVersion) || CURRENT_SAVE_VERSION),
+          operationLog: Array.isArray(l.operationLog) ? l.operationLog.slice(-MAX_OPERATION_LOG) : [],
           processedTxIds: Array.isArray(l.processedTxIds) ? l.processedTxIds.slice(-MAX_PROCESSED_TX_IDS) : [],
           inventoryVersion: Math.max(1, Number(l.inventoryVersion) || 1),
           updatedAt: Number(l.updatedAt) || Date.now(),
         };
+      }
+      // Keep last-known-good backup before atomic replace
+      const backupFile = `${stateFile}.bak`;
+      if (fs.existsSync(stateFile) && isPathInside(dataDir, backupFile)) {
+        try {
+          fs.copyFileSync(stateFile, backupFile);
+        } catch (_) {}
       }
       const tmp = `${stateFile}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(out, null, 2), "utf8");
@@ -1401,6 +1486,20 @@ function createServerApp(options = {}) {
         return;
       }
 
+      if (msg.type === "update_profile") {
+        const cleanName = sanitizeText(msg.displayName, "", 40);
+        if (cleanName) ledger.displayName = cleanName;
+        if (VALID_AGE_GROUPS.has(msg.ageGroup)) ledger.ageGroup = msg.ageGroup;
+        if (VALID_CHARACTERS.has(msg.selectedCharacter)) ledger.selectedCharacter = msg.selectedCharacter;
+        ledger.profileCompleted = true;
+        appendOpLog(ledger, `PROFILE_SETUP:${ledger.displayName}`);
+        ledger.inventoryVersion = (ledger.inventoryVersion || 1) + 1;
+        ledger.updatedAt = Date.now();
+        saveNow();
+        send(ws, { type: "tx_ok", action: "update_profile", ...inventoryPayload(ledger) });
+        return;
+      }
+
       if (msg.type === "sync_inventory") {
         // Safe non-destructive union merge so unsynced legitimate local items are preserved on reconnect
         if (Array.isArray(msg.ownedWeapons)) {
@@ -1443,17 +1542,36 @@ function createServerApp(options = {}) {
         if (Number.isFinite(Number(msg.backpackTier))) {
           ledger.backpackTier = Math.max(ledger.backpackTier, clamp(parseInt(msg.backpackTier, 10), 1, 4));
         }
-        if (WEAPON_PRICES[msg.equippedWeapon] !== undefined && ledger.ownedWeapons.has(msg.equippedWeapon)) {
-          ledger.equippedWeapon = msg.equippedWeapon;
-        }
-        if (WEAPON_PRICES[msg.primaryWeaponSlot] !== undefined && ledger.ownedWeapons.has(msg.primaryWeaponSlot)) {
-          ledger.primaryWeaponSlot = msg.primaryWeaponSlot;
-        }
-        if (msg.secondaryWeaponSlot === "" || (WEAPON_PRICES[msg.secondaryWeaponSlot] !== undefined && ledger.ownedWeapons.has(msg.secondaryWeaponSlot))) {
-          ledger.secondaryWeaponSlot = msg.secondaryWeaponSlot || "";
-        }
-        if (msg.activeSlot === 1 || msg.activeSlot === 2) {
-          ledger.activeSlot = msg.activeSlot;
+        const incomingLoadoutTs = Math.max(0, Number(msg.loadoutModifiedAt) || 0);
+        const allowLoadoutUpdate = incomingLoadoutTs >= (Number(ledger.loadoutModifiedAt) || 0);
+        if (allowLoadoutUpdate) {
+          if (WEAPON_PRICES[msg.equippedWeapon] !== undefined && ledger.ownedWeapons.has(msg.equippedWeapon)) {
+            ledger.equippedWeapon = msg.equippedWeapon;
+          }
+          if (WEAPON_PRICES[msg.primaryWeaponSlot] !== undefined && ledger.ownedWeapons.has(msg.primaryWeaponSlot)) {
+            ledger.primaryWeaponSlot = msg.primaryWeaponSlot;
+          }
+          if (msg.secondaryWeaponSlot === "" || (WEAPON_PRICES[msg.secondaryWeaponSlot] !== undefined && ledger.ownedWeapons.has(msg.secondaryWeaponSlot))) {
+            ledger.secondaryWeaponSlot = msg.secondaryWeaponSlot === ledger.primaryWeaponSlot ? "" : (msg.secondaryWeaponSlot || "");
+          }
+          if (msg.activeSlot === 1 || msg.activeSlot === 2) {
+            ledger.activeSlot = msg.activeSlot === 2 && ledger.secondaryWeaponSlot ? 2 : 1;
+          }
+          if (Array.isArray(msg.weaponBagOrder)) {
+            const seen = new Set();
+            const clean = [];
+            for (const w of msg.weaponBagOrder) {
+              if (ledger.ownedWeapons.has(w) && !seen.has(w)) {
+                seen.add(w);
+                clean.push(w);
+              }
+            }
+            for (const w of ledger.ownedWeapons) {
+              if (!seen.has(w)) clean.push(w);
+            }
+            ledger.weaponBagOrder = clean;
+          }
+          if (incomingLoadoutTs > 0) ledger.loadoutModifiedAt = incomingLoadoutTs;
         }
         if (EQUIPMENT_PRICES[msg.equippedHelmet]?.slot === "HELMET" && ledger.ownedEquipment.has(msg.equippedHelmet)) {
           ledger.equippedHelmet = msg.equippedHelmet;
@@ -1464,12 +1582,30 @@ function createServerApp(options = {}) {
         if (EQUIPMENT_PRICES[msg.equippedUtility]?.slot === "UTILITY" && ledger.ownedEquipment.has(msg.equippedUtility)) {
           ledger.equippedUtility = msg.equippedUtility;
         }
+        if (typeof msg.displayName === "string" && msg.displayName.trim() && msg.displayName.trim() !== "Survivor") {
+          ledger.displayName = sanitizeText(msg.displayName, ledger.displayName, 40);
+        }
+        if (VALID_AGE_GROUPS.has(msg.ageGroup) && msg.ageGroup) {
+          ledger.ageGroup = msg.ageGroup;
+        }
+        if (msg.profileCompleted === true) {
+          ledger.profileCompleted = true;
+        }
+        if (VALID_CHARACTERS.has(msg.selectedCharacter)) {
+          ledger.selectedCharacter = msg.selectedCharacter;
+        }
+        if (Array.isArray(msg.operationLog)) {
+          const mergedLog = Array.from(new Set([...(ledger.operationLog || []), ...msg.operationLog.map((x) => sanitizeText(x, "", 140)).filter(Boolean)]));
+          ledger.operationLog = mergedLog.slice(-MAX_OPERATION_LOG);
+        }
         if (msg.initialSeed === true && (ledger.inventoryVersion || 1) === 1) {
           // First-time sync from a brand-new cloud profile seeds balance safely
           if (Number.isFinite(Number(msg.cash))) ledger.cash = clamp(Math.round(Number(msg.cash)), 0, 99999999);
           if (Number.isFinite(Number(msg.gems))) ledger.gems = clamp(Math.round(Number(msg.gems)), 0, 9999999);
           if (Number.isFinite(Number(msg.medkits))) ledger.medkits = clamp(Math.round(Number(msg.medkits)), 0, 500);
           if (Number.isFinite(Number(msg.grenades))) ledger.grenades = clamp(Math.round(Number(msg.grenades)), 0, 500);
+          if (Number.isFinite(Number(msg.foodRations))) ledger.foodRations = clamp(Math.round(Number(msg.foodRations)), 0, 500);
+          if (Number.isFinite(Number(msg.waterBottles))) ledger.waterBottles = clamp(Math.round(Number(msg.waterBottles)), 0, 500);
           if (Number.isFinite(Number(msg.scrap))) ledger.scrap = clamp(Math.round(Number(msg.scrap)), 0, 9999);
           if (Number.isFinite(Number(msg.gunpowder))) ledger.gunpowder = clamp(Math.round(Number(msg.gunpowder)), 0, 9999);
           if (Number.isFinite(Number(msg.herbs))) ledger.herbs = clamp(Math.round(Number(msg.herbs)), 0, 9999);
@@ -1551,10 +1687,54 @@ function createServerApp(options = {}) {
           }
           ledger.secondaryWeaponSlot = ledger.primaryWeaponSlot === weaponId ? "" : weaponId;
         }
+        const incomingTs = Math.max(0, Number(msg.loadoutModifiedAt) || 0);
+        ledger.loadoutModifiedAt = Math.max(incomingTs, Date.now(), (ledger.loadoutModifiedAt || 0) + 1);
         ledger.inventoryVersion = (ledger.inventoryVersion || 1) + 1;
         ledger.updatedAt = Date.now();
         saveNow();
         send(ws, { type: "tx_ok", action: "equip_weapon", ...inventoryPayload(ledger) });
+        return;
+      }
+
+      if (msg.type === "swap_weapon_slots") {
+        const s1 = ledger.primaryWeaponSlot || ledger.equippedWeapon || "RED9";
+        const s2 = ledger.secondaryWeaponSlot || "";
+        if (s2 && ledger.ownedWeapons.has(s2)) {
+          ledger.primaryWeaponSlot = s2;
+          ledger.secondaryWeaponSlot = s1 !== s2 ? s1 : "";
+          ledger.equippedWeapon = ledger.activeSlot === 2 ? (ledger.secondaryWeaponSlot || ledger.primaryWeaponSlot) : ledger.primaryWeaponSlot;
+        }
+        const incomingTs = Math.max(0, Number(msg.loadoutModifiedAt) || 0);
+        ledger.loadoutModifiedAt = Math.max(incomingTs, Date.now(), (ledger.loadoutModifiedAt || 0) + 1);
+        ledger.inventoryVersion = (ledger.inventoryVersion || 1) + 1;
+        ledger.updatedAt = Date.now();
+        saveNow();
+        send(ws, { type: "tx_ok", action: "swap_weapon_slots", ...inventoryPayload(ledger) });
+        return;
+      }
+
+      if (msg.type === "reorder_weapon_bag") {
+        const seen = new Set();
+        const clean = [];
+        if (Array.isArray(msg.weaponBagOrder)) {
+          for (const w of msg.weaponBagOrder) {
+            const wid = sanitizeText(w, "", 32);
+            if (ledger.ownedWeapons.has(wid) && !seen.has(wid)) {
+              seen.add(wid);
+              clean.push(wid);
+            }
+          }
+        }
+        for (const w of ledger.ownedWeapons) {
+          if (!seen.has(w)) clean.push(w);
+        }
+        ledger.weaponBagOrder = clean;
+        const incomingTs = Math.max(0, Number(msg.loadoutModifiedAt) || 0);
+        ledger.loadoutModifiedAt = Math.max(incomingTs, Date.now(), (ledger.loadoutModifiedAt || 0) + 1);
+        ledger.inventoryVersion = (ledger.inventoryVersion || 1) + 1;
+        ledger.updatedAt = Date.now();
+        saveNow();
+        send(ws, { type: "tx_ok", action: "reorder_weapon_bag", ...inventoryPayload(ledger) });
         return;
       }
 

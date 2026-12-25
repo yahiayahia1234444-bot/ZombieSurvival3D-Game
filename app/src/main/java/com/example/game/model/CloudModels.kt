@@ -7,6 +7,29 @@ import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
 
 @Keep
+enum class AgeGroup(
+    val labelAr: String,
+    val labelEn: String,
+    val labelFr: String
+) {
+    TEEN_13_15("13 - 15 سنة", "13 - 15 yrs", "13 - 15 ans"),
+    YOUNG_16_17("16 - 17 سنة", "16 - 17 yrs", "16 - 17 ans"),
+    ADULT_18_PLUS("18 سنة فأكثر", "18+ yrs", "18 ans et +"),
+    PREFER_NOT_TO_SAY("أفضّل عدم الإفصاح", "Prefer not to say", "Ne pas préciser");
+
+    fun label(lang: AppLanguage): String = when (lang) {
+        AppLanguage.AR -> labelAr
+        AppLanguage.FR -> labelFr
+        AppLanguage.EN -> labelEn
+    }
+
+    companion object {
+        fun fromName(raw: String?): AgeGroup? =
+            entries.firstOrNull { it.name == raw }
+    }
+}
+
+@Keep
 @IgnoreExtraProperties
 data class PlayerProfile(
     @DocumentId val id: String = "",
@@ -32,12 +55,16 @@ data class PlayerProfile(
     val primaryWeaponSlot: String = WeaponId.RED9.name,
     val secondaryWeaponSlot: String = "",
     val activeSlot: Int = 1,
+    val weaponBagOrder: List<String> = emptyList(),
+    val loadoutModifiedAt: Long = 0L,
     val weaponUpgrades: Map<String, Map<String, Long>> = mapOf(
         WeaponId.RED9.name to defaultStatMap()
     ),
     val backpackTier: Long = 1L,
     val medkits: Long = 3L,
     val grenades: Long = 2L,
+    val foodRations: Long = 3L,
+    val waterBottles: Long = 3L,
     val ammoReserve: Map<String, Long> = mapOf(WeaponId.RED9.name to 84L),
     val scrap: Long = 8L,
     val gunpowder: Long = 6L,
@@ -53,9 +80,15 @@ data class PlayerProfile(
     val pvpWins: Long = 0L,
     val pvpScore: Long = 0L,
     val graphicsQuality: String = GraphicsQuality.MEDIUM.name,
+    val graphicsTier: String = GraphicsTier.STANDARD.name,
     val soundEnabled: Boolean = true,
     val vibrationEnabled: Boolean = true,
     val language: String = AppLanguage.AR.name,
+    /** Private player age bracket — NEVER sent to rooms, friends, or other players. */
+    val ageGroup: String = "",
+    val profileCompleted: Boolean = false,
+    val saveVersion: Long = CURRENT_SAVE_VERSION,
+    val operationLog: List<String> = emptyList(),
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -124,30 +157,109 @@ data class PlayerProfile(
 
     fun ammoFor(w: WeaponId): Int = (ammoReserve[w.name] ?: 0L).toInt().coerceAtLeast(0)
 
+    fun ammoSlotsFor(w: WeaponId): Int {
+        val count = ammoFor(w).toLong()
+        if (count <= 0L) return 0
+        return ((count + 11L) / 12L).toInt().coerceAtLeast(0)
+    }
+
+    fun ammoWeightFor(w: WeaponId): Float = ammoFor(w) * w.ammoWeight
+
+    fun ammoByCategory(): Map<WeaponCategory, Int> {
+        val out = linkedMapOf<WeaponCategory, Int>()
+        ammoReserve.forEach { (k, v) ->
+            val count = v.toInt().coerceAtLeast(0)
+            if (count > 0) {
+                val w = enumValues<WeaponId>().firstOrNull { it.name == k } ?: return@forEach
+                out[w.category] = (out[w.category] ?: 0) + count
+            }
+        }
+        return out
+    }
+
     fun treasureCount(t: TreasureId): Int = (treasures[t.name] ?: 0L).toInt().coerceAtLeast(0)
 
     fun backpack(): BackpackTier = BackpackTier.fromTier(backpackTier.toInt())
 
-    fun usedBackpackSlots(): Int {
-        val ammoSlots = ammoReserve.values.sumOf { ((it + 11L) / 12L).coerceAtLeast(0L) }.toInt()
-        val treasureSlots = treasures.values.sum().toInt()
-        return ownedWeapons.size * 2 +
-            medkits.toInt() +
-            grenades.toInt() +
-            ammoSlots +
-            (scrap + gunpowder + herbs + electronics + rareParts).toInt() / 3 +
-            treasureSlots
-    }
+    fun weaponUsedSlots(): Int = ownedWeapons.distinct().size * 2
+
+    fun ammoUsedSlots(): Int = ammoReserve.values.sumOf {
+        val v = it.coerceAtLeast(0L)
+        if (v == 0L) 0L else (v + 11L) / 12L
+    }.toInt()
+
+    fun consumableUsedSlots(): Int =
+        medkits.coerceAtLeast(0L).toInt() +
+            grenades.coerceAtLeast(0L).toInt() +
+            ((foodRations.coerceAtLeast(0L) + waterBottles.coerceAtLeast(0L)) / 2L).toInt()
+
+    fun materialUsedSlots(): Int =
+        (scrap + gunpowder + herbs + electronics + rareParts).coerceAtLeast(0L).toInt() / 3
+
+    fun treasureUsedSlots(): Int = treasures.values.sum().coerceAtLeast(0L).toInt()
+
+    fun usedBackpackSlots(): Int =
+        weaponUsedSlots() +
+            consumableUsedSlots() +
+            ammoUsedSlots() +
+            materialUsedSlots() +
+            treasureUsedSlots()
 
     fun remainingBackpackSlots(): Int = (effectiveBackpackCapacity() - usedBackpackSlots()).coerceAtLeast(0)
 
     fun isBackpackOverCapacity(): Boolean = usedBackpackSlots() > effectiveBackpackCapacity()
+
+    fun totalAmmoWeightKg(): Float = ammoReserve.entries.sumOf { (k, v) ->
+        val w = enumValues<WeaponId>().firstOrNull { it.name == k } ?: return@sumOf 0.0
+        (v.coerceAtLeast(0L) * w.ammoWeight).toDouble()
+    }.toFloat()
+
+    fun totalBagWeightKg(): Float =
+        ownedWeapons.distinct().size * 2.4f +
+            totalAmmoWeightKg() +
+            medkits.coerceAtLeast(0L) * 0.45f +
+            grenades.coerceAtLeast(0L) * 0.50f +
+            foodRations.coerceAtLeast(0L) * 0.35f +
+            waterBottles.coerceAtLeast(0L) * 0.55f +
+            (scrap + gunpowder + herbs + electronics + rareParts).coerceAtLeast(0L) * 0.15f +
+            treasures.values.sum().coerceAtLeast(0L) * 0.80f
+
+    fun ageGroupEnum(): AgeGroup? = AgeGroup.fromName(ageGroup)
+
+    /** True only for brand-new accounts with no existing progression or saved profile setup. */
+    fun needsFirstTimeProfileSetup(): Boolean =
+        !profileCompleted &&
+            clearedStages.isEmpty() &&
+            bossDefeatedStages.isEmpty() &&
+            highestStage <= 1L &&
+            ownedWeapons.distinct().size <= 1 &&
+            totalKills == 0L
+
+    fun withOperation(entry: String): PlayerProfile {
+        val clean = entry.trim().take(120)
+        if (clean.isEmpty()) return this
+        val stamped = "${System.currentTimeMillis()}|$clean"
+        return copy(
+            saveVersion = CURRENT_SAVE_VERSION,
+            operationLog = (operationLog + stamped).takeLast(MAX_OPERATION_LOG_ENTRIES)
+        )
+    }
 
     fun slotWeapon(slot: Int): WeaponId? {
         val raw = if (slot == 1) primaryWeaponSlot.ifBlank { equippedWeapon } else secondaryWeaponSlot
         if (raw.isBlank()) return null
         val w = enumValues<WeaponId>().firstOrNull { it.name == raw } ?: return null
         return if (ownsWeapon(w)) w else null
+    }
+
+    /** Owned weapons ordered deterministically by persisted [weaponBagOrder] with zero duplicates or losses. */
+    fun orderedOwnedWeapons(): List<WeaponId> {
+        val ownedSet = ownedWeapons.toSet()
+        val orderedNames = buildList {
+            weaponBagOrder.forEach { if (it in ownedSet && !contains(it)) add(it) }
+            ownedWeapons.forEach { if (it in ownedSet && !contains(it)) add(it) }
+        }
+        return orderedNames.mapNotNull { name -> enumValues<WeaponId>().firstOrNull { it.name == name } }
     }
 
     /** Strict 2-weapon loadout enforced during combat (no 3rd slot allowed). */
@@ -173,6 +285,9 @@ data class PlayerProfile(
     fun isStageCleared(stage: Int): Boolean = clearedStages.contains(stage.toLong())
 
     companion object {
+        const val CURRENT_SAVE_VERSION = 3L
+        const val MAX_OPERATION_LOG_ENTRIES = 40
+
         fun defaultStatMap(): Map<String, Long> = mapOf(
             UpgradeStat.DAMAGE.name to 1L,
             UpgradeStat.FIRE_RATE.name to 1L,

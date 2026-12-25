@@ -134,9 +134,9 @@ fun AuthScreen(
                 ) {
                     Text(
                         text = if (isArabic) {
-                            "عالم مفتوح ثلاثي الأبعاد • 400 مرحلة وبيئة • 15 شخصية • 300 نوع زومبي"
+                            "عالم مفتوح ثلاثي الأبعاد • 400 مرحلة • 30 منطقة • 20 شخصية • 350 زومبي • 50 سلاحاً"
                         } else {
-                            "3D Open World • 400 Stages & Environments • 15 Characters • 300 Zombie Variants"
+                            "3D Open World • 400 Stages • 30 Zones • 20 Characters • 350 Zombies • 50 Weapons"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -157,9 +157,9 @@ fun AuthScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = if (isArabic) {
-                        "سجّل الدخول بحساب Google أو Facebook لحفظ تقدمك ومعرّف اللاعب الفريد (Player ID) سحابياً والمشاركة في غرف اللعب الجماعي."
+                        "دخول رسمي عبر Google أو Facebook (لا نطلب كلمة المرور أبداً). يتم حفظ مشترياتك وأسلحتك ومراحل التقدم سحابياً، والفئة العمرية خاصة بك ولا تظهر لأي لاعب آخر."
                     } else {
-                        "Sign in with Google or Facebook to sync your progress, unique Player ID, friends, and Co-op / PvP rooms."
+                        "Official Google & Facebook OAuth (we never ask for passwords). All purchases, weapons, and stage progress sync safely; age group stays strictly private."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

@@ -60,6 +60,7 @@ import com.example.ui.screens.GameHudScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.InventoryAndCraftScreen
 import com.example.ui.screens.OnlineScreen
+import com.example.ui.screens.ProfileSetupScreen
 import com.example.ui.screens.SettingsAndAchievementsScreen
 import com.example.ui.screens.ShopAndUpgradeScreen
 import com.example.ui.theme.ObsidianNight
@@ -225,6 +226,15 @@ private fun AuthenticatedGameShell(
             return@CompositionLocalProvider
         }
 
+        if (!offlineMode && loadedProfile != null && loadedProfile.needsFirstTimeProfileSetup()) {
+            ProfileSetupScreen(
+                profile = loadedProfile,
+                language = lang,
+                onCompleteSetup = vm::completeProfileSetup
+            )
+            return@CompositionLocalProvider
+        }
+
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -312,8 +322,16 @@ private fun AuthenticatedGameShell(
                                     onCraft = vm::craft,
                                     onEquipWeaponInSlot = vm::equipWeaponInSlot,
                                     onSwapWeaponSlot = vm::swapActiveWeaponSlot,
+                                    onSwapEquippedSlots = vm::swapEquippedSlots,
+                                    onMoveWeaponInBag = vm::moveWeaponInBag,
+                                    onDropAmmo = vm::dropAmmo,
+                                    onSplitAmmo = { w, q -> vm.splitAmmo(w, q) },
+                                    onSplitGrenades = { q -> vm.splitGrenades(q) },
                                     onDiscardItem = vm::discardItem,
-                                    onEquipEquipment = vm::equipEquipment
+                                    onEquipEquipment = vm::equipEquipment,
+                                    onUseFood = vm::consumeFoodFromBag,
+                                    onUseWater = vm::consumeWaterFromBag,
+                                    onUseMedkit = vm::useMedkitFromBag
                                 )
                                 MainTab.ONLINE -> OnlineScreen(
                                     profile = p,

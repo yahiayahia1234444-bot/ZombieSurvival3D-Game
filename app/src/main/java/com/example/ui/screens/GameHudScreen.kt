@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -259,11 +260,53 @@ fun GameHudScreen(
 
                     Surface(color = ObsidianNight.copy(alpha = 0.62f), shape = RoundedCornerShape(8.dp)) {
                         Text(
-                            "☠ ${hud.kills}  •  $${hud.cashSession}  •  ★ ${hud.score}  •  ${settings.graphicsTier.title(language)}",
+                            "☠ ${hud.kills}  •  $${hud.cashSession}  •  ★ ${hud.score}  •  ${settings.graphicsTier.title(language)}" +
+                                if (hud.activeQuestsCount > 0) "  •  Q ${hud.completedQuestsCount}/${hud.activeQuestsCount}" else "",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color.White.copy(alpha = 0.92f),
                             modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
                         )
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Surface(
+                            color = ObsidianNight.copy(alpha = 0.62f),
+                            shape = RoundedCornerShape(8.dp),
+                            onClick = { if (!editLayoutMode) simulation.consumeFood() },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("hud_food_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    "🍖 ${hud.hunger.toInt()}% (${hud.foodRations})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (hud.hunger < 30f) HazardAmber else Color.White.copy(alpha = 0.92f)
+                                )
+                            }
+                        }
+                        Surface(
+                            color = ObsidianNight.copy(alpha = 0.62f),
+                            shape = RoundedCornerShape(8.dp),
+                            onClick = { if (!editLayoutMode) simulation.consumeWater() },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("hud_water_button")
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    "💧 ${hud.thirst.toInt()}% (${hud.waterBottles})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (hud.thirst < 30f) HazardAmber else Color.White.copy(alpha = 0.92f)
+                                )
+                            }
+                        }
                     }
 
                     if (hud.isOnlineRoom) {

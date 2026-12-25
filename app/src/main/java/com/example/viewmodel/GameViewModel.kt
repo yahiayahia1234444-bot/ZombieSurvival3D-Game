@@ -314,19 +314,28 @@ class GameViewModel(
             equippedUtility = snap.equippedUtility.ifBlank { base.equippedUtility },
             equippedWeapon = snap.equippedWeapon.ifBlank { base.equippedWeapon },
             primaryWeaponSlot = snap.primaryWeaponSlot.ifBlank { base.primaryWeaponSlot },
-            secondaryWeaponSlot = snap.secondaryWeaponSlot.ifBlank { base.secondaryWeaponSlot },
+            secondaryWeaponSlot = snap.secondaryWeaponSlot,
             activeSlot = snap.activeSlot.coerceIn(1, 2),
+            weaponBagOrder = snap.weaponBagOrder.ifEmpty { base.weaponBagOrder },
+            loadoutModifiedAt = snap.loadoutModifiedAt,
             weaponUpgrades = snap.upgrades.ifEmpty { base.weaponUpgrades },
             backpackTier = maxOf(base.backpackTier, snap.backpackTier).coerceIn(1L, 4L),
             medkits = snap.medkits,
             grenades = snap.grenades,
+            foodRations = snap.foodRations,
+            waterBottles = snap.waterBottles,
             ammoReserve = snap.ammoReserve.ifEmpty { base.ammoReserve },
             scrap = snap.scrap,
             gunpowder = snap.gunpowder,
             herbs = snap.herbs,
             electronics = snap.electronics,
             rareParts = snap.rareParts,
-            treasures = snap.treasures.ifEmpty { base.treasures }
+            treasures = snap.treasures.ifEmpty { base.treasures },
+            displayName = snap.displayName.ifBlank { base.displayName },
+            ageGroup = snap.ageGroup.ifBlank { base.ageGroup },
+            profileCompleted = snap.profileCompleted || base.profileCompleted,
+            saveVersion = maxOf(base.saveVersion, snap.saveVersion),
+            operationLog = (base.operationLog + snap.operationLog).distinct().takeLast(PlayerProfile.MAX_OPERATION_LOG_ENTRIES)
         )
         return LocalSaveStore.mergeOfflineAndCloud(
             local = base,
@@ -570,6 +579,8 @@ class GameViewModel(
             ammoReserve = updatedAmmo,
             medkits = summary.medkitsRemaining.toLong().coerceAtLeast(0L),
             grenades = summary.grenadesRemaining.toLong().coerceAtLeast(0L),
+            foodRations = summary.foodRationsRemaining.toLong().coerceAtLeast(0L),
+            waterBottles = summary.waterBottlesRemaining.toLong().coerceAtLeast(0L),
             scrap = p.scrap + (if (summary.isReplay) 0L else summary.scrapEarned.toLong()),
             gunpowder = p.gunpowder + (if (summary.isReplay) 0L else summary.gunpowderEarned.toLong()),
             herbs = p.herbs + (if (summary.isReplay) 0L else summary.herbsEarned.toLong()),
@@ -581,7 +592,9 @@ class GameViewModel(
             pvpWins = p.pvpWins + pvpWinInc,
             pvpScore = p.pvpScore + pvpScoreInc
         )
-        next = checkAchievements(next)
+        next = checkAchievements(next).withOperation(
+            if (summary.victory) "STAGE_CLEAR:${summary.stage}:H${next.highestStage}" else "STAGE_END:${summary.stage}"
+        )
         persist(next)
         activeRoom?.let { room ->
             roomRepo?.let { repo ->
@@ -657,7 +670,7 @@ class GameViewModel(
     fun updateGraphicsTier(tier: GraphicsTier) {
         saveDeviceSettings(_controlSettings.value.copy(graphicsTier = tier))
         persist(
-            latestProfile.copy(graphicsQuality = tier.cloudFallback.name),
+            latestProfile.copy(graphicsQuality = tier.cloudFallback.name, graphicsTier = tier.name),
             "تم تطبيق جودة الرسوم: ${tier.nameAr}",
             "Graphics set to: ${tier.nameEn}"
         )
@@ -755,20 +768,29 @@ class GameViewModel(
         }
         val txId = tryAcquirePurchaseLock("weapon:${weapon.name}") ?: return
         val nextWeapons = (p.ownedWeapons + weapon.name).distinct()
+        val nextOrder = (p.weaponBagOrder + nextWeapons).distinct()
         val nextUpgrades = p.weaponUpgrades.toMutableMap().apply { put(weapon.name, PlayerProfile.defaultStatMap()) }
         val nextAmmo = p.ammoReserve.toMutableMap().apply { put(weapon.name, weapon.startingReserve.toLong()) }
+        val now = maxOf(System.currentTimeMillis(), p.loadoutModifiedAt + 1L)
+        val fillSecondary = p.secondaryWeaponSlot.isBlank() && p.primaryWeaponSlot != weapon.name
         val next = checkAchievements(
             p.copy(
                 cash = p.cash - price,
                 ownedWeapons = nextWeapons,
                 equippedWeapon = weapon.name,
+                primaryWeaponSlot = if (fillSecondary) p.primaryWeaponSlot.ifBlank { p.equippedWeapon } else weapon.name,
+                secondaryWeaponSlot = if (fillSecondary) weapon.name else p.secondaryWeaponSlot,
+                activeSlot = if (fillSecondary) 2 else 1,
+                weaponBagOrder = nextOrder,
+                loadoutModifiedAt = now,
                 weaponUpgrades = nextUpgrades,
                 ammoReserve = nextAmmo
             )
-        )
+        ).withOperation("BUY_WEAPON:${weapon.name}:$price")
         persist(next, "تم شراء ${weapon.nameAr} وحفظه (${next.playerId})!", "Purchased & saved ${weapon.nameEn} (${next.playerId})!")
         if (gameServerClient.state.value.connected) {
             gameServerClient.buyWeapon(txId, weapon.name, useOffer)
+            gameServerClient.equipWeapon(weapon.name, next.activeSlot, now)
             scheduleLockSafetyRelease(txId)
         } else {
             releasePurchaseLock(txId)
@@ -798,28 +820,135 @@ class GameViewModel(
             nextPrimary = if (curPrimary == weapon.name) curSecondary.ifBlank { weapon.name } else curPrimary
             nextSecondary = if (nextPrimary == weapon.name) "" else weapon.name
         }
+        val now = maxOf(System.currentTimeMillis(), p.loadoutModifiedAt + 1L)
+        val nextOrder = p.orderedOwnedWeapons().map { it.name }
+        val updated = p.copy(
+            equippedWeapon = weapon.name,
+            primaryWeaponSlot = nextPrimary,
+            secondaryWeaponSlot = nextSecondary,
+            activeSlot = targetSlot,
+            weaponBagOrder = nextOrder,
+            loadoutModifiedAt = now
+        )
         persist(
-            p.copy(
-                equippedWeapon = weapon.name,
-                primaryWeaponSlot = nextPrimary,
-                secondaryWeaponSlot = nextSecondary,
-                activeSlot = targetSlot
-            ),
+            updated,
             "تم تجهيز ${weapon.nameAr} في الخانة $targetSlot",
             "Equipped ${weapon.nameEn} in Slot $targetSlot"
         )
-        gameServerClient.equipWeapon(weapon.name, targetSlot)
+        gameServerClient.equipWeapon(weapon.name, targetSlot, now)
+    }
+
+    /** Directly swaps the weapons inside Slot 1 and Slot 2 and persists immediately. */
+    fun swapEquippedSlots() {
+        val p = latestProfile
+        val s1 = p.slotWeapon(1) ?: return
+        val s2 = p.slotWeapon(2) ?: run {
+            swapActiveWeaponSlot()
+            return
+        }
+        val now = maxOf(System.currentTimeMillis(), p.loadoutModifiedAt + 1L)
+        val nextEquipped = if (p.activeSlot == 1) s2.name else s1.name
+        val nextOrder = p.orderedOwnedWeapons().map { it.name }.toMutableList()
+        val i1 = nextOrder.indexOf(s1.name)
+        val i2 = nextOrder.indexOf(s2.name)
+        if (i1 >= 0 && i2 >= 0) {
+            nextOrder[i1] = s2.name
+            nextOrder[i2] = s1.name
+        }
+        val updated = p.copy(
+            primaryWeaponSlot = s2.name,
+            secondaryWeaponSlot = s1.name,
+            equippedWeapon = nextEquipped,
+            weaponBagOrder = nextOrder,
+            loadoutModifiedAt = now
+        )
+        persist(
+            updated,
+            "تم تبديل موضعي الخانة 1 و 2",
+            "Swapped Slot 1 & Slot 2 weapons"
+        )
+        gameServerClient.swapWeaponSlots(now)
     }
 
     fun swapActiveWeaponSlot() {
         val p = latestProfile
         val nextSlot = if (p.activeSlot == 1) 2 else 1
-        val target = p.slotWeapon(nextSlot) ?: p.slotWeapon(1) ?: return
+        val resolvedSlot = if (p.slotWeapon(nextSlot) != null) nextSlot else 1
+        val target = p.slotWeapon(resolvedSlot) ?: p.slotWeapon(1) ?: return
+        val now = maxOf(System.currentTimeMillis(), p.loadoutModifiedAt + 1L)
         persist(
-            p.copy(equippedWeapon = target.name, activeSlot = if (p.slotWeapon(nextSlot) != null) nextSlot else 1),
+            p.copy(
+                equippedWeapon = target.name,
+                activeSlot = resolvedSlot,
+                loadoutModifiedAt = now
+            ),
             "تم التبديل إلى ${target.nameAr}",
             "Switched to ${target.nameEn}"
         )
+        gameServerClient.equipWeapon(target.name, resolvedSlot, now)
+    }
+
+    /** Reorders owned weapons inside the backpack without dropping or duplicating any weapon. */
+    fun reorderWeaponBag(newOrder: List<WeaponId>) {
+        val p = latestProfile
+        val ownedSet = p.ownedWeapons.toSet()
+        val sanitized = buildList {
+            newOrder.forEach { if (it.name in ownedSet && !contains(it.name)) add(it.name) }
+            p.ownedWeapons.forEach { if (it in ownedSet && !contains(it)) add(it) }
+        }
+        if (sanitized == p.orderedOwnedWeapons().map { it.name }) return
+        val now = maxOf(System.currentTimeMillis(), p.loadoutModifiedAt + 1L)
+        persist(
+            p.copy(weaponBagOrder = sanitized, loadoutModifiedAt = now),
+            "تم حفظ ترتيب الأسلحة",
+            "Saved weapon order"
+        )
+        gameServerClient.reorderWeaponBag(sanitized, now)
+    }
+
+    fun moveWeaponInBag(weapon: WeaponId, delta: Int) {
+        val current = latestProfile.orderedOwnedWeapons().toMutableList()
+        val idx = current.indexOf(weapon)
+        if (idx < 0) return
+        val targetIdx = (idx + delta).coerceIn(0, current.lastIndex)
+        if (targetIdx == idx) return
+        val item = current.removeAt(idx)
+        current.add(targetIdx, item)
+        reorderWeaponBag(current)
+    }
+
+    fun dropAmmo(weapon: WeaponId, amount: Int) {
+        val p = latestProfile
+        val have = p.ammoFor(weapon)
+        val dropQty = amount.coerceIn(0, have)
+        if (dropQty <= 0) return
+        val nextAmmo = p.ammoReserve.toMutableMap().apply {
+            val left = (have - dropQty).toLong().coerceAtLeast(0L)
+            if (left > 0L) put(weapon.name, left) else remove(weapon.name)
+        }
+        persist(
+            p.copy(ammoReserve = nextAmmo),
+            "تم إسقاط $dropQty طلقة (${weapon.nameAr})",
+            "Dropped $dropQty ${weapon.nameEn} rounds"
+        )
+    }
+
+    fun splitAmmo(weapon: WeaponId, splitAmount: Int): Int {
+        val p = latestProfile
+        val have = p.ammoFor(weapon)
+        if (have < 2) return 0
+        val dropQty = splitAmount.coerceIn(1, have - 1)
+        dropAmmo(weapon, dropQty)
+        return have - dropQty
+    }
+
+    fun splitGrenades(splitAmount: Int): Int {
+        val p = latestProfile
+        val have = p.grenades.toInt()
+        if (have < 2) return 0
+        val dropQty = splitAmount.coerceIn(1, have - 1)
+        discardItem("GRENADE", dropQty)
+        return have - dropQty
     }
 
     fun discardItem(itemKey: String, amount: Int = 1) {
@@ -828,13 +957,62 @@ class GameViewModel(
         val next = when (itemKey) {
             "MEDKIT" -> p.copy(medkits = (p.medkits - qty).coerceAtLeast(0L))
             "GRENADE" -> p.copy(grenades = (p.grenades - qty).coerceAtLeast(0L))
+            "FOOD" -> p.copy(foodRations = (p.foodRations - qty).coerceAtLeast(0L))
+            "WATER" -> p.copy(waterBottles = (p.waterBottles - qty).coerceAtLeast(0L))
             "SCRAP" -> p.copy(scrap = (p.scrap - qty).coerceAtLeast(0L))
             "GUNPOWDER" -> p.copy(gunpowder = (p.gunpowder - qty).coerceAtLeast(0L))
             "HERBS" -> p.copy(herbs = (p.herbs - qty).coerceAtLeast(0L))
             "ELECTRONICS" -> p.copy(electronics = (p.electronics - qty).coerceAtLeast(0L))
+            "RARE_PARTS" -> p.copy(rareParts = (p.rareParts - qty).coerceAtLeast(0L))
             else -> return
-        }
+        }.withOperation("DROP:$itemKey:$qty")
         persist(next, "تم التخلص من $qty عنصر", "Discarded $qty item(s)")
+    }
+
+    fun consumeFoodFromBag() {
+        val p = latestProfile
+        if (p.foodRations <= 0L) return
+        val next = p.copy(foodRations = (p.foodRations - 1L).coerceAtLeast(0L)).withOperation("USE_FOOD:1")
+        persist(next, "تم تناول حصة طعام (المتبقي ${next.foodRations})", "Used food ration (${next.foodRations} left)")
+    }
+
+    fun consumeWaterFromBag() {
+        val p = latestProfile
+        if (p.waterBottles <= 0L) return
+        val next = p.copy(waterBottles = (p.waterBottles - 1L).coerceAtLeast(0L)).withOperation("USE_WATER:1")
+        persist(next, "تم شرب زجاجة ماء (المتبقي ${next.waterBottles})", "Used water bottle (${next.waterBottles} left)")
+    }
+
+    fun useMedkitFromBag() {
+        val p = latestProfile
+        if (p.medkits <= 0L) return
+        val next = p.copy(medkits = (p.medkits - 1L).coerceAtLeast(0L)).withOperation("USE_MEDKIT:1")
+        persist(next, "تم استخدام حقيبة إسعافات (المتبقي ${next.medkits})", "Used medkit (${next.medkits} left)")
+    }
+
+    fun completeProfileSetup(
+        nickname: String,
+        ageGroup: com.example.game.model.AgeGroup,
+        character: CharacterPreset
+    ) {
+        val cleanName = nickname.trim().ifBlank { "Survivor" }.take(24)
+        val p = latestProfile
+        val updated = p.copy(
+            displayName = cleanName,
+            ageGroup = ageGroup.name,
+            selectedCharacter = character.name,
+            selectedGender = character.gender.name,
+            profileCompleted = true,
+            saveVersion = PlayerProfile.CURRENT_SAVE_VERSION
+        ).withOperation("PROFILE_SETUP:$cleanName")
+        persist(
+            updated,
+            "مرحباً $cleanName! تم حفظ ملفك الشخصي بنجاح",
+            "Welcome $cleanName! Profile saved"
+        )
+        if (gameServerClient.state.value.connected) {
+            gameServerClient.updateProfileSetup(cleanName, ageGroup.name, character.name)
+        }
     }
 
     fun upgradeWeaponStat(weapon: WeaponId, stat: UpgradeStat) {

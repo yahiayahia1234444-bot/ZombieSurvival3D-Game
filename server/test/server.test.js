@@ -602,3 +602,189 @@ test("durable purchases persist across server restart and deduplicate repeated t
   assert.equal(dupAfterRestart.cash, finalCashBeforeRestart);
 });
 
+test("weapon swap, bag reorder, and stale sync_inventory loadoutModifiedAt conflict resolution", async (t) => {
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zs-loadout-"));
+  const app1 = createServerApp({ persist: true, dataDir: tmpDir, tickIntervalMs: 120 });
+  await new Promise((resolve) => app1.httpServer.listen(0, "127.0.0.1", resolve));
+  const ws1 = new WebSocket(`ws://127.0.0.1:${app1.httpServer.address().port}`);
+  await new Promise((r) => ws1.once("open", r));
+
+  const authP = waitForMsg(ws1, (m) => m.type === "auth_ok");
+  ws1.send(JSON.stringify({ type: "auth", uid: "swap_tester_01" }));
+  await authP;
+
+  // Give cash via stage clear and buy SHOTGUN so we have 2 owned weapons
+  const clearP = waitForMsg(ws1, (m) => m.type === "stage_reward");
+  ws1.send(JSON.stringify({ type: "stage_clear", stage: 1 }));
+  await clearP;
+
+  const buyP = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.action === "buy_weapon");
+  ws1.send(JSON.stringify({ type: "buy_weapon", txId: "tx-swap-buy-1", weaponId: "SHOTGUN", specialOffer: true }));
+  await buyP;
+
+  // Equip RED9 in slot 1 and SHOTGUN in slot 2
+  const eq1P = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.action === "equip_weapon");
+  ws1.send(JSON.stringify({ type: "equip_weapon", weaponId: "RED9", slot: 1, loadoutModifiedAt: 1000 }));
+  await eq1P;
+  const eq2P = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.action === "equip_weapon");
+  ws1.send(JSON.stringify({ type: "equip_weapon", weaponId: "SHOTGUN", slot: 2, loadoutModifiedAt: 2000 }));
+  const eq2 = await eq2P;
+  assert.equal(eq2.primaryWeaponSlot, "RED9");
+  assert.equal(eq2.secondaryWeaponSlot, "SHOTGUN");
+
+  // Swap Slot 1 <-> Slot 2 directly
+  const swapP = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.action === "swap_weapon_slots");
+  ws1.send(JSON.stringify({ type: "swap_weapon_slots", loadoutModifiedAt: 3000 }));
+  const swapped = await swapP;
+  assert.equal(swapped.primaryWeaponSlot, "SHOTGUN");
+  assert.equal(swapped.secondaryWeaponSlot, "RED9");
+  assert.ok(swapped.loadoutModifiedAt >= 3000);
+
+  // Reorder backpack weapons
+  const orderP = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.action === "reorder_weapon_bag");
+  ws1.send(JSON.stringify({ type: "reorder_weapon_bag", weaponBagOrder: ["SHOTGUN", "RED9"], loadoutModifiedAt: 4000 }));
+  const reordered = await orderP;
+  assert.deepEqual(reordered.weaponBagOrder, ["SHOTGUN", "RED9"]);
+
+  // Stale sync_inventory with older loadoutModifiedAt MUST NOT revert swap or bag order!
+  const staleSyncP = waitForMsg(ws1, (m) => m.type === "inventory_restored");
+  ws1.send(JSON.stringify({
+    type: "sync_inventory",
+    primaryWeaponSlot: "RED9",
+    secondaryWeaponSlot: "SHOTGUN",
+    activeSlot: 1,
+    equippedWeapon: "RED9",
+    weaponBagOrder: ["RED9", "SHOTGUN"],
+    loadoutModifiedAt: 500,
+  }));
+  const afterStale = await staleSyncP;
+  assert.equal(afterStale.primaryWeaponSlot, "SHOTGUN");
+  assert.equal(afterStale.secondaryWeaponSlot, "RED9");
+  assert.deepEqual(afterStale.weaponBagOrder, ["SHOTGUN", "RED9"]);
+
+  ws1.terminate();
+  app1.httpServer.closeAllConnections?.();
+  await app1.close();
+
+  // Restart server and confirm swapped loadout & order survived restart
+  const app2 = createServerApp({ persist: true, dataDir: tmpDir, tickIntervalMs: 120 });
+  await new Promise((resolve) => app2.httpServer.listen(0, "127.0.0.1", resolve));
+  const ws2 = new WebSocket(`ws://127.0.0.1:${app2.httpServer.address().port}`);
+  t.after(async () => {
+    ws2.terminate();
+    app2.httpServer.closeAllConnections?.();
+    await app2.close();
+  });
+  await new Promise((r) => ws2.once("open", r));
+  const auth2P = waitForMsg(ws2, (m) => m.type === "auth_ok");
+  ws2.send(JSON.stringify({ type: "auth", uid: "swap_tester_01" }));
+  const auth2 = await auth2P;
+  assert.equal(auth2.primaryWeaponSlot, "SHOTGUN");
+  assert.equal(auth2.secondaryWeaponSlot, "RED9");
+  assert.deepEqual(auth2.weaponBagOrder, ["SHOTGUN", "RED9"]);
+});
+
+test("v2.3.0: all 20 characters accepted, update_profile keeps ageGroup strictly private, and state.json.bak recovers corrupt state", async (t) => {
+  const fs = require("node:fs");
+  const os = require("node:os");
+  const path = require("node:path");
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zs3d-v230-test-"));
+  t.after(() => {
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+  });
+
+  const app1 = createServerApp({ persist: true, dataDir: tmpDir, tickIntervalMs: 100 });
+  await new Promise((resolve) => app1.httpServer.listen(0, "127.0.0.1", resolve));
+  const wsUrl1 = `ws://127.0.0.1:${app1.httpServer.address().port}`;
+  const ws1 = new WebSocket(wsUrl1);
+  const ws2 = new WebSocket(wsUrl1);
+  t.after(async () => {
+    try { ws1.terminate(); } catch {}
+    try { ws2.terminate(); } catch {}
+    try { app1.httpServer.closeAllConnections?.(); await app1.close(); } catch {}
+  });
+  await Promise.all([
+    new Promise((r) => ws1.once("open", r)),
+    new Promise((r) => ws2.once("open", r)),
+  ]);
+
+  const a1P = waitForMsg(ws1, (m) => m.type === "auth_ok");
+  ws1.send(JSON.stringify({ type: "auth", uid: "v230_owner", displayName: "NewPlayer" }));
+  const a1 = await a1P;
+  const a2P = waitForMsg(ws2, (m) => m.type === "auth_ok");
+  ws2.send(JSON.stringify({ type: "auth", uid: "v230_friend", displayName: "Friend" }));
+  const a2 = await a2P;
+
+  // Verify ALL 20 characters (specifically the 5 previously rejected ones!) are accepted
+  const fiveNewChars = ["BILAL_PILOT", "FARAH_BIOCHEM", "ADEL_BREACHER", "NOUR_SHARPSHOOTER", "SAMI_HAZMAT"];
+  for (const cid of fiveNewChars) {
+    const selP = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.action === "select_character" && m.selectedCharacter === cid);
+    ws1.send(JSON.stringify({ type: "select_character", characterId: cid }));
+    await selP;
+  }
+
+  // First-time profile setup stores nickname + private ageGroup + profileCompleted
+  const profP = waitForMsg(ws1, (m) => m.type === "tx_ok" && m.action === "update_profile");
+  ws1.send(JSON.stringify({
+    type: "update_profile",
+    displayName: "SamiHero",
+    ageGroup: "TEEN_13_15",
+    selectedCharacter: "SAMI_HAZMAT",
+  }));
+  const prof = await profP;
+  assert.equal(prof.displayName, "SamiHero");
+  assert.equal(prof.ageGroup, "TEEN_13_15");
+  assert.equal(prof.profileCompleted, true);
+  assert.equal(prof.selectedCharacter, "SAMI_HAZMAT");
+
+  // Friend list & room broadcasts MUST NEVER leak ageGroup to other players!
+  const addFP = waitForMsg(ws2, (m) => m.type === "friend_added");
+  ws2.send(JSON.stringify({ type: "add_friend", friendCode: a1.friendCode }));
+  const addedF = await addFP;
+  assert.equal(addedF.ageGroup, undefined);
+
+  const crP = waitForMsg(ws1, (m) => m.type === "room_snapshot");
+  ws1.send(JSON.stringify({ type: "create_room", region: "eu-west", mode: "COOP", stage: 1 }));
+  const room = await crP;
+  const joinP = waitForMsg(ws2, (m) => m.type === "room_snapshot" && m.players.length === 2);
+  ws2.send(JSON.stringify({ type: "join_room", inviteCode: room.inviteCode, name: "Friend" }));
+  const joined = await joinP;
+  assert.equal(joined.players.every((p) => !("ageGroup" in p)), true);
+
+  // Trigger another write so state.json.bak is populated atomically
+  const rwP = waitForMsg(ws1, (m) => m.type === "stage_reward" && m.stage === 1);
+  ws1.send(JSON.stringify({ type: "stage_clear", stage: 1 }));
+  await rwP;
+
+  ws1.terminate();
+  ws2.terminate();
+  app1.httpServer.closeAllConnections?.();
+  await app1.close();
+
+  const statePath = path.join(tmpDir, "state.json");
+  const bakPath = path.join(tmpDir, "state.json.bak");
+  assert.equal(fs.existsSync(statePath), true);
+  assert.equal(fs.existsSync(bakPath), true);
+
+  // Corrupt primary state.json and prove server recovers from state.json.bak!
+  fs.writeFileSync(statePath, "{CORRUPTED_JSON_BOOM", "utf8");
+  const app2 = createServerApp({ persist: true, dataDir: tmpDir, tickIntervalMs: 100 });
+  await new Promise((resolve) => app2.httpServer.listen(0, "127.0.0.1", resolve));
+  const wsRecover = new WebSocket(`ws://127.0.0.1:${app2.httpServer.address().port}`);
+  t.after(async () => {
+    wsRecover.terminate();
+    app2.httpServer.closeAllConnections?.();
+    await app2.close();
+  });
+  await new Promise((r) => wsRecover.once("open", r));
+  const recP = waitForMsg(wsRecover, (m) => m.type === "auth_ok");
+  wsRecover.send(JSON.stringify({ type: "auth", uid: "v230_owner" }));
+  const rec = await recP;
+  assert.equal(rec.displayName, "SamiHero");
+  assert.equal(rec.selectedCharacter, "SAMI_HAZMAT");
+  assert.equal(rec.profileCompleted, true);
+  assert.equal(rec.ageGroup, "TEEN_13_15");
+});

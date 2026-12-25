@@ -37,6 +37,8 @@ class LocalSaveStore(context: Context) {
             put("primaryWeaponSlot", profile.primaryWeaponSlot)
             put("secondaryWeaponSlot", profile.secondaryWeaponSlot)
             put("activeSlot", profile.activeSlot)
+            put("weaponBagOrder", JSONArray(profile.weaponBagOrder))
+            put("loadoutModifiedAt", profile.loadoutModifiedAt)
             put("weaponUpgrades", JSONObject().apply {
                 profile.weaponUpgrades.forEach { (w, stats) ->
                     put(w, JSONObject().apply { stats.forEach { (s, v) -> put(s, v) } })
@@ -45,6 +47,8 @@ class LocalSaveStore(context: Context) {
             put("backpackTier", profile.backpackTier)
             put("medkits", profile.medkits)
             put("grenades", profile.grenades)
+            put("foodRations", profile.foodRations)
+            put("waterBottles", profile.waterBottles)
             put("ammoReserve", JSONObject().apply { profile.ammoReserve.forEach { (k, v) -> put(k, v) } })
             put("scrap", profile.scrap)
             put("gunpowder", profile.gunpowder)
@@ -60,18 +64,48 @@ class LocalSaveStore(context: Context) {
             put("pvpWins", profile.pvpWins)
             put("pvpScore", profile.pvpScore)
             put("graphicsQuality", profile.graphicsQuality)
+            put("graphicsTier", profile.graphicsTier)
             put("soundEnabled", profile.soundEnabled)
             put("vibrationEnabled", profile.vibrationEnabled)
             put("language", profile.language)
+            put("ageGroup", profile.ageGroup)
+            put("profileCompleted", profile.profileCompleted)
+            put("saveVersion", maxOf(profile.saveVersion, PlayerProfile.CURRENT_SAVE_VERSION))
+            put("operationLog", JSONArray(profile.operationLog.takeLast(PlayerProfile.MAX_OPERATION_LOG_ENTRIES)))
+            put("savedAt", System.currentTimeMillis())
             put("pendingSync", pendingSync)
         }
-        prefs.edit().putString(KEY_PREFIX + profile.userId, obj.toString()).commit()
+        val key = KEY_PREFIX + profile.userId
+        val backupKey = BACKUP_PREFIX + profile.userId
+        val existing = prefs.getString(key, null)?.let { raw -> runCatching { decodeProfile(JSONObject(raw)) }.getOrNull() }
+        // Anti-wipe guard: never overwrite an established player save with an empty starter profile
+        if (existing != null && isEstablishedProfile(existing) && isStarterEmptyProfile(profile)) {
+            return
+        }
+        val editor = prefs.edit()
+        if (existing != null) {
+            // Preserve last known good snapshot before writing the new state
+            val prevRaw = prefs.getString(key, null)
+            if (!prevRaw.isNullOrBlank()) {
+                editor.putString(backupKey, prevRaw)
+            }
+        }
+        editor.putString(key, obj.toString()).commit()
     }
 
     fun load(userId: String): PlayerProfile? {
-        val raw = prefs.getString(KEY_PREFIX + userId, null) ?: return null
-        return runCatching { decodeProfile(JSONObject(raw)) }.getOrNull()
+        val raw = prefs.getString(KEY_PREFIX + userId, null)
+        val primary = raw?.let { runCatching { decodeProfile(JSONObject(it)) }.getOrNull() }
+        if (primary != null) return migrateIfNeeded(primary)
+        // Automatic recovery from last-known-good backup if primary JSON is corrupt or missing
+        val backupRaw = prefs.getString(BACKUP_PREFIX + userId, null) ?: return null
+        val recovered = runCatching { decodeProfile(JSONObject(backupRaw)) }.getOrNull() ?: return null
+        val migrated = migrateIfNeeded(recovered)
+        prefs.edit().putString(KEY_PREFIX + userId, backupRaw).commit()
+        return migrated
     }
+
+    fun hasBackup(userId: String): Boolean = !prefs.getString(BACKUP_PREFIX + userId, null).isNullOrBlank()
 
     fun hasPendingSync(userId: String): Boolean {
         val raw = prefs.getString(KEY_PREFIX + userId, null) ?: return false
@@ -85,6 +119,20 @@ class LocalSaveStore(context: Context) {
             obj.put("pendingSync", false)
             prefs.edit().putString(KEY_PREFIX + userId, obj.toString()).commit()
         }
+    }
+
+    private fun migrateIfNeeded(p: PlayerProfile): PlayerProfile {
+        if (p.saveVersion >= PlayerProfile.CURRENT_SAVE_VERSION) return p
+        val inferredCompleted = p.profileCompleted || isEstablishedProfile(p)
+        val inferredOrder = p.weaponBagOrder.ifEmpty { p.ownedWeapons.distinct() }
+        val migrated = p.copy(
+            profileCompleted = inferredCompleted,
+            weaponBagOrder = inferredOrder,
+            saveVersion = PlayerProfile.CURRENT_SAVE_VERSION,
+            operationLog = (p.operationLog + "${System.currentTimeMillis()}|MIGRATE:v${p.saveVersion}->v${PlayerProfile.CURRENT_SAVE_VERSION}")
+                .takeLast(PlayerProfile.MAX_OPERATION_LOG_ENTRIES)
+        )
+        return migrated
     }
 
     private fun decodeProfile(o: JSONObject): PlayerProfile {
@@ -135,10 +183,14 @@ class LocalSaveStore(context: Context) {
             primaryWeaponSlot = o.optString("primaryWeaponSlot", eq).ifBlank { eq },
             secondaryWeaponSlot = o.optString("secondaryWeaponSlot", ""),
             activeSlot = o.optInt("activeSlot", 1).coerceIn(1, 2),
+            weaponBagOrder = o.optJSONArray("weaponBagOrder").toStringList(),
+            loadoutModifiedAt = o.optLong("loadoutModifiedAt", 0L).coerceAtLeast(0L),
             weaponUpgrades = if (upgrades.isEmpty()) mapOf("RED9" to PlayerProfile.defaultStatMap()) else upgrades,
             backpackTier = o.optLong("backpackTier", 1L).coerceIn(1L, 4L),
             medkits = o.optLong("medkits", 3L).coerceAtLeast(0L),
             grenades = o.optLong("grenades", 2L).coerceAtLeast(0L),
+            foodRations = o.optLong("foodRations", 3L).coerceAtLeast(0L),
+            waterBottles = o.optLong("waterBottles", 3L).coerceAtLeast(0L),
             ammoReserve = if (ammo.isEmpty()) mapOf("RED9" to 84L) else ammo,
             scrap = o.optLong("scrap", 8L).coerceAtLeast(0L),
             gunpowder = o.optLong("gunpowder", 6L).coerceAtLeast(0L),
@@ -154,9 +206,14 @@ class LocalSaveStore(context: Context) {
             pvpWins = o.optLong("pvpWins", 0L),
             pvpScore = o.optLong("pvpScore", 0L),
             graphicsQuality = o.optString("graphicsQuality", "MEDIUM"),
+            graphicsTier = o.optString("graphicsTier", "STANDARD"),
             soundEnabled = o.optBoolean("soundEnabled", true),
             vibrationEnabled = o.optBoolean("vibrationEnabled", true),
-            language = o.optString("language", "AR")
+            language = o.optString("language", "AR"),
+            ageGroup = o.optString("ageGroup", ""),
+            profileCompleted = o.optBoolean("profileCompleted", false),
+            saveVersion = o.optLong("saveVersion", 1L).coerceAtLeast(1L),
+            operationLog = o.optJSONArray("operationLog").toStringList().takeLast(PlayerProfile.MAX_OPERATION_LOG_ENTRIES)
         )
     }
 
@@ -173,7 +230,27 @@ class LocalSaveStore(context: Context) {
     companion object {
         private const val PREFS_NAME = "zs3d_offline_save"
         private const val KEY_PREFIX = "profile_"
+        private const val BACKUP_PREFIX = "backup_profile_"
         const val OFFLINE_USER_ID = "offline_local_survivor"
+
+        fun isEstablishedProfile(p: PlayerProfile): Boolean =
+            p.ownedWeapons.distinct().size > 1 ||
+                p.clearedStages.isNotEmpty() ||
+                p.bossDefeatedStages.isNotEmpty() ||
+                p.highestStage > 1L ||
+                p.totalKills > 0L ||
+                p.ownedEquipment.isNotEmpty() ||
+                p.backpackTier > 1L
+
+        fun isStarterEmptyProfile(p: PlayerProfile): Boolean =
+            p.ownedWeapons.distinct().size <= 1 &&
+                p.clearedStages.isEmpty() &&
+                p.bossDefeatedStages.isEmpty() &&
+                p.highestStage <= 1L &&
+                p.totalKills == 0L &&
+                p.ownedEquipment.isEmpty() &&
+                p.backpackTier <= 1L &&
+                !p.profileCompleted
 
         /**
          * Safely reconciles an offline local save with a cloud/server save:
@@ -204,7 +281,7 @@ class LocalSaveStore(context: Context) {
             val mergedAmmo = cloud.ammoReserve.toMutableMap()
             local.ammoReserve.forEach { (w, localCount) ->
                 mergedAmmo[w] = if (preferLocalBalances) {
-                    maxOf(mergedAmmo[w] ?: 0L, localCount)
+                    localCount.coerceAtLeast(0L)
                 } else {
                     maxOf(mergedAmmo[w] ?: 0L, localCount)
                 }
@@ -213,28 +290,55 @@ class LocalSaveStore(context: Context) {
             local.treasures.forEach { (k, localCount) ->
                 mergedTreasures[k] = if (preferLocalBalances) localCount else maxOf(mergedTreasures[k] ?: 0L, localCount)
             }
+            val localLoadoutIsNewer = local.loadoutModifiedAt > cloud.loadoutModifiedAt ||
+                (preferLocalBalances && local.loadoutModifiedAt >= cloud.loadoutModifiedAt)
             val chosenEquippedWeapon = when {
-                preferLocalBalances && local.equippedWeapon.isNotBlank() && local.equippedWeapon in mergedWeapons -> local.equippedWeapon
+                localLoadoutIsNewer && local.equippedWeapon.isNotBlank() && local.equippedWeapon in mergedWeapons -> local.equippedWeapon
                 cloud.equippedWeapon.isNotBlank() && cloud.equippedWeapon in mergedWeapons -> cloud.equippedWeapon
                 local.equippedWeapon.isNotBlank() && local.equippedWeapon in mergedWeapons -> local.equippedWeapon
                 else -> "RED9"
             }
             val chosenPrimarySlot = when {
-                preferLocalBalances && local.primaryWeaponSlot.isNotBlank() && local.primaryWeaponSlot in mergedWeapons -> local.primaryWeaponSlot
+                localLoadoutIsNewer && local.primaryWeaponSlot.isNotBlank() && local.primaryWeaponSlot in mergedWeapons -> local.primaryWeaponSlot
                 cloud.primaryWeaponSlot.isNotBlank() && cloud.primaryWeaponSlot in mergedWeapons -> cloud.primaryWeaponSlot
+                local.primaryWeaponSlot.isNotBlank() && local.primaryWeaponSlot in mergedWeapons -> local.primaryWeaponSlot
                 else -> chosenEquippedWeapon
             }
             val chosenSecondarySlot = when {
-                preferLocalBalances && local.secondaryWeaponSlot.isNotBlank() && local.secondaryWeaponSlot in mergedWeapons -> local.secondaryWeaponSlot
-                cloud.secondaryWeaponSlot.isNotBlank() && cloud.secondaryWeaponSlot in mergedWeapons -> cloud.secondaryWeaponSlot
-                local.secondaryWeaponSlot.isNotBlank() && local.secondaryWeaponSlot in mergedWeapons -> local.secondaryWeaponSlot
+                localLoadoutIsNewer -> local.secondaryWeaponSlot.takeIf { it.isNotBlank() && it in mergedWeapons && it != chosenPrimarySlot }.orEmpty()
+                cloud.secondaryWeaponSlot.isNotBlank() && cloud.secondaryWeaponSlot in mergedWeapons && cloud.secondaryWeaponSlot != chosenPrimarySlot -> cloud.secondaryWeaponSlot
+                local.secondaryWeaponSlot.isNotBlank() && local.secondaryWeaponSlot in mergedWeapons && local.secondaryWeaponSlot != chosenPrimarySlot -> local.secondaryWeaponSlot
                 else -> ""
             }
+            val chosenActiveSlot = if (localLoadoutIsNewer) {
+                if (local.activeSlot == 2 && chosenSecondarySlot.isNotBlank()) 2 else 1
+            } else {
+                if (cloud.activeSlot == 2 && chosenSecondarySlot.isNotBlank()) 2 else 1
+            }
+            val baseOrder = if (localLoadoutIsNewer) local.weaponBagOrder else cloud.weaponBagOrder
+            val fallbackOrder = if (localLoadoutIsNewer) cloud.weaponBagOrder else local.weaponBagOrder
+            val chosenBagOrder = (baseOrder + fallbackOrder + mergedWeapons)
+                .filter { it in mergedWeapons }
+                .distinct()
+            val chosenLoadoutTs = maxOf(local.loadoutModifiedAt, cloud.loadoutModifiedAt)
             val chosenHelmet = if (preferLocalBalances && local.equippedHelmet.isNotBlank()) local.equippedHelmet else cloud.equippedHelmet.ifBlank { local.equippedHelmet }
             val chosenArmor = if (preferLocalBalances && local.equippedArmor.isNotBlank()) local.equippedArmor else cloud.equippedArmor.ifBlank { local.equippedArmor }
             val chosenUtility = if (preferLocalBalances && local.equippedUtility.isNotBlank()) local.equippedUtility else cloud.equippedUtility.ifBlank { local.equippedUtility }
+            val mergedLogs = (cloud.operationLog + local.operationLog).distinct().takeLast(PlayerProfile.MAX_OPERATION_LOG_ENTRIES)
+            val chosenName = when {
+                cloud.profileCompleted && cloud.displayName.isNotBlank() && cloud.displayName != "Survivor" -> cloud.displayName
+                local.profileCompleted && local.displayName.isNotBlank() && local.displayName != "Survivor" -> local.displayName
+                local.displayName.isNotBlank() && local.displayName != "Survivor" -> local.displayName
+                else -> cloud.displayName.ifBlank { local.displayName }
+            }
             return cloud.copy(
                 playerId = cloud.playerId.ifBlank { local.playerId },
+                displayName = chosenName,
+                ageGroup = cloud.ageGroup.ifBlank { local.ageGroup },
+                profileCompleted = cloud.profileCompleted || local.profileCompleted || isEstablishedProfile(cloud) || isEstablishedProfile(local),
+                saveVersion = maxOf(cloud.saveVersion, local.saveVersion, PlayerProfile.CURRENT_SAVE_VERSION),
+                operationLog = mergedLogs,
+                graphicsTier = if (preferLocalBalances) local.graphicsTier.ifBlank { cloud.graphicsTier } else cloud.graphicsTier.ifBlank { local.graphicsTier },
                 highestStage = maxOf(cloud.highestStage, local.highestStage).coerceIn(1L, 400L),
                 clearedStages = mergedCleared,
                 bossDefeatedStages = mergedBosses,
@@ -246,7 +350,9 @@ class LocalSaveStore(context: Context) {
                 equippedWeapon = chosenEquippedWeapon,
                 primaryWeaponSlot = chosenPrimarySlot,
                 secondaryWeaponSlot = chosenSecondarySlot,
-                activeSlot = if (preferLocalBalances) local.activeSlot else cloud.activeSlot,
+                activeSlot = chosenActiveSlot,
+                weaponBagOrder = chosenBagOrder,
+                loadoutModifiedAt = chosenLoadoutTs,
                 weaponUpgrades = mergedUpgrades,
                 achievements = mergedAchievements,
                 totalKills = maxOf(cloud.totalKills, local.totalKills),
@@ -254,8 +360,10 @@ class LocalSaveStore(context: Context) {
                 cash = if (preferLocalBalances) local.cash else maxOf(cloud.cash, local.cash),
                 gems = if (preferLocalBalances) local.gems else maxOf(cloud.gems, local.gems),
                 backpackTier = maxOf(cloud.backpackTier, local.backpackTier),
-                medkits = if (preferLocalBalances) maxOf(cloud.medkits, local.medkits) else maxOf(cloud.medkits, local.medkits),
-                grenades = if (preferLocalBalances) maxOf(cloud.grenades, local.grenades) else maxOf(cloud.grenades, local.grenades),
+                medkits = if (preferLocalBalances) local.medkits else maxOf(cloud.medkits, local.medkits),
+                grenades = if (preferLocalBalances) local.grenades else maxOf(cloud.grenades, local.grenades),
+                foodRations = if (preferLocalBalances) local.foodRations else maxOf(cloud.foodRations, local.foodRations),
+                waterBottles = if (preferLocalBalances) local.waterBottles else maxOf(cloud.waterBottles, local.waterBottles),
                 ammoReserve = mergedAmmo,
                 scrap = if (preferLocalBalances) local.scrap else maxOf(cloud.scrap, local.scrap),
                 gunpowder = if (preferLocalBalances) local.gunpowder else maxOf(cloud.gunpowder, local.gunpowder),

@@ -161,6 +161,8 @@ data class SimMatchSummary(
     val treasuresFound: Map<String, Int>,
     val ammoRemaining: Map<String, Int>,
     val grenadesRemaining: Int,
+    val foodRationsRemaining: Int = 3,
+    val waterBottlesRemaining: Int = 3,
     val medkitsRemaining: Int,
     val score: Int
 )
@@ -563,7 +565,10 @@ class GameSimulation(
             inputFiring = false
             inputSprinting = false
             isCrouching = false
-            vitals = SurvivalVitalsState()
+            vitals = SurvivalVitalsState(
+                foodRations = p.foodRations.toInt().coerceAtLeast(0),
+                waterBottles = p.waterBottles.toInt().coerceAtLeast(0)
+            )
             activeQuests = StageQuestCatalog.buildForStage(stageNumber, claimedQuestIds)
 
             // Place rare treasure chests across nearby zones in the open world
@@ -789,12 +794,20 @@ class GameSimulation(
 
     fun currentBagUsedSlots(): Int {
         val tCount = profile.treasures.values.sum().toInt() + treasuresFound.values.sum()
-        val matCount = (profile.scrap + scrapEarned).toInt() +
+        val ammoSlots = reserveAmmo.values.sumOf {
+            val v = it.coerceAtLeast(0)
+            if (v == 0) 0 else (v + 11) / 12
+        } + magAmmo.values.sumOf {
+            val v = it.coerceAtLeast(0)
+            if (v == 0) 0 else (v + 11) / 12
+        }
+        val matCount = ((profile.scrap + scrapEarned).toInt() +
             (profile.gunpowder + gunpowderEarned).toInt() +
             (profile.herbs + herbsEarned).toInt() +
             (profile.electronics + electronicsEarned).toInt() +
-            (profile.rareParts + rarePartsEarned).toInt()
-        return (ownedWeapons.size * 2) + medkits + grenades + matCount + tCount
+            (profile.rareParts + rarePartsEarned).toInt()) / 3
+        val foodWaterSlots = (vitals.foodRations + vitals.waterBottles) / 2
+        return (ownedWeapons.size * 2) + medkits + grenades + foodWaterSlots + ammoSlots + matCount + tCount
     }
 
     fun step(rawDt: Float) {
@@ -1485,15 +1498,43 @@ class GameSimulation(
     }
 
     private fun collectLoot(loot: SimLoot) {
-        soundEngine.playPickup()
-        val hasBagSpace = currentBagUsedSlots() < profile.backpack().capacity
+        val cap = profile.effectiveBackpackCapacity()
+        val used = currentBagUsedSlots()
+        val hasBagSpace = used < cap
         when (loot.kind) {
-            LootKind.AMMO -> reserveAmmo[equippedWeapon] = (reserveAmmo[equippedWeapon] ?: 0) + loot.amount
-            LootKind.CASH -> if (!isReplay) cashEarned += loot.amount
-            LootKind.GRENADE -> {
-                if (hasBagSpace) grenades += loot.amount
-                else showBanner("الحقيبة ممتلئة! لا يمكن حمل قنابل إضافية", "Backpack full! Cannot carry more", 2.0f)
+            LootKind.AMMO -> {
+                val addedSlots = ((loot.amount.coerceAtLeast(0) + 11) / 12)
+                if (used + addedSlots <= cap || hasBagSpace) {
+                    soundEngine.playPickup()
+                    val allowed = if (used + addedSlots <= cap) loot.amount else ((cap - used).coerceAtLeast(0) * 12).coerceAtMost(loot.amount)
+                    if (allowed > 0) {
+                        reserveAmmo[equippedWeapon] = (reserveAmmo[equippedWeapon] ?: 0) + allowed
+                    } else {
+                        showBanner("الحقيبة ممتلئة! لا يمكن حمل ذخيرة إضافية", "Backpack full! Cannot carry more ammo", 2.0f)
+                    }
+                } else {
+                    showBanner("الحقيبة ممتلئة! لا يمكن حمل ذخيرة إضافية", "Backpack full! Cannot carry more ammo", 2.0f)
+                }
+                return
             }
+            LootKind.CASH -> {
+                soundEngine.playPickup()
+                if (!isReplay) cashEarned += loot.amount
+                return
+            }
+            LootKind.GRENADE -> {
+                if (hasBagSpace) {
+                    soundEngine.playPickup()
+                    grenades += loot.amount
+                } else {
+                    showBanner("الحقيبة ممتلئة! لا يمكن حمل قنابل إضافية", "Backpack full! Cannot carry more", 2.0f)
+                }
+                return
+            }
+            else -> soundEngine.playPickup()
+        }
+        when (loot.kind) {
+            LootKind.AMMO, LootKind.CASH, LootKind.GRENADE -> Unit
             LootKind.SCRAP -> if (!isReplay) {
                 if (hasBagSpace) scrapEarned += loot.amount
                 else showBanner("الحقيبة ممتلئة!", "Backpack full!", 1.8f)
@@ -1744,6 +1785,8 @@ class GameSimulation(
             treasuresFound = if (isReplay) emptyMap() else treasuresFound.toMap(),
             ammoRemaining = totalAmmoLeft,
             grenadesRemaining = grenades,
+            foodRationsRemaining = vitals.foodRations,
+            waterBottlesRemaining = vitals.waterBottles,
             medkitsRemaining = medkits,
             score = score
         )

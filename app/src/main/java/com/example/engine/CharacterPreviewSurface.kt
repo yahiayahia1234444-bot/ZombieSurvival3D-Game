@@ -276,6 +276,7 @@ private class CharacterPreviewRenderer : GLSurfaceView.Renderer {
 
     private fun drawPreviewSurvivor(p: CharacterPreset, w: WeaponId, state: PreviewAnimState, yaw: Float) {
         val set = CharacterMeshLibrary.character(p, highLod = true)
+        val spec = CharacterRigAndWeaponAttachment.detailSpecFor(p)
         val walkRate = when (state) {
             PreviewAnimState.RUN -> 11.5f
             PreviewAnimState.WALK -> 6.0f
@@ -304,16 +305,8 @@ private class CharacterPreviewRenderer : GLSurfaceView.Renderer {
             PreviewAnimState.AIM, PreviewAnimState.SHOOT -> 4f
             else -> 0f
         }
-        val reloadWave = if (state == PreviewAnimState.RELOAD) abs(sin(animTime * 3.2f)) else 0f
+        val reloadProgress = if (state == PreviewAnimState.RELOAD) (animTime * 1.1f) % 1f else 0f
         val recoil = if (state == PreviewAnimState.SHOOT && (animTime * 7f) % 1f < 0.25f) 1f else 0f
-        val armPitch = when (state) {
-            PreviewAnimState.AIM -> -2f
-            PreviewAnimState.SHOOT -> -2f - recoil * 10f
-            PreviewAnimState.RELOAD -> 28f * reloadWave + 10f
-            PreviewAnimState.RUN -> -16f + sin(phase) * 18f
-            PreviewAnimState.WALK -> -6f + sin(phase) * 12f
-            else -> -8f
-        }
 
         val y = jumpY + bobY + crouchDrop
         val rx = Math3D.rightX(yaw); val rz = Math3D.rightZ(yaw)
@@ -321,33 +314,65 @@ private class CharacterPreviewRenderer : GLSurfaceView.Renderer {
         val hx = set.hipOffsetX; val hy = set.hipOffsetY
         val sx = set.shoulderOffsetX; val sy = set.shoulderOffsetY
 
+        val pose = CharacterRigAndWeaponAttachment.computeAttachedWeaponPose(
+            rootX = 0f,
+            rootY = y,
+            rootZ = 0f,
+            bodyYawDeg = yaw,
+            bodyRollDeg = 0f,
+            aimPitchDeg = 0f,
+            shoulderPivotX = sx,
+            shoulderPivotY = sy,
+            shoulderPivotZ = 0f,
+            localArmLength = 0.52f,
+            localHandForwardBias = 0.04f,
+            weapon = w,
+            isAiming = state == PreviewAnimState.AIM || state == PreviewAnimState.SHOOT,
+            isSprinting = state == PreviewAnimState.RUN,
+            isCrouching = state == PreviewAnimState.CROUCH,
+            recoil = recoil,
+            reloadProgress = reloadProgress,
+            walkPhase = phase
+        )
+
         drawMeshAt(set.torso, 0f, y, 0f, yaw, torsoLean, 0f, 1f, 1f, 1f, 1f)
         set.torsoMetal?.let { drawMeshAt(it, 0f, y, 0f, yaw, torsoLean, 0f, 1f, 1f, 1f, 1f) }
         drawMeshAt(set.head, 0f, y + set.headOffsetY, 0f, yaw, torsoLean * 0.8f, 0f, 1f, 1f, 1f, 1f)
 
+        // Character-unique accent visor / crest / backpack indicator on turntable preview
+        muzzleBoxMesh?.let { unit ->
+            if (spec.hasGlowingVisor) {
+                GLES20.glUniform1f(uEmissive, 1f)
+                drawMeshAt(unit, fx * 0.14f, y + set.headOffsetY + 0.14f, fz * 0.14f, yaw, 0f, 0f, 0.72f, spec.accentR, spec.accentG, spec.accentB)
+                GLES20.glUniform1f(uEmissive, 0f)
+            }
+            // Distinct rear pack block so each of the 20 characters has a unique silhouette from 360°
+            drawMeshAt(unit, -fx * 0.24f, y + 1.12f, -fz * 0.24f, yaw, 0f, 0f, 1.05f, spec.gearR, spec.gearG, spec.gearB)
+            GLES20.glUniform1f(uEmissive, 1f)
+            drawMeshAt(unit, -fx * 0.36f, y + 1.18f, -fz * 0.36f, yaw, 0f, 0f, 0.34f, spec.accentR, spec.accentG, spec.accentB)
+            GLES20.glUniform1f(uEmissive, 0f)
+        }
+
         drawPartAt(set.legLeft, -rx * hx, y + hy, -rz * hx, yaw, legSwing, 1f, 1f, 1f, 1f)
         drawPartAt(set.legRight, rx * hx, y + hy, rz * hx, yaw, -legSwing, 1f, 1f, 1f, 1f)
 
-        val kick = recoil * 0.10f
-        drawPartAt(set.armRight, rx * sx - fx * kick, y + sy - reloadWave * 0.06f, rz * sx - fz * kick, yaw, armPitch, 1f, 1f, 1f, 1f)
-        drawPartAt(set.armLeft, -rx * (sx - 0.02f) - fx * kick * 0.6f, y + sy - 0.02f - reloadWave * 0.1f, -rz * (sx - 0.02f) - fz * kick * 0.6f, yaw, armPitch + 6f + reloadWave * 14f, 1f, 1f, 1f, 1f)
+        // Arms raised forward holding weapon socket (two-handed inward angle for rifles/SMGs/heavy)
+        drawPartAt(set.armRight, rx * sx, y + sy, rz * sx, yaw, pose.armRightPitchDeg, 1f, 1f, 1f, 1f)
+        drawPartAt(set.armLeft, -rx * (sx - 0.02f), y + sy - 0.02f, -rz * (sx - 0.02f), yaw + pose.armLeftYawInwardDeg, pose.armLeftPitchDeg, 1f, 1f, 1f, 1f)
 
-        // Draw equipped 3D weapon
+        // Draw equipped 3D weapon anchored cleanly to the palm bone socket
         val wm = WeaponMeshLibrary.forWeapon(w)
-        val wx = rx * sx + fx * (0.42f - kick)
-        val wy = y + sy - 0.12f - reloadWave * 0.12f
-        val wz = rz * sx + fz * (0.42f - kick)
-        drawMeshAt(wm.body, wx, wy, wz, yaw, armPitch, 0f, 1f, 1f, 1f, 1f)
-        drawMeshAt(wm.metal, wx, wy, wz, yaw, armPitch, 0f, 1f, 1f, 1f, 1f)
+        drawMeshAt(wm.body, pose.weaponWorldX, pose.weaponWorldY, pose.weaponWorldZ, pose.weaponYawDeg, pose.weaponPitchDeg, 0f, pose.weaponScale, 1f, 1f, 1f)
+        drawMeshAt(wm.metal, pose.weaponWorldX, pose.weaponWorldY, pose.weaponWorldZ, pose.weaponYawDeg, pose.weaponPitchDeg, 0f, pose.weaponScale, 1f, 1f, 1f)
         wm.emissive?.let {
             GLES20.glUniform1f(uEmissive, 1f)
-            drawMeshAt(it, wx, wy, wz, yaw, armPitch, 0f, 1f, 1f, 1f, 1f)
+            drawMeshAt(it, pose.weaponWorldX, pose.weaponWorldY, pose.weaponWorldZ, pose.weaponYawDeg, pose.weaponPitchDeg, 0f, pose.weaponScale, 1f, 1f, 1f)
             GLES20.glUniform1f(uEmissive, 0f)
         }
         if (recoil > 0.5f) {
             GLES20.glUniform1f(uEmissive, 1f)
             muzzleBoxMesh?.let {
-                drawMeshAt(it, wx + fx * wm.muzzleForwardZ, wy, wz + fz * wm.muzzleForwardZ, yaw + 45f, 0f, 0f, 0.9f, 1f, 0.88f, 0.3f)
+                drawMeshAt(it, pose.muzzleWorldX, pose.muzzleWorldY, pose.muzzleWorldZ, yaw + 45f, 0f, 0f, 0.9f, 1f, 0.88f, 0.3f)
             }
             GLES20.glUniform1f(uEmissive, 0f)
         }

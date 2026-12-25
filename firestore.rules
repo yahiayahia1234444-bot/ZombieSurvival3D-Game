@@ -40,7 +40,8 @@ service cloud.firestore {
       return c in [
         'FARES_TACTICAL', 'SALMA_SURVIVOR', 'KAREEM_SWAT', 'NADA_RECON', 'OMAR_SCOUT', 'CYBER_VANGUARD',
         'TARIQ_MEDIC', 'YOUSSEF_ENGINEER', 'RAMI_SNIPER', 'ZAYD_HEAVY', 'HASSAN_DESERT',
-        'AMIRA_SCIENTIST', 'RIMA_WINTER', 'DANA_SHADOW', 'YASMIN_CAPTAIN'
+        'AMIRA_SCIENTIST', 'RIMA_WINTER', 'DANA_SHADOW', 'YASMIN_CAPTAIN',
+        'BILAL_PILOT', 'FARAH_BIOCHEM', 'ADEL_BREACHER', 'NOUR_SHARPSHOOTER', 'SAMI_HAZMAT'
       ];
     }
 
@@ -68,10 +69,14 @@ service cloud.firestore {
              (!('primaryWeaponSlot' in data) || isValidWeapon(data.primaryWeaponSlot)) &&
              (!('secondaryWeaponSlot' in data) || data.secondaryWeaponSlot == '' || isValidWeapon(data.secondaryWeaponSlot)) &&
              (!('activeSlot' in data) || (data.activeSlot is int && data.activeSlot >= 1 && data.activeSlot <= 2)) &&
+             (!('weaponBagOrder' in data) || (data.weaponBagOrder is list && data.weaponBagOrder.size() <= 55 && (data.weaponBagOrder.size() == 0 || data.weaponBagOrder[0] is string))) &&
+             (!('loadoutModifiedAt' in data) || (data.loadoutModifiedAt is int && data.loadoutModifiedAt >= 0)) &&
              (!('weaponUpgrades' in data) || data.weaponUpgrades is map) &&
              data.backpackTier is int && data.backpackTier >= 1 && data.backpackTier <= 4 &&
              data.medkits is int && data.medkits >= 0 && data.medkits <= 500 &&
              data.grenades is int && data.grenades >= 0 && data.grenades <= 500 &&
+             (!('foodRations' in data) || (data.foodRations is int && data.foodRations >= 0 && data.foodRations <= 500)) &&
+             (!('waterBottles' in data) || (data.waterBottles is int && data.waterBottles >= 0 && data.waterBottles <= 500)) &&
              (!('ammoReserve' in data) || data.ammoReserve is map) &&
              data.scrap is int && data.scrap >= 0 && data.scrap <= 9999 &&
              data.gunpowder is int && data.gunpowder >= 0 && data.gunpowder <= 9999 &&
@@ -87,9 +92,14 @@ service cloud.firestore {
              data.pvpWins is int && data.pvpWins >= 0 && data.pvpWins <= 100000 &&
              data.pvpScore is int && data.pvpScore >= 0 && data.pvpScore <= 10000000 &&
              data.graphicsQuality in ['LOW', 'MEDIUM'] &&
+             (!('graphicsTier' in data) || data.graphicsTier in ['SMOOTH', 'STANDARD', 'HIGH', 'ULTRA']) &&
              data.soundEnabled is bool &&
              data.vibrationEnabled is bool &&
-             data.language in ['AR', 'EN'] &&
+             data.language in ['AR', 'EN', 'FR'] &&
+             (!('ageGroup' in data) || data.ageGroup in ['', 'TEEN_13_15', 'YOUNG_16_17', 'ADULT_18_PLUS', 'PREFER_NOT_TO_SAY']) &&
+             (!('profileCompleted' in data) || data.profileCompleted is bool) &&
+             (!('saveVersion' in data) || (data.saveVersion is int && data.saveVersion >= 1 && data.saveVersion <= 100)) &&
+             (!('operationLog' in data) || (data.operationLog is list && data.operationLog.size() <= 50 && (data.operationLog.size() == 0 || data.operationLog[0] is string))) &&
              data.createdAt is timestamp && data.createdAt <= request.time &&
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
@@ -167,12 +177,14 @@ service cloud.firestore {
                          'highestStage', 'clearedStages', 'bossDefeatedStages',
                          'ownedWeapons', 'ownedEquipment', 'equippedHelmet', 'equippedArmor', 'equippedUtility',
                          'equippedWeapon', 'primaryWeaponSlot', 'secondaryWeaponSlot', 'activeSlot',
+                         'weaponBagOrder', 'loadoutModifiedAt',
                          'weaponUpgrades', 'backpackTier',
-                         'medkits', 'grenades', 'ammoReserve', 'scrap', 'gunpowder', 'herbs',
+                         'medkits', 'grenades', 'foodRations', 'waterBottles', 'ammoReserve', 'scrap', 'gunpowder', 'herbs',
                          'electronics', 'rareParts', 'treasures', 'achievements',
                          'dailyStreak', 'lastDailyClaimDay', 'totalKills', 'bossesDefeated',
-                         'pvpWins', 'pvpScore', 'graphicsQuality', 'soundEnabled',
-                         'vibrationEnabled', 'language', 'createdAt', 'updatedAt'
+                         'pvpWins', 'pvpScore', 'graphicsQuality', 'graphicsTier', 'soundEnabled',
+                         'vibrationEnabled', 'language', 'ageGroup', 'profileCompleted', 'saveVersion',
+                         'operationLog', 'createdAt', 'updatedAt'
                        ]) &&
                        isValidPlayerProfile(incoming());
 
@@ -189,12 +201,14 @@ service cloud.firestore {
                          'highestStage', 'clearedStages', 'bossDefeatedStages',
                          'ownedWeapons', 'ownedEquipment', 'equippedHelmet', 'equippedArmor', 'equippedUtility',
                          'equippedWeapon', 'primaryWeaponSlot', 'secondaryWeaponSlot', 'activeSlot',
+                         'weaponBagOrder', 'loadoutModifiedAt',
                          'weaponUpgrades', 'backpackTier',
-                         'medkits', 'grenades', 'ammoReserve', 'scrap', 'gunpowder', 'herbs',
+                         'medkits', 'grenades', 'foodRations', 'waterBottles', 'ammoReserve', 'scrap', 'gunpowder', 'herbs',
                          'electronics', 'rareParts', 'treasures', 'achievements',
                          'dailyStreak', 'lastDailyClaimDay', 'totalKills', 'bossesDefeated',
-                         'pvpWins', 'pvpScore', 'graphicsQuality', 'soundEnabled',
-                         'vibrationEnabled', 'language', 'updatedAt'
+                         'pvpWins', 'pvpScore', 'graphicsQuality', 'graphicsTier', 'soundEnabled',
+                         'vibrationEnabled', 'language', 'ageGroup', 'profileCompleted', 'saveVersion',
+                         'operationLog', 'updatedAt'
                        ]);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;

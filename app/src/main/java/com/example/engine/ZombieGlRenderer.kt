@@ -4,6 +4,7 @@ import android.content.Context
 import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
+import com.example.data.CrashDiagnostics
 import com.example.game.model.BundledGlbCatalog
 import com.example.game.model.CharacterPreset
 import com.example.game.model.GraphicsTier
@@ -59,6 +60,9 @@ class ZombieGlRenderer(
     private var uTex = 0
     private var uNormalTex = 0
     private var uUseNormalMap = 0
+    private var uTexDetailMode = 0
+    private var uTexAvgLum = 0
+    private var uTexStrength = 0
     private var uSpecStrength = 0
     private var uRimStrength = 0
     private var uReflectStrength = 0
@@ -182,6 +186,9 @@ class ZombieGlRenderer(
             uniform sampler2D uTex;
             uniform sampler2D uNormalTex;
             uniform float uUseNormalMap;
+            uniform float uTexDetailMode;
+            uniform float uTexAvgLum;
+            uniform float uTexStrength;
             uniform vec3 uTint;
             uniform vec3 uFogColor;
             uniform float uFogDensity;
@@ -203,7 +210,13 @@ class ZombieGlRenderer(
             varying float vDist;
             void main() {
                 vec4 texCol = texture2D(uTex, vUv);
-                vec3 base = vColor * uTint * texCol.rgb;
+                vec3 detailTex = texCol.rgb;
+                if (uTexDetailMode > 0.5) {
+                    float safeLum = max(uTexAvgLum, 0.20);
+                    vec3 normTex = clamp(texCol.rgb / safeLum, 0.58, 1.48);
+                    detailTex = mix(vec3(1.0), normTex, clamp(uTexStrength, 0.0, 1.0));
+                }
+                vec3 base = vColor * uTint * detailTex;
                 if (uIgnoreFog > 1.5) {
                     gl_FragColor = vec4(base, texCol.a * uAlpha);
                     return;
@@ -218,27 +231,37 @@ class ZombieGlRenderer(
                     gl_FragColor = vec4(mix(uFogColor, base * 1.18, fogE), texCol.a * uAlpha);
                     return;
                 }
-                vec3 n = normalize(vNorm);
+                float nLen = length(vNorm);
+                vec3 n = nLen > 0.0001 ? (vNorm / nLen) : vec3(0.0, 1.0, 0.0);
                 if (uUseNormalMap > 0.5) {
                     vec3 nm = texture2D(uNormalTex, vUv).xyz * 2.0 - 1.0;
                     vec3 upRef = abs(n.y) < 0.92 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-                    vec3 t = normalize(cross(upRef, n));
+                    vec3 tRaw = cross(upRef, n);
+                    float tLen = length(tRaw);
+                    vec3 t = tLen > 0.0001 ? (tRaw / tLen) : vec3(1.0, 0.0, 0.0);
                     vec3 b = cross(n, t);
-                    n = normalize(n + (t * nm.x + b * nm.y) * 0.55);
+                    vec3 perturbed = n + (t * nm.x + b * nm.y) * 0.38;
+                    float pLen = length(perturbed);
+                    n = pLen > 0.0001 ? (perturbed / pLen) : n;
                 }
-                vec3 l = normalize(uLightDir);
-                vec3 v = normalize(uCamPos - vWorldPos);
+                float lLen = length(uLightDir);
+                vec3 l = lLen > 0.0001 ? (uLightDir / lLen) : vec3(0.3, 0.9, 0.2);
+                vec3 vVec = uCamPos - vWorldPos;
+                float vLen = length(vVec);
+                vec3 v = vLen > 0.0001 ? (vVec / vLen) : vec3(0.0, 0.0, 1.0);
                 float ndl = max(dot(n, l), 0.0);
-                float wrap = max((dot(n, l) + 0.35) / 1.35, 0.0);
-                float hemi = 0.36 + 0.24 * n.y;
-                vec3 h = normalize(l + v);
+                float wrap = max((dot(n, l) + 0.42) / 1.42, 0.0);
+                float hemi = 0.52 + 0.26 * n.y;
+                vec3 hVec = l + v;
+                float hLen = length(hVec);
+                vec3 h = hLen > 0.0001 ? (hVec / hLen) : l;
                 float spec = pow(max(dot(n, h), 0.0), 28.0) * uSpecStrength * ndl;
                 float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * uRimStrength;
-                vec3 skyRefl = mix(uSkyHorizon * 0.75, uSkyZenith * 1.25 + vec3(0.10, 0.14, 0.18), clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+                vec3 skyRefl = mix(uSkyHorizon * 0.85, uSkyZenith * 1.25 + vec3(0.12, 0.16, 0.20), clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
                 float fresnel = pow(1.0 - max(dot(n, v), 0.0), 2.5) * uReflectStrength;
 
-                vec3 lit = base * (hemi + wrap * 0.76 * uLightColor) + uLightColor * spec + mix(uSkyHorizon, vec3(0.8, 0.9, 1.0), 0.4) * rim;
-                lit = mix(lit, skyRefl, clamp(fresnel, 0.0, 0.42));
+                vec3 lit = base * (hemi + wrap * 0.86 * uLightColor) + uLightColor * spec + mix(uSkyHorizon, vec3(0.85, 0.92, 1.0), 0.45) * rim;
+                lit = mix(lit, skyRefl, clamp(fresnel, 0.0, 0.36));
 
                 float fogFactor = clamp(exp(-pow(vDist * uFogDensity, 1.75)), 0.0, 1.0);
                 vec3 finalCol = mix(uFogColor, lit, fogFactor);
@@ -246,7 +269,24 @@ class ZombieGlRenderer(
             }
         """.trimIndent()
 
+        val fallbackFragSrc = """
+            precision mediump float;
+            uniform sampler2D uTex;
+            uniform vec3 uTint;
+            uniform float uAlpha;
+            varying vec3 vColor;
+            varying vec2 vUv;
+            void main() {
+                vec3 c = max(vColor * uTint * 1.15, vec3(0.12));
+                gl_FragColor = vec4(c, texture2D(uTex, vUv).a * uAlpha);
+            }
+        """.trimIndent()
+
         sceneProgram = linkProgram(vertSrc, fragSrc)
+        if (sceneProgram == 0) {
+            CrashDiagnostics.recordError("GL_FALLBACK_SHADER", IllegalStateException("Primary scene shader failed; using bright unlit fallback"))
+            sceneProgram = linkProgram(vertSrc, fallbackFragSrc)
+        }
         aPos = GLES20.glGetAttribLocation(sceneProgram, "aPos")
         aNorm = GLES20.glGetAttribLocation(sceneProgram, "aNorm")
         aUv = GLES20.glGetAttribLocation(sceneProgram, "aUv")
@@ -264,6 +304,9 @@ class ZombieGlRenderer(
         uTex = GLES20.glGetUniformLocation(sceneProgram, "uTex")
         uNormalTex = GLES20.glGetUniformLocation(sceneProgram, "uNormalTex")
         uUseNormalMap = GLES20.glGetUniformLocation(sceneProgram, "uUseNormalMap")
+        uTexDetailMode = GLES20.glGetUniformLocation(sceneProgram, "uTexDetailMode")
+        uTexAvgLum = GLES20.glGetUniformLocation(sceneProgram, "uTexAvgLum")
+        uTexStrength = GLES20.glGetUniformLocation(sceneProgram, "uTexStrength")
         uSpecStrength = GLES20.glGetUniformLocation(sceneProgram, "uSpecStrength")
         uRimStrength = GLES20.glGetUniformLocation(sceneProgram, "uRimStrength")
         uReflectStrength = GLES20.glGetUniformLocation(sceneProgram, "uReflectStrength")
@@ -297,6 +340,21 @@ class ZombieGlRenderer(
         val tier = sim.graphicsTier
         val texSize = sim.effectiveTextureSize()
         textures.ensureBuilt(texSize, tier.useMipmaps, appContext)
+        // Initialize texture unit 1 with flatNormalTex so strict GLES 2.0 drivers never sample unit 0 as a normal map
+        GLES20.glUseProgram(sceneProgram)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, textures.flatNormalTex)
+        if (uNormalTex >= 0) GLES20.glUniform1i(uNormalTex, 1)
+        if (uUseNormalMap >= 0) GLES20.glUniform1f(uUseNormalMap, 0f)
+        if (uTexDetailMode >= 0) GLES20.glUniform1f(uTexDetailMode, 0f)
+        if (uTexAvgLum >= 0) GLES20.glUniform1f(uTexAvgLum, 0.5f)
+        if (uTexStrength >= 0) GLES20.glUniform1f(uTexStrength, 0f)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        if (uTex >= 0) GLES20.glUniform1i(uTex, 0)
+        val initErr = GLES20.glGetError()
+        if (initErr != GLES20.GL_NO_ERROR) {
+            CrashDiagnostics.recordError("GL_INIT_ERROR", IllegalStateException("glGetError=0x${initErr.toString(16)}"))
+        }
         activeTierApplied = tier
         activeTexSizeApplied = texSize
         activeDrawDistApplied = sim.effectiveDrawDistance()
@@ -458,10 +516,12 @@ class ZombieGlRenderer(
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT or GLES20.GL_DEPTH_BUFFER_BIT)
         GLES20.glUseProgram(sceneProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glUniform1i(uTex, 0)
-        GLES20.glUniform1f(uAlpha, 1f)
-        GLES20.glUniform1f(uEmissiveMode, 0f)
-        GLES20.glUniform1f(uIgnoreFog, 0f)
+        if (uTex >= 0) GLES20.glUniform1i(uTex, 0)
+        if (uTexDetailMode >= 0) GLES20.glUniform1f(uTexDetailMode, 0f)
+        if (uUseNormalMap >= 0) GLES20.glUniform1f(uUseNormalMap, 0f)
+        if (uAlpha >= 0) GLES20.glUniform1f(uAlpha, 1f)
+        if (uEmissiveMode >= 0) GLES20.glUniform1f(uEmissiveMode, 0f)
+        if (uIgnoreFog >= 0) GLES20.glUniform1f(uIgnoreFog, 0f)
 
         // Spring-damped Over-the-Shoulder Third-Person Shooter Camera synced with 3D aim ray
         val aim = sim.aimBlend.coerceIn(0f, 1f)
@@ -869,8 +929,11 @@ class ZombieGlRenderer(
         crouching: Boolean = false
     ) {
         val resolvedPreset = preset ?: if (gender == SurvivorGender.GIRL) CharacterPreset.SALMA_SURVIVOR else CharacterPreset.FARES_TACTICAL
+        val spec = CharacterRigAndWeaponAttachment.detailSpecFor(resolvedPreset)
         val set = CharacterMeshLibrary.character(resolvedPreset, highLod)
-        val isSprinting = sim.isSprintingFast() && !crouching
+        val isLocalPlayer = teamTint == null
+        val isSprinting = isLocalPlayer && sim.isSprintingFast() && !crouching
+        val isAiming = isLocalPlayer && sim.inputAiming
         val isAirborne = y > 0.14f
         val legSwingDeg = when {
             isAirborne -> 22f
@@ -886,64 +949,123 @@ class ZombieGlRenderer(
         val tg = teamTint?.get(1) ?: 1f
         val tb = teamTint?.get(2) ?: 1f
 
-        val fx = Math3D.forwardX(yaw)
-        val fz = Math3D.forwardZ(yaw)
         val rx = Math3D.rightX(yaw)
         val rz = Math3D.rightZ(yaw)
         val hx = set.hipOffsetX; val hy = set.hipOffsetY
         val sx = set.shoulderOffsetX; val sy = set.shoulderOffsetY
 
-        // Reload animation smoothly dips & tilts arms/weapon down during magazine swap
-        val reloadWave = if (reloadProgress > 0f) sin(reloadProgress * Math.PI).toFloat() else 0f
-        val pitchModel = (-aimPitchDeg).coerceIn(-35f, 30f) + reloadWave * 38f - recoil * 7f
         val sprintLean = if (isSprinting) 9.5f else 0f
-        val torsoLean = (-aimPitchDeg * 0.22f).coerceIn(-8f, 8f) + (if (crouching) 14f else sprintLean) - recoil * 2.4f
+        val torsoLean = (-aimPitchDeg * 0.18f).coerceIn(-7f, 7f) + (if (crouching) 14f else sprintLean) - recoil * 2.2f
         val strideRoll = if (sim.isMovingNow && !isAirborne) sin(walkPhase.toDouble()).toFloat() * (if (isSprinting) 3.4f else 1.8f) else 0f
 
         // Try real bundled multi-part GLB character mesh first; fall back seamlessly to procedural mesh
         val glbAsset = appContext?.let {
             GlbModelLoader.loadMultiFromAssets(it, BundledGlbCatalog.modelPathForCharacter(resolvedPreset))
         }
+        val armRightPart = glbAsset?.parts?.firstOrNull { it.name.equals("Arm_R", true) }
+        val headPart = glbAsset?.parts?.firstOrNull { it.name.contains("Head", true) }
+        val shoulderPivotX = armRightPart?.centerX ?: sx
+        val shoulderPivotY = armRightPart?.let { it.maxY - 0.06f } ?: sy
+        val shoulderPivotZ = armRightPart?.centerZ ?: 0f
+        val localArmLength = armRightPart?.let { ((it.maxY - 0.06f) - (it.minY + 0.06f)).coerceIn(0.35f, 0.78f) } ?: 0.56f
+        val localHandForwardBias = if (armRightPart != null) 0.055f else 0.04f
+
+        // Compute true hierarchical hand-bone socket & weapon pose so arms genuinely hold the weapon
+        val pose = CharacterRigAndWeaponAttachment.computeAttachedWeaponPose(
+            rootX = x,
+            rootY = y + bobY + crouchDrop,
+            rootZ = z,
+            bodyYawDeg = yaw,
+            bodyRollDeg = strideRoll * 0.5f,
+            aimPitchDeg = aimPitchDeg,
+            shoulderPivotX = shoulderPivotX,
+            shoulderPivotY = shoulderPivotY,
+            shoulderPivotZ = shoulderPivotZ,
+            localArmLength = localArmLength,
+            localHandForwardBias = localHandForwardBias,
+            weapon = weapon,
+            isAiming = isAiming,
+            isSprinting = isSprinting,
+            isCrouching = crouching,
+            recoil = recoil,
+            reloadProgress = reloadProgress,
+            walkPhase = walkPhase
+        )
+
         val useNorm = sim.graphicsTier != GraphicsTier.SMOOTH && !sim.performanceMode
+        val headTopY = headPart?.maxY ?: (set.headOffsetY + 0.24f)
+        val headCenterY = headPart?.centerY ?: (set.headOffsetY + 0.12f)
+        val torsoCenterY = if (glbAsset != null) 1.10f else 1.02f
+
         if (glbAsset != null && glbAsset.parts.isNotEmpty()) {
-            bindPbrPair(textures.pair("tactical_fabric"), useNorm)
-            val presetHue = (resolvedPreset.ordinal % 5) * 0.045f
-            val ptr = (tr * (1.0f - presetHue * 0.5f)).coerceIn(0.65f, 1.15f)
-            val ptg = (tg * (1.0f + presetHue * 0.25f)).coerceIn(0.65f, 1.15f)
-            val ptb = (tb * (1.0f - presetHue * 0.25f + 0.04f)).coerceIn(0.65f, 1.15f)
+            val fabricPair = textures.pair("tactical_fabric")
+            val ptr = (tr * (0.86f + spec.gearR * 0.28f)).coerceIn(0.68f, 1.18f)
+            val ptg = (tg * (0.86f + spec.gearG * 0.28f)).coerceIn(0.68f, 1.18f)
+            val ptb = (tb * (0.86f + spec.gearB * 0.28f)).coerceIn(0.68f, 1.18f)
             for (part in glbAsset.parts) {
                 val pName = part.name
                 val pitch = when {
-                    pName.equals("Arm_R", true) -> pitchModel
-                    pName.equals("Arm_L", true) -> pitchModel + 4f + reloadWave * 14f
+                    pName.equals("Arm_R", true) -> pose.armRightPitchDeg
+                    pName.equals("Arm_L", true) -> pose.armLeftPitchDeg
                     pName.equals("Leg_L", true) -> legSwingDeg + (if (crouching) -26f else if (isAirborne) -18f else 0f)
                     pName.equals("Leg_R", true) -> -legSwingDeg + (if (crouching) -26f else if (isAirborne) -18f else 0f)
-                    else -> torsoLean * 0.7f
+                    else -> torsoLean * 0.65f
                 }
+                val extraYaw = if (pName.equals("Arm_L", true)) pose.armLeftYawInwardDeg else 0f
                 val pivotY = when {
                     pName.startsWith("Arm", true) -> part.maxY - 0.06f
                     pName.startsWith("Leg", true) -> part.maxY - 0.04f
                     else -> part.minY
                 }
-                val r = if (part.isEmissive) 1.0f else ptr
-                val g = if (part.isEmissive) 1.0f else ptg
-                val b = if (part.isEmissive) 1.0f else ptb
+                val isSkinOrHead = pName.contains("head", true) || pName.contains("face", true)
+                val isHair = pName.contains("hair", true)
+                val isHelmetOrPack = pName.contains("helmet", true) || pName.contains("backpack", true) || pName.contains("visor", true)
+                val r = when {
+                    part.isEmissive -> spec.accentR.coerceAtLeast(0.55f)
+                    isSkinOrHead -> spec.skinR
+                    isHair -> spec.hairR
+                    isHelmetOrPack -> (spec.gearR * 0.85f + spec.accentR * 0.15f).coerceIn(0.28f, 1.0f)
+                    else -> ptr
+                }
+                val g = when {
+                    part.isEmissive -> spec.accentG.coerceAtLeast(0.55f)
+                    isSkinOrHead -> spec.skinG
+                    isHair -> spec.hairG
+                    isHelmetOrPack -> (spec.gearG * 0.85f + spec.accentG * 0.15f).coerceIn(0.28f, 1.0f)
+                    else -> ptg
+                }
+                val b = when {
+                    part.isEmissive -> spec.accentB.coerceAtLeast(0.55f)
+                    isSkinOrHead -> spec.skinB
+                    isHair -> spec.hairB
+                    isHelmetOrPack -> (spec.gearB * 0.85f + spec.accentB * 0.15f).coerceIn(0.28f, 1.0f)
+                    else -> ptb
+                }
                 if (part.isEmissive) {
                     GLES20.glUniform1f(uEmissiveMode, 1f)
                     bindTexture(textures.whiteTex)
+                } else {
+                    bindPbrPair(
+                        fabricPair,
+                        useNormal = useNorm && !isSkinOrHead && !isHair,
+                        detailStrength = if (isSkinOrHead) PbrShadingMath.DETAIL_STRENGTH_SKIN else PbrShadingMath.DETAIL_STRENGTH_CHARACTER
+                    )
                 }
-                drawGlbPartAroundPivot(part, x, y + bobY + crouchDrop, z, yaw, pitch, strideRoll * 0.6f, 1f, part.centerX, pivotY, part.centerZ, r, g, b)
+                drawGlbPartAroundPivot(
+                    part, x, y + bobY + crouchDrop, z, yaw, pitch, strideRoll * 0.5f, 1f,
+                    part.centerX, pivotY, part.centerZ, r, g, b, extraYawDeg = extraYaw
+                )
                 if (part.isEmissive) {
                     GLES20.glUniform1f(uEmissiveMode, 0f)
-                    bindPbrPair(textures.pair("tactical_fabric"), useNorm)
                 }
             }
         } else {
-            // Torso & Head with subtle shoulder sway & breathing
+            bindPbrPair(textures.pair("tactical_fabric"), useNorm, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
             drawMeshAt(set.torso, x, y + bobY + crouchDrop, z, yaw, torsoLean, strideRoll, 1f, tr, tg, tb)
+            bindPbrPair(textures.pair("tactical_fabric"), false, PbrShadingMath.DETAIL_STRENGTH_SKIN)
             drawMeshAt(set.head, x, y + bobY + crouchDrop + set.headOffsetY, z, yaw, torsoLean * 0.85f, strideRoll * 0.45f, 1f, 1f, 1f, 1f)
+            bindPbrPair(textures.pair("tactical_fabric"), useNorm, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
 
-            // Articulated Legs pivoted at model hips (bent forward when crouching or airborne jump tuck)
             val legBasePitch = when {
                 crouching -> -26f
                 isAirborne -> -18f
@@ -952,35 +1074,222 @@ class ZombieGlRenderer(
             drawPartAt(set.legLeft, x - rx * hx, y + hy + bobY + crouchDrop, z - rz * hx, yaw, legSwingDeg + legBasePitch, 1f, 1f, 1f, 1f)
             drawPartAt(set.legRight, x + rx * hx, y + hy + bobY + crouchDrop, z + rz * hx, yaw, -legSwingDeg + legBasePitch, 1f, 1f, 1f, 1f)
 
-            // Articulated Arms tracking aim elevation + weapon recoil + reload cycle
-            val kick = recoil * 0.16f
-            drawPartAt(set.armRight, x + rx * sx - fx * kick, y + sy + bobY + crouchDrop - reloadWave * 0.09f, z + rz * sx - fz * kick, yaw, pitchModel, 1f, 1f, 1f, 1f)
-            drawPartAt(set.armLeft, x - rx * (sx - 0.02f) - fx * kick * 0.7f, y + (sy - 0.02f) + bobY + crouchDrop - reloadWave * 0.14f, z - rz * (sx - 0.02f) - fz * kick * 0.7f, yaw, pitchModel + 4f + reloadWave * 14f, 1f, 1f, 1f, 1f)
-            bindPbrPair(textures.pair("metal_rusted"), useNorm)
+            drawPartAt(set.armRight, x + rx * sx, y + sy + bobY + crouchDrop, z + rz * sx, yaw, pose.armRightPitchDeg, 1f, 1f, 1f, 1f)
+            drawPartAt(set.armLeft, x - rx * (sx - 0.02f), y + (sy - 0.02f) + bobY + crouchDrop, z - rz * (sx - 0.02f), yaw, pose.armLeftPitchDeg, 1f, 1f, 1f, 1f, extraYawDeg = pose.armLeftYawInwardDeg)
+            bindPbrPair(textures.pair("metal_rusted"), useNorm, PbrShadingMath.DETAIL_STRENGTH_WEAPON)
             set.torsoMetal?.let { drawMeshAt(it, x, y + bobY + crouchDrop, z, yaw, torsoLean, strideRoll, 1f, 1f, 1f, 1f) }
         }
 
-        // Metallic weapon pass + sculpted GLB / WeaponMeshLibrary weapon pitched to match camera!
-        bindPbrPair(textures.pair("metal_rusted"), useNorm)
-        val aimDx = Math3D.aimDirX(yaw, aimPitchDeg)
-        val aimDy = Math3D.aimDirY(aimPitchDeg)
-        val aimDz = Math3D.aimDirZ(yaw, aimPitchDeg)
-        val wx = x + rx * sx + aimDx * (0.48f - recoil * 0.18f)
-        val wy = y + (sy - 0.10f) + bobY + crouchDrop + aimDy * (0.48f - recoil * 0.18f) - reloadWave * 0.14f
-        val wz = z + rz * sx + aimDz * (0.48f - recoil * 0.18f)
-        val muzzleLen = drawWeapon3D(wx, wy, wz, yaw, pitchModel, weapon)
+        // Distinct 3D silhouette accessories (unique headgear, back props, pauldrons, visor/eyes, scarf, knee pads, boots)
+        drawCharacterUniqueDetails(
+            spec = spec,
+            x = x,
+            y = y + bobY + crouchDrop,
+            z = z,
+            yaw = yaw,
+            headCenterY = headCenterY,
+            headTopY = headTopY,
+            torsoCenterY = torsoCenterY,
+            legSwingDeg = legSwingDeg,
+            useNorm = useNorm
+        )
+
+        // Metallic weapon pass locked directly to the right-hand palm socket!
+        bindPbrPair(textures.pair("metal_rusted"), useNorm, PbrShadingMath.DETAIL_STRENGTH_WEAPON)
+        drawWeapon3D(
+            wx = pose.weaponWorldX,
+            wy = pose.weaponWorldY,
+            wz = pose.weaponWorldZ,
+            yaw = pose.weaponYawDeg,
+            pitchDeg = pose.weaponPitchDeg,
+            weapon = weapon,
+            scaleMultiplier = pose.weaponScale
+        )
 
         if (muzzleFlash) {
             GLES20.glUniform1f(uEmissiveMode, 1f)
             bindTexture(textures.whiteTex)
-            val mx = wx + aimDx * muzzleLen
-            val my = wy + aimDy * muzzleLen
-            val mz = wz + aimDz * muzzleLen
-            drawBox(mx, my, mz, 0.36f, 0.36f, 0.36f, yaw + 45f, 1.0f, 0.90f, 0.36f)
-            drawBox(mx, my, mz, 0.18f, 0.52f, 0.18f, yaw, 1.0f, 0.65f, 0.18f)
+            val mx = pose.muzzleWorldX
+            val my = pose.muzzleWorldY
+            val mz = pose.muzzleWorldZ
+            drawBox(mx, my, mz, 0.34f, 0.34f, 0.34f, yaw + 45f, 1.0f, 0.90f, 0.36f)
+            drawBox(mx, my, mz, 0.16f, 0.48f, 0.16f, yaw, 1.0f, 0.65f, 0.18f)
             GLES20.glUniform1f(uEmissiveMode, 0f)
         }
-        bindTexture(textures.fabricTex)
+        bindPbrPair(textures.pair("tactical_fabric"), false, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
+    }
+
+    private fun drawCharacterUniqueDetails(
+        spec: CharacterDetailSpec,
+        x: Float,
+        y: Float,
+        z: Float,
+        yaw: Float,
+        headCenterY: Float,
+        headTopY: Float,
+        torsoCenterY: Float,
+        legSwingDeg: Float,
+        useNorm: Boolean
+    ) {
+        val fx = Math3D.forwardX(yaw)
+        val fz = Math3D.forwardZ(yaw)
+        val rx = Math3D.rightX(yaw)
+        val rz = Math3D.rightZ(yaw)
+        val gr = spec.gearR.coerceIn(0.22f, 1f)
+        val gg = spec.gearG.coerceIn(0.22f, 1f)
+        val gb = spec.gearB.coerceIn(0.22f, 1f)
+        val ar = spec.accentR.coerceIn(0.25f, 1f)
+        val ag = spec.accentG.coerceIn(0.25f, 1f)
+        val ab = spec.accentB.coerceIn(0.25f, 1f)
+
+        bindPbrPair(textures.pair("tactical_fabric"), useNorm, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
+
+        // Facial eyes (crisp readable eyes on every survivor) + glowing tactical visor when specified
+        if (spec.hasGlowingVisor) {
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            bindTexture(textures.whiteTex)
+            drawBox(x + fx * 0.135f, y + headCenterY + 0.025f, z + fz * 0.135f, 0.21f, 0.065f, 0.05f, yaw, ar, ag, ab)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+            bindPbrPair(textures.pair("tactical_fabric"), useNorm, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
+        } else {
+            bindTexture(textures.whiteTex)
+            drawBox(x + fx * 0.125f - rx * 0.045f, y + headCenterY + 0.02f, z + fz * 0.125f - rz * 0.045f, 0.036f, 0.026f, 0.02f, yaw, 0.96f, 0.96f, 0.96f)
+            drawBox(x + fx * 0.125f + rx * 0.045f, y + headCenterY + 0.02f, z + fz * 0.125f + rz * 0.045f, 0.036f, 0.026f, 0.02f, yaw, 0.96f, 0.96f, 0.96f)
+            drawBox(x + fx * 0.134f - rx * 0.045f, y + headCenterY + 0.02f, z + fz * 0.134f - rz * 0.045f, 0.018f, 0.018f, 0.012f, yaw, 0.18f, 0.22f, 0.28f)
+            drawBox(x + fx * 0.134f + rx * 0.045f, y + headCenterY + 0.02f, z + fz * 0.134f + rz * 0.045f, 0.018f, 0.018f, 0.012f, yaw, 0.18f, 0.22f, 0.28f)
+        }
+
+        // Distinct 3D headgear silhouettes
+        when (spec.headgear) {
+            CharacterHeadgear.CAP_VISOR -> {
+                drawBox(x, y + headTopY + 0.02f, z, 0.26f, 0.10f, 0.26f, yaw, gr, gg, gb)
+                drawBox(x + fx * 0.16f, y + headTopY - 0.01f, z + fz * 0.16f, 0.24f, 0.03f, 0.16f, yaw, ar, ag, ab)
+            }
+            CharacterHeadgear.BERET -> {
+                drawBox(x - rx * 0.03f, y + headTopY + 0.035f, z - rz * 0.03f, 0.30f, 0.08f, 0.28f, yaw + 10f, ar, ag, ab)
+            }
+            CharacterHeadgear.SNIPER_HOOD -> {
+                drawBox(x - fx * 0.02f, y + headTopY + 0.025f, z - fz * 0.02f, 0.30f, 0.14f, 0.30f, yaw, gr, gg, gb)
+                drawBox(x - fx * 0.10f, y + headCenterY + 0.04f, z - fz * 0.10f, 0.28f, 0.24f, 0.12f, yaw, gr * 0.9f, gg * 0.9f, gb * 0.9f)
+            }
+            CharacterHeadgear.ARCTIC_FUR_HOOD -> {
+                drawBox(x, y + headTopY + 0.03f, z, 0.31f, 0.16f, 0.31f, yaw, gr, gg, gb)
+                drawBox(x + fx * 0.06f, y + headCenterY + 0.02f, z + fz * 0.06f, 0.33f, 0.24f, 0.08f, yaw, 0.92f, 0.94f, 0.97f)
+            }
+            CharacterHeadgear.PILOT_HELMET -> {
+                drawBox(x, y + headTopY + 0.02f, z, 0.30f, 0.18f, 0.30f, yaw, gr, gg, gb)
+                drawBox(x + fx * 0.06f, y + headTopY + 0.05f, z + fz * 0.06f, 0.06f, 0.04f, 0.24f, yaw, ar, ag, ab)
+            }
+            CharacterHeadgear.HAZMAT_DOME -> {
+                drawBox(x, y + headCenterY + 0.04f, z, 0.34f, 0.34f, 0.34f, yaw, gr, gg, gb)
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                drawBox(x + fx * 0.16f, y + headCenterY + 0.04f, z + fz * 0.16f, 0.24f, 0.18f, 0.05f, yaw, ar, ag, ab)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+                bindPbrPair(textures.pair("tactical_fabric"), useNorm, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
+            }
+            CharacterHeadgear.ENGINEER_GOGGLES -> {
+                drawBox(x, y + headTopY + 0.01f, z, 0.28f, 0.09f, 0.28f, yaw, gr, gg, gb)
+                drawBox(x + fx * 0.13f - rx * 0.065f, y + headTopY + 0.02f, z + fz * 0.13f - rz * 0.065f, 0.09f, 0.08f, 0.07f, yaw, ar, ag, ab)
+                drawBox(x + fx * 0.13f + rx * 0.065f, y + headTopY + 0.02f, z + fz * 0.13f + rz * 0.065f, 0.09f, 0.08f, 0.07f, yaw, ar, ag, ab)
+            }
+            CharacterHeadgear.LAB_VISOR -> {
+                drawBox(x, y + headTopY + 0.03f, z, 0.28f, 0.08f, 0.26f, yaw, ar, ag, ab)
+                drawBox(x - rx * 0.16f, y + headCenterY + 0.03f, z - rz * 0.16f, 0.05f, 0.10f, 0.10f, yaw, gr, gg, gb)
+            }
+            CharacterHeadgear.STEALTH_MASK -> {
+                drawBox(x + fx * 0.09f, y + headCenterY - 0.06f, z + fz * 0.09f, 0.22f, 0.12f, 0.12f, yaw, gr, gg, gb)
+                drawBox(x - fx * 0.02f, y + headTopY + 0.015f, z - fz * 0.02f, 0.28f, 0.10f, 0.28f, yaw, ar * 0.6f, ag * 0.6f, ab * 0.6f)
+            }
+            CharacterHeadgear.DESERT_SHEMAGH -> {
+                drawBox(x, y + headTopY + 0.02f, z, 0.30f, 0.13f, 0.30f, yaw, 0.90f, 0.80f, 0.62f)
+                drawBox(x, y + headTopY + 0.035f, z, 0.29f, 0.03f, 0.29f, yaw, 0.20f, 0.18f, 0.16f)
+            }
+            CharacterHeadgear.HEAVY_SHIELD_HELM -> {
+                drawBox(x, y + headTopY + 0.02f, z, 0.32f, 0.16f, 0.32f, yaw, gr, gg, gb)
+                drawBox(x + fx * 0.16f, y + headCenterY - 0.04f, z + fz * 0.16f, 0.28f, 0.10f, 0.06f, yaw, ar, ag, ab)
+            }
+            CharacterHeadgear.TACTICAL_HELMET -> {
+                drawBox(x, y + headTopY + 0.02f, z, 0.28f, 0.11f, 0.28f, yaw, gr, gg, gb)
+                drawBox(x + fx * 0.13f, y + headTopY + 0.05f, z + fz * 0.13f, 0.08f, 0.06f, 0.08f, yaw, ar, ag, ab)
+            }
+        }
+
+        // Distinct 3D back props so characters read uniquely from the rear 3rd-person camera!
+        when (spec.backProp) {
+            CharacterBackProp.MED_CROSS_PACK -> {
+                drawBox(x - fx * 0.24f, y + torsoCenterY + 0.02f, z - fz * 0.24f, 0.34f, 0.40f, 0.18f, yaw, 0.92f, 0.94f, 0.96f)
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                drawBox(x - fx * 0.34f, y + torsoCenterY + 0.02f, z - fz * 0.34f, 0.18f, 0.06f, 0.03f, yaw, 0.96f, 0.20f, 0.20f)
+                drawBox(x - fx * 0.34f, y + torsoCenterY + 0.02f, z - fz * 0.34f, 0.06f, 0.18f, 0.03f, yaw, 0.96f, 0.20f, 0.20f)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            CharacterBackProp.RADIO_ANTENNA_PACK -> {
+                drawBox(x - fx * 0.23f, y + torsoCenterY + 0.02f, z - fz * 0.23f, 0.30f, 0.34f, 0.15f, yaw, gr, gg, gb)
+                drawBox(x - fx * 0.24f + rx * 0.11f, y + torsoCenterY + 0.46f, z - fz * 0.24f + rz * 0.11f, 0.03f, 0.56f, 0.03f, yaw, 0.28f, 0.30f, 0.34f)
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                drawBox(x - fx * 0.24f + rx * 0.11f, y + torsoCenterY + 0.74f, z - fz * 0.24f + rz * 0.11f, 0.055f, 0.055f, 0.055f, yaw, ar, ag, ab)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            CharacterBackProp.OXYGEN_CANISTER, CharacterBackProp.BIO_TANK -> {
+                val tankR = if (spec.backProp == CharacterBackProp.BIO_TANK) 0.18f else ar
+                val tankG = if (spec.backProp == CharacterBackProp.BIO_TANK) 0.92f else ag
+                val tankB = if (spec.backProp == CharacterBackProp.BIO_TANK) 0.72f else ab
+                drawBox(x - fx * 0.24f - rx * 0.08f, y + torsoCenterY + 0.03f, z - fz * 0.24f - rz * 0.08f, 0.13f, 0.46f, 0.13f, yaw, gr, gg, gb)
+                drawBox(x - fx * 0.24f + rx * 0.08f, y + torsoCenterY + 0.03f, z - fz * 0.24f + rz * 0.08f, 0.13f, 0.46f, 0.13f, yaw, gr, gg, gb)
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                drawBox(x - fx * 0.31f, y + torsoCenterY + 0.06f, z - fz * 0.31f, 0.24f, 0.08f, 0.04f, yaw, tankR, tankG, tankB)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            CharacterBackProp.AMMO_DRUM_PACK -> {
+                drawBox(x - fx * 0.25f, y + torsoCenterY + 0.0f, z - fz * 0.25f, 0.40f, 0.36f, 0.22f, yaw, gr, gg, gb)
+                drawBox(x - fx * 0.36f, y + torsoCenterY + 0.04f, z - fz * 0.36f, 0.32f, 0.06f, 0.05f, yaw, 0.94f, 0.76f, 0.24f)
+            }
+            CharacterBackProp.CAPE_DRAPE -> {
+                drawBox(x - fx * 0.23f, y + torsoCenterY - 0.18f, z - fz * 0.23f, 0.44f, 0.78f, 0.05f, yaw, ar * 0.85f, ag * 0.85f, ab * 0.85f)
+            }
+            CharacterBackProp.JET_THRUSTER_PACK -> {
+                drawBox(x - fx * 0.24f, y + torsoCenterY + 0.04f, z - fz * 0.24f, 0.36f, 0.34f, 0.16f, yaw, gr, gg, gb)
+                GLES20.glUniform1f(uEmissiveMode, 1f)
+                bindTexture(textures.whiteTex)
+                drawBox(x - fx * 0.26f - rx * 0.11f, y + torsoCenterY - 0.16f, z - fz * 0.26f - rz * 0.11f, 0.09f, 0.10f, 0.09f, yaw, ar, ag, ab)
+                drawBox(x - fx * 0.26f + rx * 0.11f, y + torsoCenterY - 0.16f, z - fz * 0.26f + rz * 0.11f, 0.09f, 0.10f, 0.09f, yaw, ar, ag, ab)
+                GLES20.glUniform1f(uEmissiveMode, 0f)
+            }
+            CharacterBackProp.SHIELD_RIG -> {
+                drawBox(x - fx * 0.27f, y + torsoCenterY + 0.04f, z - fz * 0.27f, 0.42f, 0.56f, 0.08f, yaw, 0.32f, 0.36f, 0.40f)
+                drawBox(x - fx * 0.32f, y + torsoCenterY + 0.10f, z - fz * 0.32f, 0.28f, 0.08f, 0.04f, yaw, ar, ag, ab)
+            }
+            CharacterBackProp.QUIVER_CASE -> {
+                drawBox(x - fx * 0.22f + rx * 0.10f, y + torsoCenterY + 0.08f, z - fz * 0.22f + rz * 0.10f, 0.14f, 0.56f, 0.14f, yaw + 18f, gr, gg, gb)
+                drawBox(x - fx * 0.22f + rx * 0.10f, y + torsoCenterY + 0.36f, z - fz * 0.22f + rz * 0.10f, 0.16f, 0.06f, 0.16f, yaw + 18f, ar, ag, ab)
+            }
+            CharacterBackProp.TACTICAL_PACK -> {
+                drawBox(x - fx * 0.22f, y + torsoCenterY + 0.02f, z - fz * 0.22f, 0.32f, 0.36f, 0.16f, yaw, gr, gg, gb)
+                drawBox(x - fx * 0.30f, y + torsoCenterY - 0.04f, z - fz * 0.30f, 0.26f, 0.07f, 0.05f, yaw, ar, ag, ab)
+            }
+        }
+
+        // Shoulder pauldrons, chest rig, scarf/collar, knee pads
+        bindPbrPair(textures.pair("metal_rusted"), useNorm, PbrShadingMath.DETAIL_STRENGTH_WEAPON)
+        if (spec.hasShoulderPauldrons) {
+            drawBox(x - rx * 0.29f, y + 1.38f, z - rz * 0.29f, 0.18f, 0.12f, 0.22f, yaw, gr, gg, gb)
+            drawBox(x + rx * 0.29f, y + 1.38f, z + rz * 0.29f, 0.18f, 0.12f, 0.22f, yaw, gr, gg, gb)
+        }
+        if (spec.hasChestRig) {
+            drawBox(x + fx * 0.16f, y + 1.18f, z + fz * 0.16f, 0.34f, 0.14f, 0.08f, yaw, ar * 0.85f, ag * 0.85f, ab * 0.85f)
+        }
+        if (spec.hasScarfOrCollar) {
+            drawBox(x, y + 1.44f, z, 0.28f, 0.09f, 0.26f, yaw, ar, ag, ab)
+        }
+        if (spec.hasKneePads) {
+            val legFwd = sin(Math.toRadians(legSwingDeg.toDouble())).toFloat() * 0.18f
+            drawBox(x - rx * 0.12f + fx * (0.09f + legFwd), y + 0.44f, z - rz * 0.12f + fz * (0.09f + legFwd), 0.11f, 0.11f, 0.06f, yaw, ar, ag, ab)
+            drawBox(x + rx * 0.12f + fx * (0.09f - legFwd), y + 0.44f, z + rz * 0.12f + fz * (0.09f - legFwd), 0.11f, 0.11f, 0.06f, yaw, ar, ag, ab)
+        }
     }
 
     private fun GameSimulation.isSprintingFast(): Boolean = inputSprinting && !inputAiming && isMovingNow && stamina > 0.1f
@@ -1055,7 +1364,7 @@ class ZombieGlRenderer(
         }
         val useNormZ = sim.graphicsTier != GraphicsTier.SMOOTH && !sim.performanceMode
         if (glbZombie != null && glbZombie.parts.isNotEmpty()) {
-            bindPbrPair(if (isArmored) textures.pair("metal_rusted") else textures.pair("tactical_fabric"), useNormZ)
+            val zPair = if (isArmored) textures.pair("metal_rusted") else textures.pair("tactical_fabric")
             val glbScale = when (z.type) {
                 ZombieType.COLOSSUS_BOSS -> (s / 2.25f).coerceIn(0.85f, 1.35f)
                 ZombieType.BOSS -> (s / 1.9f).coerceIn(0.85f, 1.35f)
@@ -1081,12 +1390,18 @@ class ZombieGlRenderer(
                     bindTexture(textures.whiteTex)
                     drawGlbPartAroundPivot(part, z.x, z.y + bodyBob, z.z, z.yaw, pitch, swayRoll * 0.5f, glbScale, part.centerX, pivotY, part.centerZ, z.glowR.coerceAtLeast(0.75f), z.glowG.coerceAtLeast(0.25f), z.glowB.coerceAtLeast(0.15f))
                     GLES20.glUniform1f(uEmissiveMode, 0f)
-                    bindPbrPair(if (isArmored) textures.pair("metal_rusted") else textures.pair("tactical_fabric"), useNormZ)
                 } else {
+                    val isHead = pName.contains("head", true) || pName.contains("jaw", true)
+                    bindPbrPair(
+                        zPair,
+                        useNormal = useNormZ && !isHead,
+                        detailStrength = if (isHead) PbrShadingMath.DETAIL_STRENGTH_SKIN else PbrShadingMath.DETAIL_STRENGTH_CHARACTER
+                    )
                     drawGlbPartAroundPivot(part, z.x, z.y + bodyBob, z.z, z.yaw, pitch, swayRoll * 0.5f, glbScale, part.centerX, pivotY, part.centerZ, tintR, tintG, tintB)
                 }
             }
         } else {
+            bindPbrPair(if (isArmored) textures.pair("metal_rusted") else textures.pair("tactical_fabric"), useNormZ, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
             drawMeshAt(set.torso, z.x, z.y + bodyBob, z.z, z.yaw, lungeLean, swayRoll, s, tintR, tintG, tintB)
             drawMeshAt(
                 set.head,
@@ -1109,7 +1424,7 @@ class ZombieGlRenderer(
 
             // Metallic spikes, buckles & armor plates pass (heightened gleam on ARMORED)
             if (set.torsoMetal != null || set.armLeftMetal != null || set.armRightMetal != null) {
-                bindTexture(textures.metalTex)
+                bindPbrPair(textures.pair("metal_rusted"), useNormZ, PbrShadingMath.DETAIL_STRENGTH_WEAPON)
                 if (isArmored && sim.effectiveSpecularAndRim()) {
                     GLES20.glUniform1f(uSpecStrength, 1.0f)
                     GLES20.glUniform1f(uReflectStrength, if (sim.effectiveReflections()) 0.25f else 0f)
@@ -1121,7 +1436,7 @@ class ZombieGlRenderer(
                     GLES20.glUniform1f(uSpecStrength, 0.22f)
                     GLES20.glUniform1f(uReflectStrength, 0f)
                 }
-                bindTexture(textures.fabricTex)
+                bindPbrPair(textures.pair("tactical_fabric"), false, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
             }
         }
 
@@ -1142,20 +1457,55 @@ class ZombieGlRenderer(
                 drawBeaconRing(z.x, 0.09f, z.z, warn, 1.0f, 0.45f, 0.16f)
             }
             GLES20.glUniform1f(uEmissiveMode, 0f)
-            bindTexture(textures.fabricTex)
+            bindPbrPair(textures.pair("tactical_fabric"), false, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
         } else if (z.type == ZombieType.EXPLOSIVE) {
             GLES20.glUniform1f(uEmissiveMode, 1f)
             bindTexture(textures.whiteTex)
             val warnR = 1.55f + sin(animTime * 8f) * 0.38f
             drawBeaconRing(z.x, 0.07f, z.z, warnR, 1.0f, 0.44f, 0.10f)
             GLES20.glUniform1f(uEmissiveMode, 0f)
-            bindTexture(textures.fabricTex)
+            bindPbrPair(textures.pair("tactical_fabric"), false, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
         }
     }
 
     private fun drawFallenZombie(fz: FallenZombie, pitchDeg: Float, sinkY: Float) {
-        val set = CharacterMeshLibrary.zombie(fz.type, false)
         val s = fz.scale
+        val glbZombie = appContext?.let {
+            GlbModelLoader.loadMultiFromAssets(it, BundledGlbCatalog.modelPathForZombie(fz.type))
+        }
+        if (glbZombie != null && glbZombie.parts.isNotEmpty()) {
+            val isArmored = fz.type == ZombieType.ARMORED
+            val zPair = if (isArmored) textures.pair("metal_rusted") else textures.pair("tactical_fabric")
+            val glbScale = when (fz.type) {
+                ZombieType.COLOSSUS_BOSS -> (s / 2.25f).coerceIn(0.85f, 1.35f)
+                ZombieType.BOSS -> (s / 1.9f).coerceIn(0.85f, 1.35f)
+                ZombieType.GIANT -> (s / 1.45f).coerceIn(0.85f, 1.3f)
+                else -> s
+            }
+            val useNorm = sim.graphicsTier != GraphicsTier.SMOOTH && !sim.performanceMode
+            for (part in glbZombie.parts) {
+                if (part.isEmissive) continue
+                bindPbrPair(zPair, useNormal = useNorm && !part.name.contains("head", true), detailStrength = PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
+                drawGlbPartAroundPivot(
+                    part = part,
+                    x = fz.x,
+                    y = sinkY + 0.16f,
+                    z = fz.z,
+                    yaw = fz.yaw,
+                    pitch = pitchDeg,
+                    roll = 0f,
+                    scale = glbScale,
+                    pivX = 0f,
+                    pivY = 0.08f,
+                    pivZ = 0f,
+                    r = 0.72f,
+                    g = 0.62f,
+                    b = 0.62f
+                )
+            }
+            return
+        }
+        val set = CharacterMeshLibrary.zombie(fz.type, false)
         val rad = Math.toRadians(pitchDeg.toDouble())
         val fx = Math3D.forwardX(fz.yaw); val fzDir = Math3D.forwardZ(fz.yaw)
         val rx = Math3D.rightX(fz.yaw)
@@ -1426,38 +1776,47 @@ class ZombieGlRenderer(
         }
     }
 
-    private fun drawWeapon3D(wx: Float, wy: Float, wz: Float, yaw: Float, pitchDeg: Float, weapon: WeaponId): Float {
+    private fun drawWeapon3D(
+        wx: Float,
+        wy: Float,
+        wz: Float,
+        yaw: Float,
+        pitchDeg: Float,
+        weapon: WeaponId,
+        scaleMultiplier: Float = 1.0f
+    ): Float {
         val glbWpn = appContext?.let {
             GlbModelLoader.loadMultiFromAssets(it, BundledGlbCatalog.modelPathForWeapon(weapon))
         }
         if (glbWpn != null && glbWpn.parts.isNotEmpty()) {
             val useNorm = sim.graphicsTier != GraphicsTier.SMOOTH && !sim.performanceMode
+            val s = 1.05f * scaleMultiplier
             for (part in glbWpn.parts) {
                 if (part.isEmissive) {
                     GLES20.glUniform1f(uEmissiveMode, 1f)
                     bindTexture(textures.whiteTex)
                 } else if (part.name.contains("wood", true)) {
-                    bindPbrPair(textures.pair("wood_crate"), useNorm)
+                    bindPbrPair(textures.pair("wood_crate"), useNorm, PbrShadingMath.DETAIL_STRENGTH_WEAPON)
                 } else {
-                    bindPbrPair(textures.pair("metal_rusted"), useNorm)
+                    bindPbrPair(textures.pair("metal_rusted"), useNorm, PbrShadingMath.DETAIL_STRENGTH_WEAPON)
                 }
-                drawMeshAt(part.mesh, wx, wy, wz, yaw, pitchDeg, 1.05f, 1f, 1f, 1f)
+                drawMeshAt(part.mesh, wx, wy, wz, yaw, pitchDeg, s, 1f, 1f, 1f)
                 if (part.isEmissive) GLES20.glUniform1f(uEmissiveMode, 0f)
             }
-            return glbWpn.muzzleForwardZ
+            return glbWpn.muzzleForwardZ * scaleMultiplier
         }
         val mesh = WeaponMeshLibrary.forWeapon(weapon)
-        bindTexture(textures.fabricTex)
-        drawMeshAt(mesh.body, wx, wy, wz, yaw, pitchDeg, 1f, 1f, 1f, 1f)
-        bindTexture(textures.metalTex)
-        drawMeshAt(mesh.metal, wx, wy, wz, yaw, pitchDeg, 1f, 1f, 1f, 1f)
+        bindPbrPair(textures.pair("tactical_fabric"), false, PbrShadingMath.DETAIL_STRENGTH_WEAPON)
+        drawMeshAt(mesh.body, wx, wy, wz, yaw, pitchDeg, scaleMultiplier, 1f, 1f, 1f)
+        bindPbrPair(textures.pair("metal_rusted"), false, PbrShadingMath.DETAIL_STRENGTH_WEAPON)
+        drawMeshAt(mesh.metal, wx, wy, wz, yaw, pitchDeg, scaleMultiplier, 1f, 1f, 1f)
         mesh.emissive?.let { em ->
             GLES20.glUniform1f(uEmissiveMode, 1f)
             bindTexture(textures.whiteTex)
-            drawMeshAt(em, wx, wy, wz, yaw, pitchDeg, 1f, 1f, 1f, 1f)
+            drawMeshAt(em, wx, wy, wz, yaw, pitchDeg, scaleMultiplier, 1f, 1f, 1f)
             GLES20.glUniform1f(uEmissiveMode, 0f)
         }
-        return mesh.muzzleForwardZ
+        return mesh.muzzleForwardZ * scaleMultiplier
     }
 
     private fun drawLoot3D(l: SimLoot) {
@@ -1537,23 +1896,32 @@ class ZombieGlRenderer(
 
     private fun bindTexture(texId: Int) {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texId)
-        GLES20.glUniform1i(uTex, 0)
-        GLES20.glUniform1f(uUseNormalMap, 0f)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (texId != 0) texId else textures.whiteTex)
+        if (uTex >= 0) GLES20.glUniform1i(uTex, 0)
+        if (uUseNormalMap >= 0) GLES20.glUniform1f(uUseNormalMap, 0f)
+        if (uTexDetailMode >= 0) GLES20.glUniform1f(uTexDetailMode, 0f)
     }
 
-    private fun bindPbrPair(pair: PbrTexPair, useNormal: Boolean) {
+    private fun bindPbrPair(
+        pair: PbrTexPair,
+        useNormal: Boolean,
+        detailStrength: Float = PbrShadingMath.DETAIL_STRENGTH_WORLD
+    ) {
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, pair.albedo)
-        GLES20.glUniform1i(uTex, 0)
+        val safeAlbedo = if (pair.albedo != 0) pair.albedo else textures.neutralFallbackTex.takeIf { it != 0 } ?: textures.whiteTex
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, safeAlbedo)
+        if (uTex >= 0) GLES20.glUniform1i(uTex, 0)
+        if (uTexDetailMode >= 0) GLES20.glUniform1f(uTexDetailMode, 1f)
+        if (uTexAvgLum >= 0) GLES20.glUniform1f(uTexAvgLum, pair.avgLum.coerceAtLeast(PbrShadingMath.MIN_SAFE_AVG_LUM))
+        if (uTexStrength >= 0) GLES20.glUniform1f(uTexStrength, detailStrength.coerceIn(0f, 1f))
         if (useNormal && pair.normal != 0) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, pair.normal)
-            GLES20.glUniform1i(uNormalTex, 1)
-            GLES20.glUniform1f(uUseNormalMap, 1f)
+            if (uNormalTex >= 0) GLES20.glUniform1i(uNormalTex, 1)
+            if (uUseNormalMap >= 0) GLES20.glUniform1f(uUseNormalMap, 1f)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         } else {
-            GLES20.glUniform1f(uUseNormalMap, 0f)
+            if (uUseNormalMap >= 0) GLES20.glUniform1f(uUseNormalMap, 0f)
         }
     }
 
@@ -1562,7 +1930,8 @@ class ZombieGlRenderer(
         x: Float, y: Float, z: Float,
         yaw: Float, pitch: Float, roll: Float, scale: Float,
         pivX: Float, pivY: Float, pivZ: Float,
-        r: Float, g: Float, b: Float
+        r: Float, g: Float, b: Float,
+        extraYawDeg: Float = 0f
     ) {
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, x, y, z)
@@ -1570,6 +1939,7 @@ class ZombieGlRenderer(
         if (roll != 0f) Matrix.rotateM(modelMatrix, 0, roll, 0f, 0f, 1f)
         if (scale != 1f) Matrix.scaleM(modelMatrix, 0, scale, scale, scale)
         Matrix.translateM(modelMatrix, 0, pivX, pivY, pivZ)
+        if (extraYawDeg != 0f) Matrix.rotateM(modelMatrix, 0, extraYawDeg, 0f, 1f, 0f)
         if (pitch != 0f) Matrix.rotateM(modelMatrix, 0, pitch, 1f, 0f, 0f)
         Matrix.translateM(modelMatrix, 0, -pivX, -pivY, -pivZ)
         drawMesh(part.mesh, r, g, b)
@@ -1593,10 +1963,14 @@ class ZombieGlRenderer(
         drawMeshAt(mesh, x, y, z, yaw, pitch, 0f, scale, r, g, b)
     }
 
-    private fun drawPartAt(mesh: SimpleMesh, px: Float, py: Float, pz: Float, yaw: Float, pitch: Float, scale: Float, r: Float, g: Float, b: Float) {
+    private fun drawPartAt(
+        mesh: SimpleMesh, px: Float, py: Float, pz: Float,
+        yaw: Float, pitch: Float, scale: Float, r: Float, g: Float, b: Float,
+        extraYawDeg: Float = 0f
+    ) {
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, px, py, pz)
-        Matrix.rotateM(modelMatrix, 0, yaw, 0f, 1f, 0f)
+        Matrix.rotateM(modelMatrix, 0, yaw + extraYawDeg, 0f, 1f, 0f)
         Matrix.rotateM(modelMatrix, 0, pitch, 1f, 0f, 0f)
         if (scale != 1f) Matrix.scaleM(modelMatrix, 0, scale, scale, scale)
         drawMesh(mesh, r, g, b)
@@ -1648,16 +2022,33 @@ class ZombieGlRenderer(
         val shader = GLES20.glCreateShader(type)
         GLES20.glShaderSource(shader, src)
         GLES20.glCompileShader(shader)
+        val status = IntArray(1)
+        GLES20.glGetShaderiv(shader, GLES20.GL_COMPILE_STATUS, status, 0)
+        if (status[0] == 0) {
+            val log = GLES20.glGetShaderInfoLog(shader)
+            CrashDiagnostics.recordError("GL_SHADER_COMPILE", IllegalStateException(log), "type=$type")
+            GLES20.glDeleteShader(shader)
+            return 0
+        }
         return shader
     }
 
     private fun linkProgram(vertSrc: String, fragSrc: String): Int {
         val vs = compileShader(GLES20.GL_VERTEX_SHADER, vertSrc)
         val fs = compileShader(GLES20.GL_FRAGMENT_SHADER, fragSrc)
-        return GLES20.glCreateProgram().also {
-            GLES20.glAttachShader(it, vs)
-            GLES20.glAttachShader(it, fs)
-            GLES20.glLinkProgram(it)
+        if (vs == 0 || fs == 0) return 0
+        val prog = GLES20.glCreateProgram()
+        GLES20.glAttachShader(prog, vs)
+        GLES20.glAttachShader(prog, fs)
+        GLES20.glLinkProgram(prog)
+        val status = IntArray(1)
+        GLES20.glGetProgramiv(prog, GLES20.GL_LINK_STATUS, status, 0)
+        if (status[0] == 0) {
+            val log = GLES20.glGetProgramInfoLog(prog)
+            CrashDiagnostics.recordError("GL_PROGRAM_LINK", IllegalStateException(log))
+            GLES20.glDeleteProgram(prog)
+            return 0
         }
+        return prog
     }
 }

@@ -74,17 +74,26 @@ data class ServerInventorySnapshot(
     val primaryWeaponSlot: String,
     val secondaryWeaponSlot: String,
     val activeSlot: Int,
+    val weaponBagOrder: List<String> = emptyList(),
+    val loadoutModifiedAt: Long = 0L,
     val upgrades: Map<String, Map<String, Long>>,
     val backpackTier: Long,
     val medkits: Long,
     val grenades: Long,
+    val foodRations: Long = 3L,
+    val waterBottles: Long = 3L,
     val ammoReserve: Map<String, Long>,
     val scrap: Long,
     val gunpowder: Long,
     val herbs: Long,
     val electronics: Long,
     val rareParts: Long,
-    val treasures: Map<String, Long>
+    val treasures: Map<String, Long>,
+    val displayName: String = "",
+    val ageGroup: String = "",
+    val profileCompleted: Boolean = false,
+    val saveVersion: Long = 3L,
+    val operationLog: List<String> = emptyList()
 )
 
 data class ServerConnectionState(
@@ -579,10 +588,14 @@ class GameServerClient(
                 .put("primaryWeaponSlot", profile.primaryWeaponSlot)
                 .put("secondaryWeaponSlot", profile.secondaryWeaponSlot)
                 .put("activeSlot", profile.activeSlot)
+                .put("weaponBagOrder", JSONArray(profile.weaponBagOrder))
+                .put("loadoutModifiedAt", profile.loadoutModifiedAt)
                 .put("upgrades", upgradesObj)
                 .put("backpackTier", profile.backpackTier)
                 .put("medkits", profile.medkits)
                 .put("grenades", profile.grenades)
+                .put("foodRations", profile.foodRations)
+                .put("waterBottles", profile.waterBottles)
                 .put("ammoReserve", ammoObj)
                 .put("scrap", profile.scrap)
                 .put("gunpowder", profile.gunpowder)
@@ -590,6 +603,23 @@ class GameServerClient(
                 .put("electronics", profile.electronics)
                 .put("rareParts", profile.rareParts)
                 .put("treasures", treasuresObj)
+                .put("displayName", profile.displayName)
+                .put("ageGroup", profile.ageGroup)
+                .put("profileCompleted", profile.profileCompleted)
+                .put("saveVersion", profile.saveVersion)
+                .put("operationLog", JSONArray(profile.operationLog.takeLast(PlayerProfile.MAX_OPERATION_LOG_ENTRIES)))
+        )
+    }
+
+    fun updateProfileSetup(displayName: String, ageGroup: String, selectedCharacter: String) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "update_profile")
+                .put("displayName", displayName.trim().take(40))
+                .put("ageGroup", ageGroup.trim().take(32))
+                .put("selectedCharacter", selectedCharacter)
+                .put("profileCompleted", true)
         )
     }
 
@@ -604,13 +634,33 @@ class GameServerClient(
         )
     }
 
-    fun equipWeapon(weaponId: String, slot: Int = 1) {
+    fun equipWeapon(weaponId: String, slot: Int = 1, loadoutModifiedAt: Long = System.currentTimeMillis()) {
         if (!_state.value.connected) return
         sendJson(
             JSONObject()
                 .put("type", "equip_weapon")
                 .put("weaponId", weaponId)
                 .put("slot", slot)
+                .put("loadoutModifiedAt", loadoutModifiedAt)
+        )
+    }
+
+    fun swapWeaponSlots(loadoutModifiedAt: Long = System.currentTimeMillis()) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "swap_weapon_slots")
+                .put("loadoutModifiedAt", loadoutModifiedAt)
+        )
+    }
+
+    fun reorderWeaponBag(order: List<String>, loadoutModifiedAt: Long = System.currentTimeMillis()) {
+        if (!_state.value.connected) return
+        sendJson(
+            JSONObject()
+                .put("type", "reorder_weapon_bag")
+                .put("weaponBagOrder", JSONArray(order))
+                .put("loadoutModifiedAt", loadoutModifiedAt)
         )
     }
 
@@ -898,6 +948,8 @@ class GameServerClient(
             tObj.keys().forEach { k -> treasures[k] = tObj.optLong(k, 0L) }
         }
         val eqWeapon = msg.optString("equippedWeapon", "RED9").ifBlank { "RED9" }
+        val orderArr = msg.optJSONArray("weaponBagOrder") ?: JSONArray()
+        val bagOrder = (0 until orderArr.length()).mapNotNull { orderArr.optString(it).takeIf(String::isNotBlank) }
         return ServerInventorySnapshot(
             playerId = msg.optString("playerId", _state.value.playerId),
             inventoryVersion = msg.optLong("inventoryVersion", 0L),
@@ -915,17 +967,28 @@ class GameServerClient(
             primaryWeaponSlot = msg.optString("primaryWeaponSlot", eqWeapon).ifBlank { eqWeapon },
             secondaryWeaponSlot = msg.optString("secondaryWeaponSlot", ""),
             activeSlot = msg.optInt("activeSlot", 1).coerceIn(1, 2),
+            weaponBagOrder = bagOrder,
+            loadoutModifiedAt = msg.optLong("loadoutModifiedAt", 0L).coerceAtLeast(0L),
             upgrades = upgrades,
             backpackTier = msg.optLong("backpackTier", 1L).coerceIn(1L, 4L),
             medkits = msg.optLong("medkits", 3L).coerceAtLeast(0L),
             grenades = msg.optLong("grenades", 2L).coerceAtLeast(0L),
+            foodRations = msg.optLong("foodRations", 3L).coerceAtLeast(0L),
+            waterBottles = msg.optLong("waterBottles", 3L).coerceAtLeast(0L),
             ammoReserve = ammo,
             scrap = msg.optLong("scrap", 8L).coerceAtLeast(0L),
             gunpowder = msg.optLong("gunpowder", 6L).coerceAtLeast(0L),
             herbs = msg.optLong("herbs", 5L).coerceAtLeast(0L),
             electronics = msg.optLong("electronics", 3L).coerceAtLeast(0L),
             rareParts = msg.optLong("rareParts", 0L).coerceAtLeast(0L),
-            treasures = treasures
+            treasures = treasures,
+            displayName = msg.optString("displayName", ""),
+            ageGroup = msg.optString("ageGroup", ""),
+            profileCompleted = msg.optBoolean("profileCompleted", false),
+            saveVersion = msg.optLong("saveVersion", 3L).coerceAtLeast(1L),
+            operationLog = msg.optJSONArray("operationLog")?.let { arr ->
+                (0 until arr.length()).mapNotNull { arr.optString(it).takeIf(String::isNotBlank) }
+            }.orEmpty()
         )
     }
 

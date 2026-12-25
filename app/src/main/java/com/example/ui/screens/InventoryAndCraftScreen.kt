@@ -3,8 +3,12 @@ package com.example.ui.screens
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,37 +16,66 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Build
+import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DragIndicator
+import androidx.compose.material.icons.filled.Fastfood
+import androidx.compose.material.icons.filled.Hardware
+import androidx.compose.material.icons.filled.LocalHospital
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.example.R
 import com.example.game.model.AppLanguage
 import com.example.game.model.CraftRecipeId
@@ -50,6 +83,7 @@ import com.example.game.model.EquipmentCategory
 import com.example.game.model.EquipmentId
 import com.example.game.model.PlayerProfile
 import com.example.game.model.TreasureId
+import com.example.game.model.UpgradeStat
 import com.example.game.model.WeaponId
 import com.example.ui.AssetIcons
 import com.example.ui.theme.AlertCrimson
@@ -58,230 +92,658 @@ import com.example.ui.theme.GemPurple
 import com.example.ui.theme.HazardAmber
 import com.example.ui.theme.ObsidianNight
 import com.example.ui.theme.SignalCyan
+import java.util.Locale
+import kotlin.math.roundToInt
 
+/**
+ * The 7 real Free Fire-style Backpack categories in Zombie Survival 3D v2.3.0.
+ */
+enum class BackpackSectionTab(val tag: String, val ar: String, val en: String, val fr: String) {
+    WEAPONS("weapons", "الأسلحة", "Weapons", "Armes"),
+    AMMO("ammo", "الذخيرة", "Ammo", "Munitions"),
+    GRENADES("grenades", "القنابل", "Grenades", "Grenades"),
+    FOOD_WATER("food_water", "الطعام والماء", "Food & Water", "Vivres"),
+    TOOLS_GEAR("tools_gear", "الأدوات والمعدات", "Tools & Gear", "Équipement"),
+    MATERIALS("materials", "الموارد والمواد", "Materials", "Matériaux"),
+    MEDICAL("medical", "العناصر الطبية", "Medical", "Médical");
+
+    fun label(lang: AppLanguage): String = when (lang) {
+        AppLanguage.AR -> ar
+        AppLanguage.FR -> fr
+        AppLanguage.EN -> en
+    }
+}
+
+internal fun bagTxt(lang: AppLanguage, ar: String, en: String, fr: String): String = when (lang) {
+    AppLanguage.AR -> ar
+    AppLanguage.FR -> fr
+    AppLanguage.EN -> en
+}
+
+internal data class QtyDialogRequest(
+    val title: String,
+    val subtitle: String,
+    val maxQty: Int,
+    val isSplit: Boolean,
+    val onConfirm: (Int) -> Unit
+)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InventoryAndCraftScreen(
     profile: PlayerProfile,
     onCraft: (CraftRecipeId) -> Unit,
     onEquipWeaponInSlot: (WeaponId, Int) -> Unit = { _, _ -> },
     onSwapWeaponSlot: () -> Unit = {},
+    onSwapEquippedSlots: () -> Unit = {},
+    onMoveWeaponInBag: (WeaponId, Int) -> Unit = { _, _ -> },
+    onDropAmmo: (WeaponId, Int) -> Unit = { _, _ -> },
+    onSplitAmmo: (WeaponId, Int) -> Unit = { _, _ -> },
+    onSplitGrenades: (Int) -> Unit = {},
     onDiscardItem: (String, Int) -> Unit = { _, _ -> },
-    onEquipEquipment: (EquipmentId) -> Unit = {}
+    onEquipEquipment: (EquipmentId) -> Unit = {},
+    onUseFood: () -> Unit = {},
+    onUseWater: () -> Unit = {},
+    onUseMedkit: () -> Unit = {}
 ) {
     val lang = profile.languageEnum()
-    val isAr = lang == AppLanguage.AR
     val used = profile.usedBackpackSlots()
-    val cap = profile.effectiveBackpackCapacity()
+    val cap = profile.effectiveBackpackCapacity().coerceAtLeast(1)
+    val remaining = profile.remainingBackpackSlots()
     val isOverCapacity = profile.isBackpackOverCapacity()
-    val ratio = (used.toFloat() / cap.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val ratio = (used.toFloat() / cap).coerceIn(0f, 1f)
     val ownedTreasures = TreasureId.entries.filter { profile.treasureCount(it) > 0 }
     val slot1 = profile.slotWeapon(1)
     val slot2 = profile.slotWeapon(2)
+    val orderedWeapons = profile.orderedOwnedWeapons()
+    val ammoByCategory = profile.ammoByCategory()
+    val ammoWeapons = WeaponId.entries.filter { profile.ammoFor(it) > 0 || profile.ownsWeapon(it) }
+    val ownedGear = EquipmentId.entries.filter { profile.ownsEquipment(it) }
 
-    Row(
+    var activeTab by remember { mutableStateOf(BackpackSectionTab.WEAPONS) }
+
+    // Touch drag-and-drop state (Free Fire style: long-press weapon & drag to Slot 1 or Slot 2)
+    var draggingWeapon by remember { mutableStateOf<WeaponId?>(null) }
+    var dragPointerRoot by remember { mutableStateOf(Offset.Zero) }
+    var slot1Bounds by remember { mutableStateOf<Rect?>(null) }
+    var slot2Bounds by remember { mutableStateOf<Rect?>(null) }
+    var rootOrigin by remember { mutableStateOf(Offset.Zero) }
+    var qtyDialog by remember { mutableStateOf<QtyDialogRequest?>(null) }
+
+    val hoveredSlot = when {
+        draggingWeapon == null -> 0
+        slot1Bounds?.contains(dragPointerRoot) == true -> 1
+        slot2Bounds?.contains(dragPointerRoot) == true -> 2
+        else -> 0
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianNight)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
+            .onGloballyPositioned { coords -> rootOrigin = coords.boundsInRoot().topLeft }
     ) {
-        // Left column: Backpack Capacity + Contents + Weapons & Ammo + Materials + Treasures
-        LazyColumn(
+        Row(
             modifier = Modifier
-                .weight(1.05f)
-                .fillMaxHeight(),
-            contentPadding = PaddingValues(bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .fillMaxSize()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            item {
-                Text(
-                    if (isAr) "الحقيبة والمحتويات" else "Inventory",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold
+            // Left pane: Free Fire-style Capacity + 7-Section Tabs + Active Section Content
+            Column(
+                modifier = Modifier
+                    .weight(1.18f)
+                    .fillMaxHeight(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                BackpackCapacityCard(
+                    profile = profile,
+                    lang = lang,
+                    used = used,
+                    cap = cap,
+                    remaining = remaining,
+                    ratio = ratio,
+                    isOverCapacity = isOverCapacity
                 )
-                Spacer(Modifier.height(6.dp))
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Image(painterResource(R.drawable.ic_item_backpack), null, modifier = Modifier.size(30.dp).clip(RoundedCornerShape(6.dp)), contentScale = ContentScale.Fit)
-                                Text(profile.backpack().title(lang), style = MaterialTheme.typography.titleSmall, color = Color.White)
-                            }
-                            Text(
-                                "$used / $cap",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (ratio > 0.85f) AlertCrimson else EmeraldBio
-                            )
-                        }
-                        LinearProgressIndicator(
-                            progress = { ratio },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp)),
-                            color = if (isOverCapacity || ratio > 0.85f) AlertCrimson else EmeraldBio,
-                            trackColor = ObsidianNight
-                        )
-                    }
-                }
-            }
 
-            if (isOverCapacity) {
-                item {
+                if (isOverCapacity) {
                     Surface(
                         color = AlertCrimson.copy(alpha = 0.22f),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.5.dp, AlertCrimson, RoundedCornerShape(12.dp))
+                            .border(1.5.dp, AlertCrimson, RoundedCornerShape(10.dp))
                             .testTag("backpack_overflow_warning")
                     ) {
                         Row(
-                            modifier = Modifier.padding(10.dp),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Warning, contentDescription = null, tint = AlertCrimson)
+                            Icon(Icons.Default.Warning, contentDescription = null, tint = AlertCrimson, modifier = Modifier.size(18.dp))
                             Text(
-                                if (isAr) "تحذير: الحقيبة تجاوزت السعة ($used/$cap)! لن يتم حذف أي عنصر تلقائياً. تخلص من بعض العناصر أو رقِّ الحقيبة لجمع غنائم جديدة."
-                                else "Warning: Backpack over capacity ($used/$cap)! No items are auto-deleted. Discard items or upgrade your bag before looting more.",
+                                bagTxt(
+                                    lang,
+                                    "الحقيبة ممتلئة ($used/$cap)! لا يُحذف أي عنصر تلقائياً — أسقط عناصر أو رقِّ الحقيبة.",
+                                    "Backpack full ($used/$cap)! Nothing is auto-deleted — drop items or upgrade your bag.",
+                                    "Sac plein ($used/$cap) ! Aucun objet supprimé — jetez des objets ou améliorez le sac."
+                                ),
                                 color = Color.White,
-                                style = MaterialTheme.typography.bodySmall
+                                style = MaterialTheme.typography.labelSmall
                             )
                         }
                     }
                 }
-            }
 
-            // Strict 2-Weapon Loadout Panel
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, SignalCyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                // 7 Free Fire-Style Category Tabs
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth().testTag("backpack_section_tabs")
                 ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    items(BackpackSectionTab.entries) { tab ->
+                        val badge = when (tab) {
+                            BackpackSectionTab.WEAPONS -> orderedWeapons.size
+                            BackpackSectionTab.AMMO -> ammoWeapons.count { profile.ammoFor(it) > 0 }
+                            BackpackSectionTab.GRENADES -> profile.grenades.toInt()
+                            BackpackSectionTab.FOOD_WATER -> (profile.foodRations + profile.waterBottles).toInt()
+                            BackpackSectionTab.TOOLS_GEAR -> ownedGear.size
+                            BackpackSectionTab.MATERIALS -> (profile.scrap + profile.gunpowder + profile.herbs + profile.electronics + profile.rareParts).toInt()
+                            BackpackSectionTab.MEDICAL -> profile.medkits.toInt()
+                        }
+                        val selected = activeTab == tab
+                        val accent = when (tab) {
+                            BackpackSectionTab.WEAPONS -> SignalCyan
+                            BackpackSectionTab.AMMO -> HazardAmber
+                            BackpackSectionTab.GRENADES -> AlertCrimson
+                            BackpackSectionTab.FOOD_WATER -> EmeraldBio
+                            BackpackSectionTab.TOOLS_GEAR -> GemPurple
+                            BackpackSectionTab.MATERIALS -> Color(0xFF90CAF9)
+                            BackpackSectionTab.MEDICAL -> EmeraldBio
+                        }
+                        Surface(
+                            color = if (selected) accent else MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .border(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) Color.White else accent.copy(alpha = 0.45f),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .testTag("bag_tab_${tab.tag}"),
+                            onClick = { activeTab = tab }
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    if (isAr) "سلاحا القتال (خانتان فقط)" else "Combat Loadout (2 Slots Max)",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = SignalCyan,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    if (isAr) "لا يمكن تجهيز سلاح ثالث في نفس الوقت" else "Cannot equip a 3rd weapon simultaneously",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = onSwapWeaponSlot,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                modifier = Modifier.height(48.dp).testTag("swap_weapon_slot_button")
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
                             ) {
-                                Icon(Icons.Default.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text(if (isAr) "تبديل" else "Swap", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            LoadoutSlotBox(
-                                slotNumber = 1,
-                                weapon = slot1,
-                                active = profile.activeSlot == 1,
-                                lang = lang,
-                                modifier = Modifier.weight(1f)
-                            )
-                            LoadoutSlotBox(
-                                slotNumber = 2,
-                                weapon = slot2,
-                                active = profile.activeSlot == 2,
-                                lang = lang,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                }
-            }
-
-            item {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    StatChip(if (isAr) "العلاج" else "Medkits", "${profile.medkits}", EmeraldBio, Modifier.weight(1f), R.drawable.ic_item_medkit)
-                    StatChip(if (isAr) "القنابل" else "Grenades", "${profile.grenades}", HazardAmber, Modifier.weight(1f), R.drawable.ic_item_grenade)
-                    StatChip(if (isAr) "الجواهر" else "Gems", "${profile.gems}", GemPurple, Modifier.weight(1f), R.drawable.ic_item_treasure)
-                }
-            }
-
-            item {
-                val ownedGear = EquipmentId.entries.filter { profile.ownsEquipment(it) }
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().border(1.dp, EmeraldBio.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            if (isAr) "المعدات والدروع المفعّلة" else "Active Gear & Armor Bonuses",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = EmeraldBio,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            StatChip("HP+", "${profile.equipmentMaxHpBonus().toInt()}", EmeraldBio, Modifier.weight(1f))
-                            StatChip(if (isAr) "حماية" else "DR%", "${(profile.equipmentDamageReduction() * 100).toInt()}%", HazardAmber, Modifier.weight(1f))
-                            StatChip(if (isAr) "سرعة" else "SPD%", "${(profile.equipmentSpeedBonus() * 100).toInt()}%", SignalCyan, Modifier.weight(1f))
-                            StatChip(if (isAr) "تلقيم" else "RLD%", "${(profile.equipmentReloadBonus() * 100).toInt()}%", GemPurple, Modifier.weight(1f))
-                        }
-                        if (ownedGear.isEmpty()) {
-                            Text(
-                                if (isAr) "اشترِ الخوذ والدروع والمعدات من المتجر لتعزيز النجاة." else "Buy helmets, armor & gear in Shop to boost survival.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            ownedGear.forEach { eq ->
-                                val isSlot = eq.category == EquipmentCategory.HELMET || eq.category == EquipmentCategory.ARMOR || eq.category == EquipmentCategory.UTILITY
-                                val active = when (eq.category) {
-                                    EquipmentCategory.HELMET -> profile.equippedHelmet == eq.name
-                                    EquipmentCategory.ARMOR -> profile.equippedArmor == eq.name
-                                    EquipmentCategory.UTILITY -> profile.equippedUtility == eq.name
-                                    else -> true
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                Text(
+                                    tab.label(lang),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selected) ObsidianNight else Color.White,
+                                    maxLines = 1
+                                )
+                                Surface(
+                                    color = if (selected) ObsidianNight.copy(alpha = 0.22f) else accent.copy(alpha = 0.22f),
+                                    shape = RoundedCornerShape(6.dp)
                                 ) {
                                     Text(
-                                        "${eq.title(lang)} • ${eq.category.label(lang)}",
-                                        color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        modifier = Modifier.weight(1f)
+                                        "$badge",
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) ObsidianNight else accent,
+                                        fontWeight = FontWeight.Bold
                                     )
-                                    if (active) {
-                                        Text(if (isAr) "نشط" else "Active", color = EmeraldBio, style = MaterialTheme.typography.labelSmall)
-                                    } else if (isSlot) {
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Active Category Content
+                LazyColumn(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(bottom = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    when (activeTab) {
+                        BackpackSectionTab.WEAPONS -> {
+                            item {
+                                CombatLoadoutCard(
+                                    profile = profile,
+                                    lang = lang,
+                                    slot1 = slot1,
+                                    slot2 = slot2,
+                                    hoveredSlot = hoveredSlot,
+                                    onSwapEquippedSlots = onSwapEquippedSlots,
+                                    onSwapWeaponSlot = onSwapWeaponSlot,
+                                    onSlot1Bounds = { slot1Bounds = it },
+                                    onSlot2Bounds = { slot2Bounds = it }
+                                )
+                            }
+                            items(orderedWeapons, key = { it.name }) { w ->
+                                val idx = orderedWeapons.indexOf(w)
+                                WeaponBagRow(
+                                    weapon = w,
+                                    idx = idx,
+                                    lastIdx = orderedWeapons.lastIndex,
+                                    profile = profile,
+                                    lang = lang,
+                                    inSlot1 = slot1 == w,
+                                    inSlot2 = slot2 == w,
+                                    isDragging = draggingWeapon == w,
+                                    slot1Bounds = slot1Bounds,
+                                    slot2Bounds = slot2Bounds,
+                                    onDragStart = { start ->
+                                        draggingWeapon = w
+                                        dragPointerRoot = start
+                                    },
+                                    onDragMove = { pos -> dragPointerRoot = pos },
+                                    onDragEnd = { target ->
+                                        if (target == 1 || target == 2) onEquipWeaponInSlot(w, target)
+                                        draggingWeapon = null
+                                    },
+                                    onDragCancel = { draggingWeapon = null },
+                                    onMoveUp = { onMoveWeaponInBag(w, -1) },
+                                    onMoveDown = { onMoveWeaponInBag(w, 1) },
+                                    onEquipSlot = { onEquipWeaponInSlot(w, it) }
+                                )
+                            }
+                        }
+
+                        BackpackSectionTab.AMMO -> {
+                            if (ammoByCategory.isNotEmpty()) {
+                                item {
+                                    Card(
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Text(
+                                                bagTxt(lang, "إجمالي الذخيرة حسب الفئة • الوزن ${String.format(Locale.US, "%.1f", profile.totalAmmoWeightKg())}kg", "Ammo by Class • ${String.format(Locale.US, "%.1f", profile.totalAmmoWeightKg())}kg", "Munitions par type • ${String.format(Locale.US, "%.1f", profile.totalAmmoWeightKg())}kg"),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = HazardAmber,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            FlowRow(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                ammoByCategory.forEach { (cat, qty) ->
+                                                    Surface(
+                                                        color = ObsidianNight.copy(alpha = 0.72f),
+                                                        shape = RoundedCornerShape(8.dp),
+                                                        modifier = Modifier.border(1.dp, HazardAmber.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
+                                                    ) {
+                                                        Text(
+                                                            "${cat.label(lang)}: $qty",
+                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = Color.White
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            items(ammoWeapons, key = { "ammo_${it.name}" }) { w ->
+                                val have = profile.ammoFor(w)
+                                val magMax = w.effectiveMagSize(profile.upgradeLevel(w, UpgradeStat.MAG_SIZE))
+                                val magNow = minOf(magMax, have)
+                                val reserveNow = (have - magNow).coerceAtLeast(0)
+                                val slots = profile.ammoSlotsFor(w)
+                                val weightStr = String.format(Locale.US, "%.1f", profile.ammoWeightFor(w))
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, HazardAmber.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Image(painterResource(R.drawable.ic_item_ammo), null, modifier = Modifier.size(28.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                w.title(lang),
+                                                color = Color.White,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                bagTxt(lang, "مخزن: $magNow | احتياطي: $reserveNow", "Mag: $magNow | Reserve: $reserveNow", "Charg.: $magNow | Rés.: $reserveNow"),
+                                                color = HazardAmber,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                maxLines = 1
+                                            )
+                                            Text(
+                                                "${w.category.label(lang)} • $slots ${bagTxt(lang, "خانة", "sl", "c")} • ${weightStr}kg",
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                style = MaterialTheme.typography.labelSmall
+                                            )
+                                        }
                                         OutlinedButton(
-                                            onClick = { onEquipEquipment(eq) },
+                                            onClick = {
+                                                qtyDialog = QtyDialogRequest(
+                                                    title = bagTxt(lang, "تقسيم ذخيرة ${w.nameAr}", "Split ${w.nameEn} Ammo", "Diviser ${w.nameEn}"),
+                                                    subtitle = bagTxt(lang, "الكمية التي ستُفصل عن المخزون", "Rounds to split off", "Balles à séparer"),
+                                                    maxQty = (have - 1).coerceAtLeast(1),
+                                                    isSplit = true,
+                                                    onConfirm = { qty -> onSplitAmmo(w, qty) }
+                                                )
+                                            },
+                                            enabled = have >= 2,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(48.dp).testTag("split_ammo_${w.name.lowercase()}")
+                                        ) {
+                                            Icon(Icons.Default.CallSplit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                qtyDialog = QtyDialogRequest(
+                                                    title = bagTxt(lang, "إسقاط ذخيرة ${w.nameAr}", "Drop ${w.nameEn} Ammo", "Jeter ${w.nameEn}"),
+                                                    subtitle = bagTxt(lang, "يحرّر مساحة ووزناً فوراً", "Frees space & weight immediately", "Libère espace et poids"),
+                                                    maxQty = have,
+                                                    isSplit = false,
+                                                    onConfirm = { qty -> onDropAmmo(w, qty) }
+                                                )
+                                            },
+                                            enabled = have > 0,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(48.dp).testTag("drop_ammo_${w.name.lowercase()}")
+                                        ) {
+                                            Icon(
+                                                Icons.Default.DeleteOutline,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(16.dp),
+                                                tint = if (have > 0) AlertCrimson else Color.Gray
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        BackpackSectionTab.GRENADES -> {
+                            item {
+                                SupplyItemCard(
+                                    title = bagTxt(lang, "قنبلة يدوية متفجرة (Frag)", "Frag Hand Grenade", "Grenade à fragmentation"),
+                                    subtitle = bagTxt(lang, "ضرر انفجار واسع ضد حشود الزومبي والزعماء • 0.45kg/وحدة", "Area blast vs hordes & bosses • 0.45kg each", "Zone explosive • 0,45kg"),
+                                    count = profile.grenades.toInt(),
+                                    accent = AlertCrimson,
+                                    iconRes = R.drawable.ic_item_grenade,
+                                    tagPrefix = "grenade",
+                                    lang = lang,
+                                    showUse = false,
+                                    onUse = {},
+                                    onSplit = {
+                                        qtyDialog = QtyDialogRequest(
+                                            title = bagTxt(lang, "تقسيم القنابل", "Split Grenades", "Diviser Grenades"),
+                                            subtitle = bagTxt(lang, "اختر عدد القنابل المراد فصلها", "Select grenades to split off", "Nombre à séparer"),
+                                            maxQty = (profile.grenades - 1L).toInt().coerceAtLeast(1),
+                                            isSplit = true,
+                                            onConfirm = { onSplitGrenades(it) }
+                                        )
+                                    },
+                                    onDrop = {
+                                        qtyDialog = QtyDialogRequest(
+                                            title = bagTxt(lang, "إسقاط قنابل", "Drop Grenades", "Jeter Grenades"),
+                                            subtitle = bagTxt(lang, "يتم الحفظ تلقائياً", "Saved immediately", "Sauvegardé"),
+                                            maxQty = profile.grenades.toInt(),
+                                            isSplit = false,
+                                            onConfirm = { onDiscardItem("GRENADE", it) }
+                                        )
+                                    }
+                                )
+                            }
+                        }
+
+                        BackpackSectionTab.FOOD_WATER -> {
+                            item {
+                                SupplyItemCard(
+                                    title = bagTxt(lang, "حصة طعام ميدانية", "Field Food Ration", "Ration alimentaire"),
+                                    subtitle = bagTxt(lang, "ترفع الطاقة والقدرة على التحمل • 0.35kg/وحدة", "Restores energy & stamina • 0.35kg each", "Restaure énergie • 0,35kg"),
+                                    count = profile.foodRations.toInt(),
+                                    accent = HazardAmber,
+                                    iconRes = null,
+                                    fallbackIcon = Icons.Default.Fastfood,
+                                    tagPrefix = "food",
+                                    lang = lang,
+                                    showUse = true,
+                                    onUse = onUseFood,
+                                    onSplit = {
+                                        qtyDialog = QtyDialogRequest(
+                                            title = bagTxt(lang, "تقسيم الطعام", "Split Food", "Diviser Rations"),
+                                            subtitle = bagTxt(lang, "اختر الكمية المراد فصلها", "Select rations to split off", "Quantité"),
+                                            maxQty = (profile.foodRations - 1L).toInt().coerceAtLeast(1),
+                                            isSplit = true,
+                                            onConfirm = { onDiscardItem("FOOD", it) }
+                                        )
+                                    },
+                                    onDrop = {
+                                        qtyDialog = QtyDialogRequest(
+                                            title = bagTxt(lang, "إسقاط طعام", "Drop Food", "Jeter Rations"),
+                                            subtitle = bagTxt(lang, "يحرّر مساحة الحقيبة", "Frees backpack slots", "Libère le sac"),
+                                            maxQty = profile.foodRations.toInt(),
+                                            isSplit = false,
+                                            onConfirm = { onDiscardItem("FOOD", it) }
+                                        )
+                                    }
+                                )
+                            }
+                            item {
+                                SupplyItemCard(
+                                    title = bagTxt(lang, "زجاجة ماء نقي", "Purified Water Bottle", "Bouteille d'eau"),
+                                    subtitle = bagTxt(lang, "تعوض العطش وتحافظ على الجري • 0.55kg/وحدة", "Restores hydration • 0.55kg each", "Hydratation • 0,55kg"),
+                                    count = profile.waterBottles.toInt(),
+                                    accent = SignalCyan,
+                                    iconRes = null,
+                                    fallbackIcon = Icons.Default.WaterDrop,
+                                    tagPrefix = "water",
+                                    lang = lang,
+                                    showUse = true,
+                                    onUse = onUseWater,
+                                    onSplit = {
+                                        qtyDialog = QtyDialogRequest(
+                                            title = bagTxt(lang, "تقسيم الماء", "Split Water", "Diviser Eau"),
+                                            subtitle = bagTxt(lang, "اختر الكمية المراد فصلها", "Select bottles to split off", "Quantité"),
+                                            maxQty = (profile.waterBottles - 1L).toInt().coerceAtLeast(1),
+                                            isSplit = true,
+                                            onConfirm = { onDiscardItem("WATER", it) }
+                                        )
+                                    },
+                                    onDrop = {
+                                        qtyDialog = QtyDialogRequest(
+                                            title = bagTxt(lang, "إسقاط ماء", "Drop Water", "Jeter Eau"),
+                                            subtitle = bagTxt(lang, "يحرّر مساحة ووزناً فوراً", "Frees slots & weight", "Libère espace"),
+                                            maxQty = profile.waterBottles.toInt(),
+                                            isSplit = false,
+                                            onConfirm = { onDiscardItem("WATER", it) }
+                                        )
+                                    }
+                                )
+                            }
+                        }
+
+                        BackpackSectionTab.TOOLS_GEAR -> {
+                            item {
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                    shape = RoundedCornerShape(14.dp),
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, EmeraldBio.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                ) {
+                                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(Icons.Default.Shield, null, tint = EmeraldBio, modifier = Modifier.size(18.dp))
+                                            Text(
+                                                bagTxt(lang, "المعدات والدروع المفعّلة", "Active Gear & Armor Bonuses", "Équipements & Armures"),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = EmeraldBio,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            StatChip("HP+", "${profile.equipmentMaxHpBonus().toInt()}", EmeraldBio, Modifier.weight(1f))
+                                            StatChip(bagTxt(lang, "حماية", "DR%", "Prot%"), "${(profile.equipmentDamageReduction() * 100).toInt()}%", HazardAmber, Modifier.weight(1f))
+                                            StatChip(bagTxt(lang, "سرعة", "SPD%", "Vit%"), "${(profile.equipmentSpeedBonus() * 100).toInt()}%", SignalCyan, Modifier.weight(1f))
+                                            StatChip(bagTxt(lang, "تلقيم", "RLD%", "Rech%"), "${(profile.equipmentReloadBonus() * 100).toInt()}%", GemPurple, Modifier.weight(1f))
+                                        }
+                                        if (ownedGear.isEmpty()) {
+                                            Text(
+                                                bagTxt(lang, "اشترِ الخوذ والدروع والأدوات من المتجر لتظهر هنا.", "Buy helmets, armor & tactical tools in the Shop.", "Achetez casques et armures en boutique."),
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        } else {
+                                            ownedGear.forEach { eq ->
+                                                val isSlot = eq.category == EquipmentCategory.HELMET || eq.category == EquipmentCategory.ARMOR || eq.category == EquipmentCategory.UTILITY
+                                                val active = when (eq.category) {
+                                                    EquipmentCategory.HELMET -> profile.equippedHelmet == eq.name
+                                                    EquipmentCategory.ARMOR -> profile.equippedArmor == eq.name
+                                                    EquipmentCategory.UTILITY -> profile.equippedUtility == eq.name
+                                                    else -> true
+                                                }
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(ObsidianNight.copy(alpha = 0.55f))
+                                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(eq.title(lang), color = if (active) Color.White else MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                                                        Text(eq.category.label(lang), color = SignalCyan, style = MaterialTheme.typography.labelSmall)
+                                                    }
+                                                    if (active) {
+                                                        Text(bagTxt(lang, "مُجهّز", "Active", "Actif"), color = EmeraldBio, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                                    } else if (isSlot) {
+                                                        OutlinedButton(
+                                                            onClick = { onEquipEquipment(eq) },
+                                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                                            modifier = Modifier.height(48.dp)
+                                                        ) {
+                                                            Text(bagTxt(lang, "تجهيز", "Equip", "Équiper"), style = MaterialTheme.typography.labelSmall)
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        BackpackSectionTab.MATERIALS -> {
+                            val materials = listOf(
+                                Triple("SCRAP", bagTxt(lang, "خردة معدنية", "Scrap Metal", "Ferraille"), profile.scrap.toInt() to R.drawable.ic_item_scrap),
+                                Triple("GUNPOWDER", bagTxt(lang, "بارود", "Gunpowder", "Poudre"), profile.gunpowder.toInt() to R.drawable.ic_item_ammo),
+                                Triple("HERBS", bagTxt(lang, "أعشاب طبية", "Herbs", "Herbes"), profile.herbs.toInt() to R.drawable.ic_item_medkit),
+                                Triple("ELECTRONICS", bagTxt(lang, "قطع إلكترونية", "Electronics", "Électronique"), profile.electronics.toInt() to R.drawable.ic_item_rare_parts),
+                                Triple("RARE_PARTS", bagTxt(lang, "قطع نادرة", "Rare Parts", "Pièces rares"), profile.rareParts.toInt() to R.drawable.ic_item_rare_parts)
+                            )
+                            items(materials, key = { it.first }) { (key, title, countAndIcon) ->
+                                val qty = countAndIcon.first
+                                val iconRes = countAndIcon.second
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth().border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Image(painterResource(iconRes), title, modifier = Modifier.size(28.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(title, color = Color.White, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Bold)
+                                            Text("x$qty • ${String.format(Locale.US, "%.2f", qty * 0.15f)}kg", color = SignalCyan, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onDiscardItem(key, 1) },
+                                            enabled = qty > 0,
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                            modifier = Modifier.height(48.dp).testTag("discard_${key.lowercase()}")
+                                        ) {
+                                            Text("-1", color = if (qty > 0) AlertCrimson else Color.Gray, style = MaterialTheme.typography.labelSmall)
+                                        }
+                                        OutlinedButton(
+                                            onClick = {
+                                                qtyDialog = QtyDialogRequest(
+                                                    title = bagTxt(lang, "إسقاط $title", "Drop $title", "Jeter $title"),
+                                                    subtitle = bagTxt(lang, "اختر الكمية المراد التخلص منها", "Choose quantity to discard", "Quantité à jeter"),
+                                                    maxQty = qty.coerceAtLeast(1),
+                                                    isSplit = false,
+                                                    onConfirm = { onDiscardItem(key, it) }
+                                                )
+                                            },
+                                            enabled = qty > 0,
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                                             modifier = Modifier.height(48.dp)
                                         ) {
-                                            Text(if (isAr) "تجهيز" else "Equip", style = MaterialTheme.typography.labelSmall)
+                                            Icon(Icons.Default.DeleteOutline, null, modifier = Modifier.size(16.dp), tint = if (qty > 0) AlertCrimson else Color.Gray)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        BackpackSectionTab.MEDICAL -> {
+                            item {
+                                SupplyItemCard(
+                                    title = bagTxt(lang, "حقيبة إسعافات أولية (Medkit)", "First Aid Medkit", "Trousse de soins"),
+                                    subtitle = bagTxt(lang, "علاج فوري وحفظ تلقائي • 0.60kg/وحدة", "Instant heal item • 0.60kg each", "Soin immédiat • 0,60kg"),
+                                    count = profile.medkits.toInt(),
+                                    accent = EmeraldBio,
+                                    iconRes = R.drawable.ic_item_medkit,
+                                    tagPrefix = "medkit",
+                                    lang = lang,
+                                    showUse = true,
+                                    onUse = onUseMedkit,
+                                    onSplit = {
+                                        qtyDialog = QtyDialogRequest(
+                                            title = bagTxt(lang, "تقسيم الحقائب الطبية", "Split Medkits", "Diviser Trousses"),
+                                            subtitle = bagTxt(lang, "اختر العدد المراد فصله", "Select quantity to split off", "Quantité"),
+                                            maxQty = (profile.medkits - 1L).toInt().coerceAtLeast(1),
+                                            isSplit = true,
+                                            onConfirm = { onDiscardItem("MEDKIT", it) }
+                                        )
+                                    },
+                                    onDrop = {
+                                        qtyDialog = QtyDialogRequest(
+                                            title = bagTxt(lang, "إسقاط حقائب طبية", "Drop Medkits", "Jeter Trousses"),
+                                            subtitle = bagTxt(lang, "يتم الحفظ تلقائياً", "Saved immediately", "Sauvegardé"),
+                                            maxQty = profile.medkits.toInt(),
+                                            isSplit = false,
+                                            onConfirm = { onDiscardItem("MEDKIT", it) }
+                                        )
+                                    }
+                                )
+                            }
+                            if (ownedTreasures.isNotEmpty()) {
+                                item {
+                                    Card(
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                            Text(bagTxt(lang, "الكنوز والآثار النادرة", "Rare Treasures & Relics", "Trésors Rares"), style = MaterialTheme.typography.titleSmall, color = HazardAmber, fontWeight = FontWeight.Bold)
+                                            ownedTreasures.forEach { t ->
+                                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                                    Text(t.title(lang), color = Color.White, style = MaterialTheme.typography.bodySmall)
+                                                    Text("x${profile.treasureCount(t)}", color = HazardAmber, style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -291,117 +753,70 @@ fun InventoryAndCraftScreen(
                 }
             }
 
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Right pane: Crafting Bench always accessible alongside the backpack
+            LazyColumn(
+                modifier = Modifier
+                    .weight(0.82f)
+                    .fillMaxHeight(),
+                contentPadding = PaddingValues(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(Icons.Default.Hardware, null, tint = SignalCyan)
                         Text(
-                            if (isAr) "الأسلحة المملوكة والتجهيز" else "Owned Weapons & Loadout",
-                            style = MaterialTheme.typography.titleSmall,
+                            bagTxt(lang, "طاولة التصنيع", "Crafting Bench", "Atelier"),
+                            style = MaterialTheme.typography.titleMedium,
                             color = Color.White,
                             fontWeight = FontWeight.Bold
                         )
-                        WeaponId.entries.filter { profile.ownsWeapon(it) }.forEach { w ->
-                            val inSlot1 = slot1 == w
-                            val inSlot2 = slot2 == w
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Image(
-                                        painterResource(AssetIcons.weapon(w)),
-                                        w.title(lang),
-                                        modifier = Modifier.size(width = 36.dp, height = 22.dp),
-                                        contentScale = ContentScale.Fit
-                                    )
-                                    Column {
-                                        Text(w.title(lang), color = Color.White, style = MaterialTheme.typography.bodySmall, maxLines = 1)
-                                        Text(
-                                            "${w.rarity.label(lang)} • ${profile.ammoFor(w)} ${if (isAr) "طلقة" else "rds"}",
-                                            color = Color(w.rarity.colorHex),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Button(
-                                        onClick = { onEquipWeaponInSlot(w, 1) },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (inSlot1) EmeraldBio else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            contentColor = if (inSlot1) ObsidianNight else Color.White
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(48.dp).testTag("equip_${w.name.lowercase()}_slot1")
-                                    ) {
-                                        Text(if (isAr) "خ1" else "S1", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    Button(
-                                        onClick = { onEquipWeaponInSlot(w, 2) },
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (inSlot2) SignalCyan else MaterialTheme.colorScheme.surfaceContainerHigh,
-                                            contentColor = if (inSlot2) ObsidianNight else Color.White
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                                        modifier = Modifier.height(48.dp).testTag("equip_${w.name.lowercase()}_slot2")
-                                    ) {
-                                        Text(if (isAr) "خ2" else "S2", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
-            }
-
-            item {
-                Text(
-                    if (isAr) "قطع التصنيع (اضغط -1 للتخلص)" else "Materials & Discard (-1)",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(Modifier.height(5.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatChip(if (isAr) "خردة" else "Scrap", "${profile.scrap}", Color.LightGray, Modifier.weight(1f), R.drawable.ic_item_scrap)
-                    StatChip(if (isAr) "بارود" else "Powder", "${profile.gunpowder}", HazardAmber, Modifier.weight(1f), R.drawable.ic_item_ammo)
-                    StatChip(if (isAr) "أعشاب" else "Herbs", "${profile.herbs}", EmeraldBio, Modifier.weight(1f), R.drawable.ic_item_medkit)
-                    StatChip(if (isAr) "إلكترونيات" else "Tech", "${profile.electronics}", SignalCyan, Modifier.weight(1f), R.drawable.ic_item_rare_parts)
-                }
-                Spacer(Modifier.height(6.dp))
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DiscardMiniButton(if (isAr) "علاج" else "Med", "MEDKIT", profile.medkits > 0, Modifier.weight(1f), onDiscardItem)
-                    DiscardMiniButton(if (isAr) "قنبلة" else "Gren", "GRENADE", profile.grenades > 0, Modifier.weight(1f), onDiscardItem)
-                    DiscardMiniButton(if (isAr) "خردة" else "Scrap", "SCRAP", profile.scrap > 0, Modifier.weight(1f), onDiscardItem)
-                    DiscardMiniButton(if (isAr) "بارود" else "Powd", "GUNPOWDER", profile.gunpowder > 0, Modifier.weight(1f), onDiscardItem)
-                    DiscardMiniButton(if (isAr) "أعشاب" else "Herb", "HERBS", profile.herbs > 0, Modifier.weight(1f), onDiscardItem)
-                    DiscardMiniButton(if (isAr) "تقنية" else "Tech", "ELECTRONICS", profile.electronics > 0, Modifier.weight(1f), onDiscardItem)
-                }
-            }
-
-            if (ownedTreasures.isNotEmpty()) {
-                item {
+                items(CraftRecipeId.entries) { recipe ->
+                    val canCraft = profile.scrap >= recipe.scrapCost &&
+                        profile.gunpowder >= recipe.gunpowderCost &&
+                        profile.herbs >= recipe.herbCost &&
+                        profile.electronics >= recipe.electronicsCost
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(
+                                1.dp,
+                                if (canCraft) SignalCyan.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline,
+                                RoundedCornerShape(12.dp)
+                            )
                     ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Text(if (isAr) "الكنوز النادرة" else "Rare Treasures", style = MaterialTheme.typography.titleSmall, color = HazardAmber)
-                            ownedTreasures.forEach { t ->
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Text(t.title(lang), color = Color.White, style = MaterialTheme.typography.bodySmall)
-                                    Text("x${profile.treasureCount(t)}", color = HazardAmber, style = MaterialTheme.typography.labelSmall)
-                                }
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(recipe.title(lang), style = MaterialTheme.typography.bodyMedium, color = Color.White, fontWeight = FontWeight.SemiBold)
+                                Text(recipe.reward(lang), style = MaterialTheme.typography.labelSmall, color = EmeraldBio)
+                                Text(
+                                    buildString {
+                                        if (recipe.scrapCost > 0) append("${bagTxt(lang, "خردة", "Scrap", "Fer")}:${recipe.scrapCost} ")
+                                        if (recipe.gunpowderCost > 0) append("${bagTxt(lang, "بارود", "Powd", "Pdr")}:${recipe.gunpowderCost} ")
+                                        if (recipe.herbCost > 0) append("${bagTxt(lang, "أعشاب", "Herb", "Hrb")}:${recipe.herbCost} ")
+                                        if (recipe.electronicsCost > 0) append("${bagTxt(lang, "تقنية", "Tech", "Tech")}:${recipe.electronicsCost}")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Button(
+                                onClick = { onCraft(recipe) },
+                                enabled = canCraft,
+                                colors = ButtonDefaults.buttonColors(containerColor = SignalCyan, contentColor = ObsidianNight),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                modifier = Modifier.height(48.dp).testTag("craft_${recipe.name.lowercase()}")
+                            ) {
+                                Icon(Icons.Default.Build, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(3.dp))
+                                Text(bagTxt(lang, "اصنع", "Craft", "Créer"), style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
@@ -409,172 +824,79 @@ fun InventoryAndCraftScreen(
             }
         }
 
-        // Right column: Crafting Bench Recipes
-        LazyColumn(
-            modifier = Modifier
-                .weight(0.95f)
-                .fillMaxHeight(),
-            contentPadding = PaddingValues(bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                Text(
-                    if (isAr) "طاولة التصنيع" else "Crafting Bench",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            items(CraftRecipeId.entries) { recipe ->
-                val canCraft = profile.scrap >= recipe.scrapCost &&
-                    profile.gunpowder >= recipe.gunpowderCost &&
-                    profile.herbs >= recipe.herbCost &&
-                    profile.electronics >= recipe.electronicsCost
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(
-                            1.dp,
-                            if (canCraft) SignalCyan.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline,
-                            RoundedCornerShape(12.dp)
-                        )
+        // Floating dragged weapon indicator
+        val dw = draggingWeapon
+        if (dw != null) {
+            val localPos = dragPointerRoot - rootOrigin
+            Surface(
+                color = SignalCyan,
+                shape = RoundedCornerShape(10.dp),
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .zIndex(50f)
+                    .offset { IntOffset((localPos.x - 60f).roundToInt(), (localPos.y - 36f).roundToInt()) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(recipe.title(lang), style = MaterialTheme.typography.titleSmall, color = Color.White)
-                            Text(recipe.reward(lang), style = MaterialTheme.typography.bodySmall, color = EmeraldBio)
-                            Text(
-                                buildString {
-                                    if (recipe.scrapCost > 0) append("${if (isAr) "خردة" else "Scrap"}:${recipe.scrapCost} ")
-                                    if (recipe.gunpowderCost > 0) append("${if (isAr) "بارود" else "Powder"}:${recipe.gunpowderCost} ")
-                                    if (recipe.herbCost > 0) append("${if (isAr) "أعشاب" else "Herbs"}:${recipe.herbCost} ")
-                                    if (recipe.electronicsCost > 0) append("${if (isAr) "تقنية" else "Tech"}:${recipe.electronicsCost}")
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Button(
-                            onClick = { onCraft(recipe) },
-                            enabled = canCraft,
-                            colors = ButtonDefaults.buttonColors(containerColor = SignalCyan, contentColor = ObsidianNight),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.height(48.dp).testTag("craft_${recipe.name.lowercase()}")
-                        ) {
-                            Icon(Icons.Default.Build, null)
-                            Text(if (isAr) "اصنع" else "Craft")
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun StatChip(label: String, value: String, color: Color, modifier: Modifier = Modifier, iconRes: Int? = null) {
-    Card(
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-        shape = RoundedCornerShape(10.dp),
-        modifier = modifier.border(1.dp, color.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
-    ) {
-        Column(
-            modifier = Modifier.padding(6.dp).fillMaxWidth(),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            if (iconRes != null) {
-                Image(
-                    painter = painterResource(iconRes),
-                    contentDescription = label,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.size(22.dp).clip(RoundedCornerShape(4.dp))
-                )
-            }
-            Text(value, style = MaterialTheme.typography.titleSmall, color = color, fontWeight = FontWeight.Bold)
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-        }
-    }
-}
-
-@Composable
-private fun LoadoutSlotBox(
-    slotNumber: Int,
-    weapon: WeaponId?,
-    active: Boolean,
-    lang: AppLanguage,
-    modifier: Modifier = Modifier
-) {
-    val isAr = lang == AppLanguage.AR
-    Surface(
-        color = if (active) EmeraldBio.copy(alpha = 0.16f) else ObsidianNight.copy(alpha = 0.65f),
-        shape = RoundedCornerShape(10.dp),
-        modifier = modifier.border(
-            width = if (active) 2.dp else 1.dp,
-            color = if (active) EmeraldBio else MaterialTheme.colorScheme.outline,
-            shape = RoundedCornerShape(10.dp)
-        )
-    ) {
-        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(
-                if (isAr) "الخانة $slotNumber" + (if (active) " (نشط)" else "") else "Slot $slotNumber" + (if (active) " (Active)" else ""),
-                style = MaterialTheme.typography.labelSmall,
-                color = if (active) EmeraldBio else MaterialTheme.colorScheme.onSurfaceVariant,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1
-            )
-            if (weapon != null) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Image(
-                        painterResource(AssetIcons.weapon(weapon)),
-                        weapon.title(lang),
-                        modifier = Modifier.size(width = 34.dp, height = 20.dp),
+                        painterResource(AssetIcons.weapon(dw)),
+                        dw.title(lang),
+                        modifier = Modifier.size(width = 30.dp, height = 18.dp),
                         contentScale = ContentScale.Fit
                     )
-                    Text(
-                        weapon.title(lang),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Color.White,
-                        maxLines = 1
-                    )
+                    Text(dw.title(lang), color = ObsidianNight, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall)
                 }
-            } else {
-                Text(
-                    if (isAr) "فارغة" else "Empty",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
-                )
             }
         }
-    }
-}
 
-@Composable
-private fun DiscardMiniButton(
-    label: String,
-    key: String,
-    enabled: Boolean,
-    modifier: Modifier = Modifier,
-    onDiscard: (String, Int) -> Unit
-) {
-    OutlinedButton(
-        onClick = { onDiscard(key, 1) },
-        enabled = enabled,
-        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp),
-        modifier = modifier.height(48.dp).testTag("discard_${key.lowercase()}")
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Icon(Icons.Default.DeleteOutline, contentDescription = label, modifier = Modifier.size(14.dp), tint = if (enabled) AlertCrimson else Color.Gray)
-            Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+        // Split / Drop Quantity Dialog
+        qtyDialog?.let { req ->
+            var qty by remember(req) { mutableIntStateOf((req.maxQty / 2).coerceAtLeast(1)) }
+            AlertDialog(
+                onDismissRequest = { qtyDialog = null },
+                title = { Text(req.title, fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(req.subtitle, style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(onClick = { qty = (qty - 1).coerceAtLeast(1) }, modifier = Modifier.height(48.dp)) {
+                                Icon(Icons.Default.Remove, contentDescription = "-")
+                            }
+                            Text("$qty / ${req.maxQty}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            OutlinedButton(onClick = { qty = (qty + 1).coerceAtMost(req.maxQty) }, modifier = Modifier.height(48.dp)) {
+                                Icon(Icons.Default.Add, contentDescription = "+")
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = { qty = (req.maxQty / 2).coerceAtLeast(1) }, modifier = Modifier.weight(1f).height(48.dp)) { Text("50%") }
+                            OutlinedButton(onClick = { qty = req.maxQty }, modifier = Modifier.weight(1f).height(48.dp)) { Text(bagTxt(lang, "الكل", "Max", "Max")) }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            req.onConfirm(qty)
+                            qtyDialog = null
+                        },
+                        modifier = Modifier.height(48.dp).testTag("qty_dialog_confirm")
+                    ) {
+                        Text(if (req.isSplit) bagTxt(lang, "تقسيم", "Split", "Diviser") else bagTxt(lang, "إسقاط", "Drop", "Jeter"))
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { qtyDialog = null }, modifier = Modifier.height(48.dp)) {
+                        Text(bagTxt(lang, "إلغاء", "Cancel", "Annuler"))
+                    }
+                }
+            )
         }
     }
 }
-
