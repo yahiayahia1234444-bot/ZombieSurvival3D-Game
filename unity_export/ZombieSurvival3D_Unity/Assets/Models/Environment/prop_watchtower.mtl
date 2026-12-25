@@ -1,0 +1,20 @@
+newmtl Mat_Wood
+Kd 0.360 0.250 0.140
+Ka 0.072 0.050 0.028
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/wood_crate_albedo.png
+map_Bump ../../Textures/PBR/wood_crate_normal.png
+
+newmtl Mat_Roof
+Kd 0.240 0.260 0.240
+Ka 0.048 0.052 0.048
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/metal_rusted_albedo.png
+map_Bump ../../Textures/PBR/metal_rusted_normal.png
+

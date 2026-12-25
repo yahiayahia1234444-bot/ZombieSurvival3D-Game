@@ -1,0 +1,28 @@
+newmtl Mat_Plaster
+Kd 0.680 0.620 0.520
+Ka 0.136 0.124 0.104
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/concrete_albedo.png
+map_Bump ../../Textures/PBR/concrete_normal.png
+
+newmtl Mat_Roof
+Kd 0.580 0.250 0.160
+Ka 0.116 0.050 0.032
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+
+newmtl Mat_Wood
+Kd 0.320 0.210 0.120
+Ka 0.064 0.042 0.024
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/wood_crate_albedo.png
+map_Bump ../../Textures/PBR/wood_crate_normal.png
+

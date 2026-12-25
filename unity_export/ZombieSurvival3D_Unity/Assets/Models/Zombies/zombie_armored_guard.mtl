@@ -1,0 +1,42 @@
+newmtl Mat_ZombieSkin
+Kd 0.400 0.460 0.380
+Ka 0.080 0.092 0.076
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+
+newmtl Mat_Tattered
+Kd 0.180 0.220 0.260
+Ka 0.036 0.044 0.052
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/tactical_fabric_albedo.png
+map_Bump ../../Textures/PBR/tactical_fabric_normal.png
+
+newmtl Mat_Glow
+Kd 1.000 0.720 0.140
+Ka 0.200 0.144 0.028
+Ks 0.250 0.250 0.250
+Ke 1.000 0.720 0.140
+d 1.0
+illum 2
+
+newmtl Mat_Bone
+Kd 0.780 0.740 0.660
+Ka 0.156 0.148 0.132
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+
+newmtl Mat_Armor
+Kd 0.200 0.230 0.260
+Ka 0.040 0.046 0.052
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+

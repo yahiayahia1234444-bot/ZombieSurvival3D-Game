@@ -1,0 +1,10 @@
+newmtl Mat_Sandbag
+Kd 0.580 0.520 0.380
+Ka 0.116 0.104 0.076
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/desert_sand_albedo.png
+map_Bump ../../Textures/PBR/desert_sand_normal.png
+

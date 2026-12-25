@@ -44,7 +44,7 @@ data class ZombieVariantSpec(
 )
 
 object ZombieVariantCatalog {
-    const val TOTAL_VARIANTS = 300
+    const val TOTAL_VARIANTS = 350
 
     private val prefixes = listOf(
         Triple("متعفن", "Rotting", floatArrayOf(0.86f, 0.90f, 0.78f)),
@@ -103,18 +103,22 @@ object ZombieVariantCatalog {
         ZombieType.MUTANT,
         ZombieType.RANGED,
         ZombieType.GIANT,
-        ZombieType.BOSS
+        ZombieType.HAZMAT_RUNNER,
+        ZombieType.BOSS,
+        ZombieType.COLOSSUS_BOSS
     )
 
     val all: List<ZombieVariantSpec> = List(TOTAL_VARIANTS) { i ->
-        val pIdx = i / 30               // 0..9
-        val sIdx = i % 30               // 0..29
+        val pIdx = (i / 35) % prefixes.size
+        val sIdx = i % suffixes.size
         val prefix = prefixes[pIdx]
         val suffix = suffixes[sIdx]
-        val baseType = if (i < 292) {
-            baseTypesOrdered[i % 10]    // spread across all 10 non-boss rigs
+        val baseType = if (i < 336) {
+            baseTypesOrdered[i % 11]    // spread across all 11 non-boss rigs (incl. HAZMAT_RUNNER)
+        } else if (i < 344) {
+            ZombieType.BOSS             // 8 distinct Chapter Boss variants
         } else {
-            ZombieType.BOSS             // 8 distinct Boss variants (one per chapter)
+            ZombieType.COLOSSUS_BOSS    // 6 distinct Colossus Apex Boss variants
         }
         val chapter = (i % 8) + 1
         val hueShift = ((i * 19) % 21 - 10) * 0.012f
@@ -124,26 +128,42 @@ object ZombieVariantCatalog {
 
         val glowBase = when (baseType) {
             ZombieType.EXPLOSIVE -> floatArrayOf(1.0f, 0.44f, 0.10f)
-            ZombieType.HAZARD -> floatArrayOf(0.28f, 0.96f, 0.34f)
+            ZombieType.HAZARD, ZombieType.HAZMAT_RUNNER -> floatArrayOf(0.28f, 0.96f, 0.34f)
             ZombieType.MUTANT -> floatArrayOf(0.68f, 0.28f, 0.98f)
             ZombieType.RANGED -> floatArrayOf(0.22f, 0.92f, 0.98f)
-            ZombieType.BOSS -> floatArrayOf(0.98f, 0.22f, 0.24f)
+            ZombieType.BOSS, ZombieType.COLOSSUS_BOSS -> floatArrayOf(0.98f, 0.22f, 0.24f)
             else -> floatArrayOf(tintR, tintG, tintB)
         }
 
-        val scaleMul = (0.90f + ((i * 7) % 19) * 0.013f).coerceIn(0.88f, 1.18f)
-        val hpMul = (0.88f + ((i * 11) % 23) * 0.025f + (chapter - 1) * 0.04f).coerceIn(0.85f, 1.75f)
-        val speedMul = (0.88f + ((i * 13) % 17) * 0.018f).coerceIn(0.85f, 1.22f)
-        val damageMul = (0.90f + ((i * 5) % 15) * 0.024f).coerceIn(0.88f, 1.38f)
+        val scaleMul = if (baseType == ZombieType.COLOSSUS_BOSS) {
+            (1.25f + (i % 3) * 0.08f)
+        } else {
+            (0.90f + ((i * 7) % 19) * 0.013f).coerceIn(0.88f, 1.18f)
+        }
+        val hpMul = if (baseType == ZombieType.COLOSSUS_BOSS) {
+            (2.2f + (chapter - 1) * 0.15f)
+        } else {
+            (0.88f + ((i * 11) % 23) * 0.025f + (chapter - 1) * 0.04f).coerceIn(0.85f, 1.75f)
+        }
+        val speedMul = if (baseType == ZombieType.HAZMAT_RUNNER) {
+            (1.28f + (i % 4) * 0.05f)
+        } else {
+            (0.88f + ((i * 13) % 17) * 0.018f).coerceIn(0.85f, 1.22f)
+        }
+        val damageMul = if (baseType == ZombieType.COLOSSUS_BOSS) {
+            (1.65f + (i % 3) * 0.12f)
+        } else {
+            (0.90f + ((i * 5) % 15) * 0.024f).coerceIn(0.88f, 1.38f)
+        }
 
         val allStyles = ZombieAttachmentStyle.entries
         val attachmentStyle = when (baseType) {
             ZombieType.EXPLOSIVE -> ZombieAttachmentStyle.FLAME_SAC
-            ZombieType.HAZARD -> ZombieAttachmentStyle.TOXIC_TANK
+            ZombieType.HAZARD, ZombieType.HAZMAT_RUNNER -> ZombieAttachmentStyle.TOXIC_TANK
             ZombieType.ARMORED -> ZombieAttachmentStyle.SHOULDER_PAULDRONS
             ZombieType.MUTANT -> ZombieAttachmentStyle.MUTANT_CRYSTALS
             ZombieType.RANGED -> ZombieAttachmentStyle.ENERGY_CORE
-            ZombieType.BOSS -> if (i % 2 == 0) ZombieAttachmentStyle.HORNS else ZombieAttachmentStyle.CREST
+            ZombieType.BOSS, ZombieType.COLOSSUS_BOSS -> if (i % 2 == 0) ZombieAttachmentStyle.HORNS else ZombieAttachmentStyle.CREST
             else -> allStyles[(i * 7 + pIdx) % allStyles.size]
         }
 

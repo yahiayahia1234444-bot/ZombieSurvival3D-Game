@@ -235,9 +235,45 @@ class ExampleRobolectricTest {
     uiThreads.forEach { it.join() }
 
     assertTrue("Expected zero concurrency errors, got: $errors", errors.isEmpty())
-    assertEquals("Chest must grant reward exactly once", 90, sim.cashEarned)
+    assertEquals("Chest (90) + Stage 1 side quest (39) must grant reward exactly once", 129, sim.cashEarned)
     assertEquals("Chest must grant exactly 1 gem", 1, sim.gemsEarned)
     assertEquals("Chest must be removed from world", 0, sim.lootItems.size)
+    assertTrue("Side quest must be marked completed once", sim.activeQuests.any { it.isSideQuest && it.completed && it.rewardClaimed })
+  }
+
+  @Test
+  fun `all 21 bundled GLB models parse multi-mesh and all 26 PBR PNGs decode via Android AssetManager`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val modelFiles = context.assets.list("models")?.filter { it.endsWith(".glb") }?.sorted() ?: emptyList()
+    assertEquals("Expected 21 bundled GLB models in APK assets", 21, modelFiles.size)
+    var totalParts = 0
+    for (name in modelFiles) {
+      val bytes = context.assets.open("models/$name").use { it.readBytes() }
+      val parsed = com.example.engine.GlbModelLoader.parseGlb(bytes)
+      assertNotNull("GLB failed to parse: $name", parsed)
+      assertTrue("$name should parse >=2 multi-mesh parts, got ${parsed!!.parts.size}", parsed.parts.size >= 2)
+      assertTrue("$name merged mesh empty", parsed.mesh.vertexCount > 0)
+      totalParts += parsed.parts.size
+      if (name.startsWith("survivor_") || name.startsWith("zombie_")) {
+        assertTrue("$name missing Arm_L", parsed.parts.any { it.name.equals("Arm_L", true) })
+        assertTrue("$name missing Leg_L", parsed.parts.any { it.name.equals("Leg_L", true) })
+      }
+      if (name == "prop_treasure_chest.glb") {
+        assertTrue("Treasure chest missing emissive latch", parsed.parts.any { it.isEmissive })
+      }
+    }
+    assertTrue("Expected >=100 total GLB sub-mesh parts across 21 models, got $totalParts", totalParts >= 100)
+
+    val pbrPaths = com.example.engine.ProceduralTextures.ALL_PBR_ASSET_PATHS
+    assertEquals("Expected 26 PBR PNG paths", 26, pbrPaths.size)
+    for (path in pbrPaths) {
+      val bytes = context.assets.open(path).use { it.readBytes() }
+      assertTrue("Empty PBR PNG: $path", bytes.size > 100)
+      val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+      assertNotNull("BitmapFactory failed to decode $path", bmp)
+      assertTrue("Invalid dimensions for $path", bmp.width >= 64 && bmp.height >= 64)
+      bmp.recycle()
+    }
   }
 
   @Test

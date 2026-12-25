@@ -11,7 +11,7 @@ public class BiomeMapEditorWindow : EditorWindow
 
     private void OnGUI()
     {
-        GUILayout.Label("400-Stage Campaign & Biome Inspector", EditorStyles.boldLabel);
+        GUILayout.Label("400-Stage Campaign & 30-Zone Biome Editor", EditorStyles.boldLabel);
         _stage = EditorGUILayout.IntSlider("Stage Number", _stage, 1, CampaignCatalog.TotalStages);
         var spec = CampaignCatalog.GetStage(_stage);
         EditorGUILayout.LabelField("Zone", spec.zone.ToString());
@@ -21,13 +21,20 @@ public class BiomeMapEditorWindow : EditorWindow
         EditorGUILayout.LabelField("Time of Day", $"{spec.timeOfDayHours:0.0} h");
         EditorGUILayout.LabelField("Reward Cash / Gems", $"${spec.rewardCash} / {spec.rewardGems}");
 
-        if (GUILayout.Button("Spawn Treasure Crate in Active Scene"))
+        if (GUILayout.Button("Spawn Real 3D Treasure Crate"))
         {
-            var crate = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            crate.name = $"TreasureCrate_Stage{_stage}";
-            crate.tag = "TreasureChest";
-            crate.transform.position = Vector3.up * 0.5f;
-            Selection.activeGameObject = crate;
+            var model = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Environment/prop_treasure_chest.obj");
+            if (model != null)
+            {
+                var crate = (GameObject)PrefabUtility.InstantiatePrefab(model);
+                crate.name = $"TreasureCrate_Stage{_stage}";
+                crate.tag = "TreasureChest";
+                Selection.activeGameObject = crate;
+            }
+            else
+            {
+                Debug.LogWarning("Treasure crate OBJ missing at Assets/Models/Environment/prop_treasure_chest.obj");
+            }
         }
     }
 }

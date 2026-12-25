@@ -4,38 +4,55 @@ using UnityEngine;
 
 namespace ZombieSurvival3D.Core
 {
-    /// <summary>Atomic .tmp -> replace JSON save store preventing lost purchases across crashes.</summary>
+    /// <summary>Android/IL2CPP-safe atomic JSON save store with .bak recovery and txId deduplication.</summary>
     public static class InventorySaveStore
     {
-        private const int MaxTxHistory = 200;
+        private const int MaxTxHistory = 250;
 
         public static string SavePath(string userId) =>
             Path.Combine(Application.persistentDataPath, $"profile_{userId}.json");
 
         public static void SaveAtomic(PlayerSaveProfile profile)
         {
-            string target = SavePath(profile.userId);
-            string tmp = target + ".tmp";
-            string json = JsonUtility.ToJson(profile, true);
-            File.WriteAllText(tmp, json);
-            if (File.Exists(target)) File.Replace(tmp, target, null);
-            else File.Move(tmp, target);
+            try
+            {
+                string target = SavePath(profile.userId);
+                string tmp = target + ".tmp";
+                string bak = target + ".bak";
+                string json = JsonUtility.ToJson(profile, true);
+                File.WriteAllText(tmp, json);
+                if (File.Exists(target))
+                {
+                    if (File.Exists(bak)) File.Delete(bak);
+                    File.Copy(target, bak, true);
+                    File.Delete(target);
+                }
+                File.Move(tmp, target);
+            }
+            catch (Exception ex)
+            {
+                CrashDiagnostics.RecordError("SAVE_PROFILE", ex);
+            }
         }
 
         public static PlayerSaveProfile Load(string userId)
         {
             string target = SavePath(userId);
-            if (!File.Exists(target)) return new PlayerSaveProfile { userId = userId };
-            try
+            string bak = target + ".bak";
+            foreach (string candidate in new[] { target, bak })
             {
-                return JsonUtility.FromJson<PlayerSaveProfile>(File.ReadAllText(target))
-                       ?? new PlayerSaveProfile { userId = userId };
+                if (!File.Exists(candidate)) continue;
+                try
+                {
+                    var loaded = JsonUtility.FromJson<PlayerSaveProfile>(File.ReadAllText(candidate));
+                    if (loaded != null) return loaded;
+                }
+                catch (Exception ex)
+                {
+                    CrashDiagnostics.RecordError("LOAD_PROFILE", ex);
+                }
             }
-            catch (Exception ex)
-            {
-                CrashDiagnostics.RecordError("LOAD_PROFILE", ex);
-                return new PlayerSaveProfile { userId = userId };
-            }
+            return new PlayerSaveProfile { userId = userId };
         }
 
         public static bool TryRegisterTx(PlayerSaveProfile profile, string txId)

@@ -13,5 +13,14 @@ PlayerSettings:
   allowedAutorotateToPortraitUpsideDown: 0
   allowedAutorotateToLandscapeLeft: 1
   allowedAutorotateToLandscapeRight: 1
-  bundleVersion: 2.0.0
-  AndroidBundleVersionCode: 2
+  bundleVersion: 2.1.0
+  AndroidBundleVersionCode: 3
+  AndroidMinSdkVersion: 24
+  AndroidTargetSdkVersion: 34
+  AndroidTargetArchitectures: 2
+  scriptingBackend:
+    Android: 1
+  activeInputHandler: 2
+  graphicsJobs: 1
+  stripEngineCode: 1
+  muteOtherAudioSources: 0

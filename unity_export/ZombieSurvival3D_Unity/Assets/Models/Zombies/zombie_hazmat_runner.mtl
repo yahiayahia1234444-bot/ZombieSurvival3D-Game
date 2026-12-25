@@ -1,0 +1,23 @@
+newmtl Mat_Hazmat
+Kd 0.860 0.740 0.140
+Ka 0.172 0.148 0.028
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/tactical_fabric_albedo.png
+map_Bump ../../Textures/PBR/tactical_fabric_normal.png
+
+newmtl Mat_Mask
+Kd 0.140 0.160 0.180
+Ka 0.028 0.032 0.036
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+
+newmtl Mat_Glow
+Kd 0.320 1.000 0.220
+Ka 0.064 0.200 0.044
+Ke 0.320 1.000 0.220
+d 1.0
+illum 2
+

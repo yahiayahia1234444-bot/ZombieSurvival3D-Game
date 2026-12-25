@@ -68,7 +68,7 @@ fun ZombieGameSurface(
             setEGLContextClientVersion(2)
             setEGLConfigChooser(8, 8, 8, 0, 16, 0)
             preserveEGLContextOnPause = true
-            setRenderer(ZombieGlRenderer(simulation, onHudTick))
+            setRenderer(ZombieGlRenderer(simulation, onHudTick, context.applicationContext))
             renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
 
             // Multi-touch free camera look focused on the open touch zone (preferring right side)

@@ -1,0 +1,16 @@
+newmtl Mat_Rock
+Kd 0.660 0.460 0.300
+Ka 0.132 0.092 0.060
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/desert_sand_albedo.png
+map_Bump ../../Textures/PBR/desert_sand_normal.png
+
+newmtl Mat_Cactus
+Kd 0.180 0.480 0.220
+Ka 0.036 0.096 0.044
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+

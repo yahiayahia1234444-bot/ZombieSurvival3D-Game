@@ -1,0 +1,9 @@
+newmtl Mat_Steel
+Kd 0.360 0.380 0.400
+Ka 0.072 0.076 0.080
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/metal_rusted_albedo.png
+map_Bump ../../Textures/PBR/metal_rusted_normal.png
+

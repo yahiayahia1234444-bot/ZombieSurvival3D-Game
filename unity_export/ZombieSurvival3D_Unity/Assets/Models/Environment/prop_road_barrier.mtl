@@ -1,0 +1,18 @@
+newmtl Mat_Conc
+Kd 0.560 0.560 0.540
+Ka 0.112 0.112 0.108
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/concrete_albedo.png
+map_Bump ../../Textures/PBR/concrete_normal.png
+
+newmtl Mat_Haz
+Kd 0.920 0.560 0.100
+Ka 0.184 0.112 0.020
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/industrial_hazard_albedo.png
+map_Bump ../../Textures/PBR/industrial_hazard_normal.png
+

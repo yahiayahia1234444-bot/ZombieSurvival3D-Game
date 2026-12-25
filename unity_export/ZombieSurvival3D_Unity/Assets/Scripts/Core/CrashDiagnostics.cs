@@ -34,16 +34,14 @@ namespace ZombieSurvival3D.Core
 
         public static void RecordError(string tag, Exception ex)
         {
-            Write("ERROR", tag, $"{ex.GetType().Name}: {ex.Message}
-{ex.StackTrace}");
+            Write("ERROR", tag, $"{ex.GetType().Name}: {ex.Message}\n{ex.StackTrace}");
         }
 
         private static void HandleUnityLog(string condition, string stackTrace, LogType type)
         {
             if (type == LogType.Exception || type == LogType.Error)
             {
-                Write(type.ToString().ToUpperInvariant(), "UNITY_LOG", $"{condition}
-{stackTrace}");
+                Write(type.ToString().ToUpperInvariant(), "UNITY_LOG", $"{condition}\n{stackTrace}");
             }
         }
 
@@ -54,11 +52,9 @@ namespace ZombieSurvival3D.Core
                 lock (_fileLock)
                 {
                     string dir = Path.GetDirectoryName(LogFilePath);
-                    if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+                    if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir)) Directory.CreateDirectory(dir);
                     long mb = GC.GetTotalMemory(false) / (1024 * 1024);
-                    string line = $"[{DateTime.UtcNow:O}] {level} {tag} | stage={_lastStage} | action={_lastAction} | GC={mb}MB
-  {details}
-";
+                    string line = $"[{DateTime.UtcNow:O}] {level} {tag} | stage={_lastStage} | action={_lastAction} | GC={mb}MB\n  {details}\n";
                     File.AppendAllText(LogFilePath, line);
                 }
             }

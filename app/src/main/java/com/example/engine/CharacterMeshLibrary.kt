@@ -1317,6 +1317,31 @@ object CharacterMeshLibrary {
                 floatArrayOf(0.74f, 0.24f, 0.98f), floatArrayOf(0.10f, 0.09f, 0.14f),
                 floatArrayOf(0.84f, 0.66f, 0.58f), floatArrayOf(0.14f, 0.10f, 0.18f), "HOOD", 0.90f
             )
+            CharacterPreset.BILAL_PILOT -> HeroStyle(
+                false, floatArrayOf(0.28f, 0.36f, 0.26f), floatArrayOf(0.18f, 0.20f, 0.18f),
+                floatArrayOf(0.95f, 0.72f, 0.18f), floatArrayOf(0.20f, 0.22f, 0.20f),
+                floatArrayOf(0.80f, 0.62f, 0.48f), floatArrayOf(0.18f, 0.16f, 0.14f), "GOGGLES", 1.04f
+            )
+            CharacterPreset.FARAH_BIOCHEM -> HeroStyle(
+                true, floatArrayOf(0.70f, 0.78f, 0.84f), floatArrayOf(0.24f, 0.50f, 0.56f),
+                floatArrayOf(0.18f, 0.90f, 0.82f), floatArrayOf(0.22f, 0.26f, 0.30f),
+                floatArrayOf(0.88f, 0.72f, 0.60f), floatArrayOf(0.16f, 0.14f, 0.12f), "MASK", 0.93f
+            )
+            CharacterPreset.ADEL_BREACHER -> HeroStyle(
+                false, floatArrayOf(0.18f, 0.20f, 0.24f), floatArrayOf(0.12f, 0.13f, 0.16f),
+                floatArrayOf(0.96f, 0.38f, 0.12f), floatArrayOf(0.14f, 0.16f, 0.18f),
+                floatArrayOf(0.76f, 0.56f, 0.44f), floatArrayOf(0.12f, 0.12f, 0.14f), "HELMET", 1.20f
+            )
+            CharacterPreset.NOUR_SHARPSHOOTER -> HeroStyle(
+                true, floatArrayOf(0.62f, 0.52f, 0.38f), floatArrayOf(0.36f, 0.30f, 0.22f),
+                floatArrayOf(0.96f, 0.78f, 0.28f), floatArrayOf(0.30f, 0.26f, 0.20f),
+                floatArrayOf(0.86f, 0.68f, 0.56f), floatArrayOf(0.28f, 0.20f, 0.14f), "HOOD", 0.94f
+            )
+            CharacterPreset.SAMI_HAZMAT -> HeroStyle(
+                false, floatArrayOf(0.86f, 0.74f, 0.16f), floatArrayOf(0.22f, 0.24f, 0.20f),
+                floatArrayOf(0.28f, 0.96f, 0.34f), floatArrayOf(0.20f, 0.22f, 0.20f),
+                floatArrayOf(0.80f, 0.62f, 0.48f), floatArrayOf(0.18f, 0.20f, 0.18f), "MASK", 1.06f
+            )
             else -> HeroStyle( // YASMIN_CAPTAIN
                 true, floatArrayOf(0.48f, 0.14f, 0.20f), floatArrayOf(0.18f, 0.18f, 0.22f),
                 floatArrayOf(0.92f, 0.76f, 0.24f), floatArrayOf(0.16f, 0.16f, 0.20f),
@@ -1484,9 +1509,9 @@ object CharacterMeshLibrary {
         return map.getOrPut(type) {
             when (type) {
                 ZombieType.NORMAL -> buildNormalZombie(highLod)
-                ZombieType.BOSS -> buildBruteBoss(highLod, isBoss = true)
+                ZombieType.BOSS, ZombieType.COLOSSUS_BOSS -> buildBruteBoss(highLod, isBoss = true)
                 ZombieType.GIANT -> buildBruteBoss(highLod, isBoss = false)
-                ZombieType.HAZARD -> buildHazardZombie(highLod)
+                ZombieType.HAZARD, ZombieType.HAZMAT_RUNNER -> buildHazardZombie(highLod)
                 ZombieType.EXPLOSIVE -> buildExplosiveZombie(highLod)
                 ZombieType.ARMORED -> buildArmoredZombie(highLod)
                 ZombieType.MUTANT -> buildMutantZombie(highLod)

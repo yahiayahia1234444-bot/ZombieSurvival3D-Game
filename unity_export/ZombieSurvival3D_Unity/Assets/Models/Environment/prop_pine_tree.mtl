@@ -1,0 +1,20 @@
+newmtl Mat_Bark
+Kd 0.260 0.180 0.120
+Ka 0.052 0.036 0.024
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/bark_albedo.png
+map_Bump ../../Textures/PBR/bark_normal.png
+
+newmtl Mat_Foliage
+Kd 0.140 0.340 0.160
+Ka 0.028 0.068 0.032
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/foliage_albedo.png
+map_Bump ../../Textures/PBR/foliage_normal.png
+

@@ -13,6 +13,9 @@ import com.example.game.model.PlayerProfile
 import com.example.game.model.RoomPlayerState
 import com.example.game.model.StageEnvironmentCatalog
 import com.example.game.model.StageEnvironmentSpec
+import com.example.game.model.StageQuestCatalog
+import com.example.game.model.StageQuestSpec
+import com.example.game.model.SurvivalVitalsState
 import com.example.game.model.SurvivorGender
 import com.example.game.model.TreasureId
 import com.example.game.model.UpgradeStat
@@ -230,7 +233,14 @@ data class HudSnapshot(
     val treasuresCount: Int = 0,
     val totalKillsTarget: Int = 0,
     val weaponAmmoPairs: Map<WeaponId, Pair<Int, Int>> = emptyMap(),
-    val cameraPitch: Float = 0f
+    val cameraPitch: Float = 0f,
+    val hunger: Float = 100f,
+    val thirst: Float = 100f,
+    val energy: Float = 100f,
+    val foodRations: Int = 3,
+    val waterBottles: Int = 3,
+    val activeQuestsCount: Int = 0,
+    val completedQuestsCount: Int = 0
 )
 
 class GameSimulation(
@@ -257,6 +267,11 @@ class GameSimulation(
         private set
     var isReplay: Boolean = false
         private set
+    var vitals: SurvivalVitalsState = SurvivalVitalsState()
+        private set
+    var activeQuests: List<StageQuestSpec> = emptyList()
+        private set
+    private val claimedQuestIds = mutableSetOf<String>()
     var graphicsTier: GraphicsTier = GraphicsTier.STANDARD
         private set
     val graphicsQuality: GraphicsQuality
@@ -548,6 +563,8 @@ class GameSimulation(
             inputFiring = false
             inputSprinting = false
             isCrouching = false
+            vitals = SurvivalVitalsState()
+            activeQuests = StageQuestCatalog.buildForStage(stageNumber, claimedQuestIds)
 
             // Place rare treasure chests across nearby zones in the open world
             ZoneId.entries.forEachIndexed { idx, z ->
@@ -694,6 +711,13 @@ class GameSimulation(
                 CrashDiagnostics.recordAction("OPEN_CHEST:${chest.id}", stageNumber)
                 try {
                     collectLoot(chest)
+                    if (!isReplay) {
+                        val qr = StageQuestCatalog.advance(activeQuests, isSideQuest = true, delta = 1, alreadyClaimedIds = claimedQuestIds)
+                        activeQuests = qr.quests
+                        cashEarned += qr.cashEarned
+                        gemsEarned += qr.gemsEarned
+                        claimedQuestIds.addAll(qr.newlyClaimedQuestIds)
+                    }
                 } catch (t: Throwable) {
                     CrashDiagnostics.recordError("OPEN_CHEST", t, "chestId=${chest.id}")
                     showBanner("تعذر فتح الصندوق، تم حفظ التقدم", "Crate error safely handled", 2.2f)
@@ -701,6 +725,24 @@ class GameSimulation(
             }
         } finally {
             chestOpening.set(false)
+        }
+    }
+
+    fun consumeFood(): Boolean {
+        synchronized(lock) {
+            val next = vitals.consumeFood() ?: return false
+            vitals = next
+            showBanner("تناولت طعاماً (+جوع +طاقة)", "Food consumed (+Hunger +Energy)", 2.0f)
+            return true
+        }
+    }
+
+    fun consumeWater(): Boolean {
+        synchronized(lock) {
+            val next = vitals.consumeWater() ?: return false
+            vitals = next
+            showBanner("شربت ماءً (+عطش +نشاط)", "Water consumed (+Thirst +Stamina)", 2.0f)
+            return true
         }
     }
 
@@ -778,11 +820,11 @@ class GameSimulation(
                 val nearest = zombies.minByOrNull { Math3D.dist2D(playerX, playerZ, it.x, it.z) }
                 if (nearest != null && Math3D.dist2D(playerX, playerZ, nearest.x, nearest.z) < 28f) {
                     val pitch = when (nearest.type) {
-                        ZombieType.BOSS -> 0.58f
+                        ZombieType.BOSS, ZombieType.COLOSSUS_BOSS -> 0.58f
                         ZombieType.GIANT -> 0.68f
                         ZombieType.EXPLOSIVE -> 0.78f
                         ZombieType.STRONG -> 0.80f
-                        ZombieType.FAST -> 1.28f
+                        ZombieType.FAST, ZombieType.HAZMAT_RUNNER -> 1.28f
                         else -> 0.96f
                     }
                     soundEngine.playZombieGroan(pitch)
@@ -839,6 +881,9 @@ class GameSimulation(
                     playerVy = 0f
                 }
             }
+
+            // Survival vitals tick (Hunger / Thirst / Energy / Stamina)
+            vitals = vitals.tick(dt, inputSprinting && !inputAiming, isMovingNow)
 
             // Zone check for seamless open-world transition
             val nearestZone = ZoneId.nearestTo(playerX, playerZ)
@@ -1359,10 +1404,12 @@ class GameSimulation(
             )
             kills++
             score += when (z.type) {
+                ZombieType.COLOSSUS_BOSS -> 900
                 ZombieType.BOSS -> 600
                 ZombieType.GIANT -> 200
                 ZombieType.MUTANT -> 160
                 ZombieType.ARMORED -> 145
+                ZombieType.HAZMAT_RUNNER -> 140
                 ZombieType.EXPLOSIVE -> 135
                 ZombieType.RANGED -> 130
                 ZombieType.STRONG -> 110
@@ -1371,14 +1418,25 @@ class GameSimulation(
             if (z.type == ZombieType.EXPLOSIVE) {
                 detonateExplosiveZombie(z, alreadyRemoved = true)
             }
-            if (z.type == ZombieType.BOSS) {
+            if (!isReplay) {
+                val qr = StageQuestCatalog.advance(activeQuests, isSideQuest = false, delta = 1, alreadyClaimedIds = claimedQuestIds)
+                activeQuests = qr.quests
+                cashEarned += qr.cashEarned
+                gemsEarned += qr.gemsEarned
+                claimedQuestIds.addAll(qr.newlyClaimedQuestIds)
+            }
+            if (z.type == ZombieType.BOSS || z.type == ZombieType.COLOSSUS_BOSS) {
                 bossDefeated = true
                 if (!isReplay) {
-                    cashEarned += 450 + stageNumber * 35
-                    gemsEarned += 4 + (stageNumber / 5)
-                    rarePartsEarned += 2
+                    cashEarned += (if (z.type == ZombieType.COLOSSUS_BOSS) 750 else 450) + stageNumber * 35
+                    gemsEarned += (if (z.type == ZombieType.COLOSSUS_BOSS) 7 else 4) + (stageNumber / 5)
+                    rarePartsEarned += if (z.type == ZombieType.COLOSSUS_BOSS) 4 else 2
                 }
-                showBanner("تم هزيمة الزعيم!", "BOSS DEFEATED!", 3.2f)
+                showBanner(
+                    if (z.type == ZombieType.COLOSSUS_BOSS) "تم هزيمة الزعيم العملاق!" else "تم هزيمة الزعيم!",
+                    if (z.type == ZombieType.COLOSSUS_BOSS) "COLOSSUS BOSS DEFEATED!" else "BOSS DEFEATED!",
+                    3.2f
+                )
                 soundEngine.playVictory()
             } else {
                 // Probabilistic non-guaranteed drop table (ammo / cash / grenade / material / NOTHING)
@@ -1491,17 +1549,20 @@ class GameSimulation(
         val stageScale = 1f + (stageNumber - 1) * 0.16f
 
         if (isBoss) {
+            val isColossus = stageNumber >= 10 && stageNumber % 10 == 0
+            val bossType = if (isColossus) ZombieType.COLOSSUS_BOSS else ZombieType.BOSS
             val arch = BossArchetype.forBossStage(stageNumber)
-            val variant = ZombieVariantCatalog.pickForSpawn(ZombieType.BOSS, stageNumber, nextId)
-            val hp = 850f * stageScale * variant.hpMul
-            val bossScale = arch.scale * variant.scaleMul.coerceIn(0.95f, 1.12f)
+            val variant = ZombieVariantCatalog.pickForSpawn(bossType, stageNumber, nextId)
+            val baseBossHp = if (isColossus) 1280f else 850f
+            val hp = baseBossHp * stageScale * variant.hpMul
+            val bossScale = (if (isColossus) 2.25f else arch.scale) * variant.scaleMul.coerceIn(0.95f, 1.12f)
             zombies.add(
                 SimZombie(
-                    id = nextId++, type = ZombieType.BOSS, bossArchetype = arch, zone = activeZone,
+                    id = nextId++, type = bossType, bossArchetype = arch, zone = activeZone,
                     x = zx, z = zz, hp = hp, maxHp = hp,
-                    speed = (4.6f + (stageNumber * 0.06f).coerceAtMost(1.8f)) * variant.speedMul,
-                    damage = (18f + stageNumber * 1.1f) * variant.damageMul,
-                    radius = 1.6f, scale = bossScale,
+                    speed = (if (isColossus) 3.6f else 4.6f + (stageNumber * 0.06f).coerceAtMost(1.8f)) * variant.speedMul,
+                    damage = (if (isColossus) 28f else 18f + stageNumber * 1.1f) * variant.damageMul,
+                    radius = if (isColossus) 1.9f else 1.6f, scale = bossScale,
                     variantId = variant.id, variantNameAr = variant.nameAr, variantNameEn = variant.nameEn,
                     tintR = variant.tintR, tintG = variant.tintG, tintB = variant.tintB,
                     glowR = variant.glowR, glowG = variant.glowG, glowB = variant.glowB,
@@ -1524,41 +1585,45 @@ class GameSimulation(
             }
             BiomeFamily.LAB -> when {
                 stageNumber >= 5 && r > 0.88f -> ZombieType.GIANT
-                r > 0.76f -> ZombieType.MUTANT
-                r > 0.64f -> ZombieType.EXPLOSIVE
-                r > 0.52f -> ZombieType.RANGED
-                r > 0.40f -> ZombieType.HAZARD
-                r > 0.28f -> ZombieType.BIOME
-                r > 0.14f -> ZombieType.ARMORED
+                r > 0.76f -> ZombieType.HAZMAT_RUNNER
+                r > 0.65f -> ZombieType.MUTANT
+                r > 0.55f -> ZombieType.EXPLOSIVE
+                r > 0.45f -> ZombieType.RANGED
+                r > 0.34f -> ZombieType.HAZARD
+                r > 0.22f -> ZombieType.BIOME
+                r > 0.11f -> ZombieType.ARMORED
                 else -> ZombieType.FAST
             }
             BiomeFamily.MILITARY -> when {
                 stageNumber >= 5 && r > 0.87f -> ZombieType.GIANT
-                r > 0.68f -> ZombieType.ARMORED
-                r > 0.54f -> ZombieType.EXPLOSIVE
-                r > 0.38f -> ZombieType.STRONG
-                r > 0.24f -> ZombieType.RANGED
-                r > 0.12f -> ZombieType.FAST
+                stageNumber >= 3 && r > 0.78f -> ZombieType.HAZMAT_RUNNER
+                r > 0.64f -> ZombieType.ARMORED
+                r > 0.50f -> ZombieType.EXPLOSIVE
+                r > 0.36f -> ZombieType.STRONG
+                r > 0.22f -> ZombieType.RANGED
+                r > 0.10f -> ZombieType.FAST
                 else -> ZombieType.NORMAL
             }
             BiomeFamily.HOSPITAL -> when {
                 stageNumber >= 6 && r > 0.90f -> ZombieType.GIANT
-                r > 0.78f -> ZombieType.RANGED
-                r > 0.66f -> ZombieType.EXPLOSIVE
-                r > 0.54f -> ZombieType.HAZARD
-                r > 0.40f -> ZombieType.MUTANT
-                r > 0.22f -> ZombieType.FAST
-                r > 0.10f -> ZombieType.STRONG
+                r > 0.76f -> ZombieType.HAZMAT_RUNNER
+                r > 0.65f -> ZombieType.RANGED
+                r > 0.54f -> ZombieType.EXPLOSIVE
+                r > 0.44f -> ZombieType.HAZARD
+                r > 0.32f -> ZombieType.MUTANT
+                r > 0.18f -> ZombieType.FAST
+                r > 0.08f -> ZombieType.STRONG
                 else -> ZombieType.NORMAL
             }
             BiomeFamily.INDUSTRIAL -> when {
-                stageNumber >= 4 && r > 0.84f -> ZombieType.GIANT
-                r > 0.70f -> ZombieType.ARMORED
-                r > 0.56f -> ZombieType.EXPLOSIVE
-                r > 0.44f -> ZombieType.HAZARD
-                r > 0.32f -> ZombieType.STRONG
-                r > 0.18f -> ZombieType.BIOME
-                r > 0.08f -> ZombieType.FAST
+                stageNumber >= 4 && r > 0.86f -> ZombieType.GIANT
+                r > 0.74f -> ZombieType.HAZMAT_RUNNER
+                r > 0.62f -> ZombieType.ARMORED
+                r > 0.50f -> ZombieType.EXPLOSIVE
+                r > 0.38f -> ZombieType.HAZARD
+                r > 0.26f -> ZombieType.STRONG
+                r > 0.14f -> ZombieType.BIOME
+                r > 0.06f -> ZombieType.FAST
                 else -> ZombieType.NORMAL
             }
             BiomeFamily.VILLAGE -> when {
@@ -1572,11 +1637,12 @@ class GameSimulation(
             }
             BiomeFamily.RESTRICTED -> when {
                 r > 0.84f -> ZombieType.GIANT
-                r > 0.70f -> ZombieType.MUTANT
-                r > 0.56f -> ZombieType.EXPLOSIVE
-                r > 0.44f -> ZombieType.ARMORED
-                r > 0.32f -> ZombieType.RANGED
-                r > 0.18f -> ZombieType.HAZARD
+                r > 0.70f -> ZombieType.HAZMAT_RUNNER
+                r > 0.58f -> ZombieType.MUTANT
+                r > 0.46f -> ZombieType.EXPLOSIVE
+                r > 0.34f -> ZombieType.ARMORED
+                r > 0.22f -> ZombieType.RANGED
+                r > 0.12f -> ZombieType.HAZARD
                 else -> ZombieType.FAST
             }
             BiomeFamily.SNOW, BiomeFamily.MOUNTAIN -> when {
@@ -1597,12 +1663,13 @@ class GameSimulation(
             }
             BiomeFamily.CITY, BiomeFamily.HIGHWAY -> when {
                 stageNumber >= 6 && r > 0.90f -> ZombieType.GIANT
-                r > 0.78f -> ZombieType.ARMORED
-                r > 0.66f -> ZombieType.EXPLOSIVE
-                r > 0.54f -> ZombieType.RANGED
-                r > 0.42f -> ZombieType.BIOME
-                r > 0.26f -> ZombieType.STRONG
-                r > 0.12f -> ZombieType.FAST
+                stageNumber >= 4 && r > 0.81f -> ZombieType.HAZMAT_RUNNER
+                r > 0.70f -> ZombieType.ARMORED
+                r > 0.58f -> ZombieType.EXPLOSIVE
+                r > 0.46f -> ZombieType.RANGED
+                r > 0.34f -> ZombieType.BIOME
+                r > 0.20f -> ZombieType.STRONG
+                r > 0.10f -> ZombieType.FAST
                 else -> ZombieType.NORMAL
             }
         }
@@ -1616,6 +1683,8 @@ class GameSimulation(
             ZombieType.MUTANT -> listOf(140f, 5.8f, 16f, 1.18f)
             ZombieType.RANGED -> listOf(78f, 3.7f, 11f, 1.04f)
             ZombieType.GIANT -> listOf(260f, 3.0f, 22f, 1.72f)
+            ZombieType.HAZMAT_RUNNER -> listOf(84f, 6.9f, 13f, 1.06f)
+            ZombieType.COLOSSUS_BOSS -> listOf(620f, 3.1f, 34f, 2.25f)
             else -> listOf(64f, 4.0f, 10f, 1.0f)
         }
         val variant = ZombieVariantCatalog.pickForSpawn(type, stageNumber, nextId)
@@ -1768,7 +1837,14 @@ class GameSimulation(
                 treasuresCount = treasuresFound.values.sum(),
                 totalKillsTarget = kills + zombies.size + pendingSpawns,
                 weaponAmmoPairs = ownedWeapons.associateWith { wp -> (magAmmo[wp] ?: 0) to (reserveAmmo[wp] ?: 0) },
-                cameraPitch = cameraPitch
+                cameraPitch = cameraPitch,
+                hunger = vitals.hunger,
+                thirst = vitals.thirst,
+                energy = vitals.energy,
+                foodRations = vitals.foodRations,
+                waterBottles = vitals.waterBottles,
+                activeQuestsCount = activeQuests.size,
+                completedQuestsCount = activeQuests.count { it.completed }
             )
         }
     }

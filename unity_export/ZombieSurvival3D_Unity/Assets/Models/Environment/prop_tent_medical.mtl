@@ -1,0 +1,16 @@
+newmtl Mat_Canvas
+Kd 0.840 0.820 0.760
+Ka 0.168 0.164 0.152
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/tactical_fabric_albedo.png
+map_Bump ../../Textures/PBR/tactical_fabric_normal.png
+
+newmtl Mat_Red
+Kd 0.880 0.140 0.140
+Ka 0.176 0.028 0.028
+Ke 0.200 0.020 0.020
+d 1.0
+illum 2
+

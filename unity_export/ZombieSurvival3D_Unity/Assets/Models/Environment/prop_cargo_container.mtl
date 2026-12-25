@@ -1,0 +1,18 @@
+newmtl Mat_Container
+Kd 0.680 0.220 0.160
+Ka 0.136 0.044 0.032
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/metal_rusted_albedo.png
+map_Bump ../../Textures/PBR/metal_rusted_normal.png
+
+newmtl Mat_Trim
+Kd 0.220 0.240 0.260
+Ka 0.044 0.048 0.052
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+

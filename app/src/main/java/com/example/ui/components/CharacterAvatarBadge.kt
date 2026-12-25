@@ -89,6 +89,11 @@ private fun DrawScope.drawSurvivorBust(preset: CharacterPreset) {
         CharacterPreset.RIMA_WINTER -> Color(0xFFECC9B2)
         CharacterPreset.DANA_SHADOW -> Color(0xFFDFB5A0)
         CharacterPreset.YASMIN_CAPTAIN -> Color(0xFFE2B494)
+        CharacterPreset.BILAL_PILOT -> Color(0xFFD2A180)
+        CharacterPreset.FARAH_BIOCHEM -> Color(0xFFE4BC9F)
+        CharacterPreset.ADEL_BREACHER -> Color(0xFFC48F6C)
+        CharacterPreset.NOUR_SHARPSHOOTER -> Color(0xFFE2B595)
+        CharacterPreset.SAMI_HAZMAT -> Color(0xFFD4A280)
     }
     val skinShade = skin.copy(red = (skin.red * 0.82f), green = (skin.green * 0.80f), blue = (skin.blue * 0.80f))
 
@@ -145,6 +150,11 @@ private fun DrawScope.drawSurvivorBust(preset: CharacterPreset) {
         CharacterPreset.RIMA_WINTER -> Color(0xFFD4E2EE)
         CharacterPreset.DANA_SHADOW -> Color(0xFF22182E)
         CharacterPreset.YASMIN_CAPTAIN -> Color(0xFF7A2632)
+        CharacterPreset.BILAL_PILOT -> Color(0xFF4D6147)
+        CharacterPreset.FARAH_BIOCHEM -> Color(0xFFB3C7D1)
+        CharacterPreset.ADEL_BREACHER -> Color(0xFF2E3338)
+        CharacterPreset.NOUR_SHARPSHOOTER -> Color(0xFF9E8561)
+        CharacterPreset.SAMI_HAZMAT -> Color(0xFFD6B824)
     }
     val shoulders = Path().apply {
         moveTo(cx - shoulderW * 0.5f, h * 1.04f)
@@ -513,4 +523,6 @@ fun zombieAccentColor(type: ZombieType): Color = when (type) {
     ZombieType.RANGED -> Color(0xFF26C6DA)
     ZombieType.GIANT -> Color(0xFFFF8A65)
     ZombieType.BOSS -> Color(0xFFEF5350)
+    ZombieType.HAZMAT_RUNNER -> Color(0xFFCDDC39)
+    ZombieType.COLOSSUS_BOSS -> Color(0xFFD50000)
 }

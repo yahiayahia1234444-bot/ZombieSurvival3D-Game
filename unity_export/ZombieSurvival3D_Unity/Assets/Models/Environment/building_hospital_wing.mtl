@@ -1,0 +1,26 @@
+newmtl Mat_Concrete
+Kd 0.760 0.780 0.760
+Ka 0.152 0.156 0.152
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/concrete_albedo.png
+map_Bump ../../Textures/PBR/concrete_normal.png
+
+newmtl Mat_Glass
+Kd 0.200 0.340 0.440
+Ka 0.040 0.068 0.088
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+
+newmtl Mat_RedCross
+Kd 0.900 0.140 0.140
+Ka 0.180 0.028 0.028
+Ks 0.250 0.250 0.250
+Ke 0.380 0.040 0.040
+d 1.0
+illum 2
+

@@ -7,96 +7,113 @@ endobj
 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
 endobj
 3 0 obj
-<< /Type /Pages /Kids [ 5 0 R 7 0 R ] /Count 2 >>
-endobj
-4 0 obj
-<< /Length 4095 >>
+<< /Length 4014 >>
 stream
 BT
-/F2 18 Tf 1 0 0 1 50 740 Tm (Zombie Survival 3D - Engineering & Verification Report) Tj
-/F2 13 Tf 1 0 0 1 50 704 Tm (1. Executive Summary) Tj
-/F1 10 Tf 1 0 0 1 50 686 Tm (Date \(UTC\): 2026-12-24 17:06:49) Tj
-/F1 10 Tf 1 0 0 1 50 671 Tm (App Name: Zombie Survival 3D \(com.aistudio.zombiesurvival3d.kqzmpw\)) Tj
-/F1 10 Tf 1 0 0 1 50 656 Tm (Original Engine: Native Android \(Kotlin + Jetpack Compose + OpenGL ES 2.0 + Firebase) Tj
-/F1 10 Tf 1 0 0 1 50 641 Tm (Auth/Firestore\) + Node.js WebSocket Server.) Tj
-/F1 10 Tf 1 0 0 1 50 626 Tm (Status: Critical crate/gameplay crash root causes FIXED, purchase persistence) Tj
-/F1 10 Tf 1 0 0 1 50 611 Tm (HARDENED, CrashDiagnostics & zero-permission Photo Picker & Shelter/World Events) Tj
-/F1 10 Tf 1 0 0 1 50 596 Tm (ADDED, Unity migration project PACKAGED, and fresh APK compiled & tested.) Tj
-/F2 13 Tf 1 0 0 1 50 570 Tm (2. Critical Crash Root Causes Found & Fixed) Tj
-/F1 10 Tf 1 0 0 1 50 552 Tm (ROOT CAUSE #1 \(Chest Opening & Gameplay Crash\): GameSimulation.interactNearest\(\)) Tj
-/F1 10 Tf 1 0 0 1 50 537 Tm (removed chests from lootItems on the Compose UI thread while ZombieGlRenderer iterated) Tj
-/F1 10 Tf 1 0 0 1 50 522 Tm (directly over unsynchronized mutable lists \(zombies, remotePlayers, fallenZombies,) Tj
-/F1 10 Tf 1 0 0 1 50 507 Tm (tracers, lootItems, projectiles, effects\) on the GLThread every frame, causing) Tj
-/F1 10 Tf 1 0 0 1 50 492 Tm (ConcurrentModificationException.) Tj
-/F1 10 Tf 1 0 0 1 50 477 Tm (FIX: Added GameSimulation.captureRenderSnapshot\(\) producing immutable thread-safe) Tj
-/F1 10 Tf 1 0 0 1 50 462 Tm (frame copies inside synchronized\(lock\). Updated ZombieGlRenderer to iterate) Tj
-/F1 10 Tf 1 0 0 1 50 447 Tm (exclusively over the snapshot.) Tj
-/F1 10 Tf 1 0 0 1 50 432 Tm (ROOT CAUSE #2 \(Double-Tap Duplicate Chest Opens\): Added AtomicBoolean chestOpening) Tj
-/F1 10 Tf 1 0 0 1 50 417 Tm (lock and openedChestIds set cleared on startSession\(\), preventing duplicate rewards or) Tj
-/F1 10 Tf 1 0 0 1 50 402 Tm (re-entry.) Tj
-/F1 10 Tf 1 0 0 1 50 387 Tm (ROOT CAUSE #3 \(Low-RAM Texture OOM\): Wrapped ProceduralTextures.ensureBuilt\(\) in) Tj
-/F1 10 Tf 1 0 0 1 50 372 Tm (OutOfMemoryError fallback stepping down 1024 -> 512 -> 256 -> 128 px.) Tj
-/F1 10 Tf 1 0 0 1 50 357 Tm (ROOT CAUSE #4 \(No Diagnostics\): Added CrashDiagnostics global uncaught exception) Tj
-/F1 10 Tf 1 0 0 1 50 342 Tm (handler writing timestamp, stage, last action, RAM usage, and stack trace to) Tj
-/F1 10 Tf 1 0 0 1 50 327 Tm (filesDir/crash_logs/latest.log, plus live viewer UI in Settings.) Tj
-/F2 13 Tf 1 0 0 1 50 301 Tm (3. Purchase Persistence & Server Sync) Tj
-/F1 10 Tf 1 0 0 1 50 283 Tm (Hardened server/index.js with atomic .tmp -> rename writes, server-side pricing) Tj
-/F1 10 Tf 1 0 0 1 50 268 Tm (catalog, txId idempotency deduplication, and restore_inventory/sync_inventory) Tj
-/F1 10 Tf 1 0 0 1 50 253 Tm (handlers. Upgraded Android LocalSaveStore to synchronous .commit\(\), PlayerRepository) Tj
-/F1 10 Tf 1 0 0 1 50 238 Tm (NOT_FOUND -> set\(\) fallback, GameViewModel in-flight txId locking, and Shop UI Restore) Tj
-/F1 10 Tf 1 0 0 1 50 223 Tm (Purchases button.) Tj
-/F2 13 Tf 1 0 0 1 50 197 Tm (4. New Features Added) Tj
-/F1 10 Tf 1 0 0 1 50 179 Tm (- Zero-Permission Character Reference Photo Picker) Tj
-/F1 10 Tf 1 0 0 1 50 164 Tm (\(ActivityResultContracts.PickVisualMedia\) in Settings with local downsampled storage) Tj
-/F1 10 Tf 1 0 0 1 50 149 Tm (and honest 2D-only notice.) Tj
-/F1 10 Tf 1 0 0 1 50 134 Tm (- Live Crash Diagnostics & RAM Monitor card in Settings \(View Logs / Clear Logs\).) Tj
-/F1 10 Tf 1 0 0 1 50 119 Tm (- World Events \(6-hour deterministic rotation\), upgradeable Shelter \(Armory, Med Bay,) Tj
-/F1 10 Tf 1 0 0 1 50 104 Tm (Watchtower, Generator persisted in WorldMetaStore\), Rescued Survivors \(6 allies\), and) Tj
-/F1 10 Tf 1 0 0 1 50 89 Tm (Exploration Intel Archive accessible from HomeScreen.) Tj
-/F1 10 Tf 1 0 0 1 50 74 Tm (- Low/Medium/High/Ultra graphics tier ordering fix & richer procedural) Tj
-/F1 8 Tf 1 0 0 1 50 30 Tm (Zombie Survival 3D - Page 1/2) Tj
+/F2 17 Tf 1 0 0 1 48 760 Tm (Zombie Survival 3D - Development & Delivery Report) Tj
+/F1 10 Tf 1 0 0 1 48 736 Tm (Android APK v2.1.0 \(versionCode 2\) | Full Unity Parity | Generated 2026-12-24 19:19 UTC) Tj
+ET
+0.2 0.25 0.35 RG 0.8 w 48 722 m 564 722 l S
+BT
+/F2 12 Tf 1 0 0 1 48 700 Tm (1. Executive Summary) Tj
+/F1 9.5 Tf 1 0 0 1 48 683 Tm (This report documents the upgraded standalone Android APK \(ZombieSurvival3D.apk, v2.1.0\),) Tj
+/F1 9.5 Tf 1 0 0 1 48 669 Tm (bringing full content and system parity from the Unity 2022.3.48f1 LTS export into the) Tj
+/F1 9.5 Tf 1 0 0 1 48 655 Tm (native Kotlin / Jetpack Compose / OpenGL ES 2.0 Android project.) Tj
+/F1 9.5 Tf 1 0 0 1 48 641 Tm (Application ID: com.aistudio.zombiesurvival3d.kqzmpw | Min SDK: 24 \(Android 7.0+\)) Tj
+/F2 12 Tf 1 0 0 1 48 619 Tm (2. Important Honesty & Engine Disclosure) Tj
+/F1 9.5 Tf 1 0 0 1 48 602 Tm (* Engine: ZombieSurvival3D.apk \(v2.1.0\) is compiled natively with Gradle + Kotlin +) Tj
+/F1 9.5 Tf 1 0 0 1 48 588 Tm (  OpenGL ES 2.0. It is NOT compiled by Unity Editor \(Unity Editor, Unity Hub, C# compiler,) Tj
+/F1 9.5 Tf 1 0 0 1 48 574 Tm (  and Unity license are not installed in this build container\).) Tj
+/F1 9.5 Tf 1 0 0 1 48 560 Tm (* Device Testing: No physical Android phone or emulator was used to run interactive) Tj
+/F1 9.5 Tf 1 0 0 1 48 546 Tm (  gameplay testing inside this headless container. Verification used Gradle compilation,) Tj
+/F1 9.5 Tf 1 0 0 1 48 532 Tm (  JVM/Robolectric unit tests, Node.js server tests, and ZIP/APK archive inspection.) Tj
+/F1 9.5 Tf 1 0 0 1 48 518 Tm (* Distribution: No public HTTPS CDN or GitHub Release upload was performed from this) Tj
+/F1 9.5 Tf 1 0 0 1 48 504 Tm (  container \(no upload token\). All deliverables are saved directly in the project root.) Tj
+/F1 9.5 Tf 1 0 0 1 48 490 Tm (* Unity CI: Separately, ZombieSurvival3D_Unity_Project.zip includes ready-to-use) Tj
+/F1 9.5 Tf 1 0 0 1 48 476 Tm (  GitHub Actions GameCI workflows \(.github/workflows/unity-activation.yml and) Tj
+/F1 9.5 Tf 1 0 0 1 48 462 Tm (  unity-android-build.yml\) for cloud Unity APK builds once a Unity license is provided.) Tj
+/F2 12 Tf 1 0 0 1 48 440 Tm (3. Full Unity Parity Feature Inventory \(Verified in Code & Tests\)) Tj
+/F1 9.5 Tf 1 0 0 1 48 423 Tm (- Campaign Stages: 400 playable stages with progression, rewards & persistent save.) Tj
+/F1 9.5 Tf 1 0 0 1 48 409 Tm (- Zones / Biomes: 30 distinct 3D zones across urban, hospital, airport, forest, etc.) Tj
+/F1 9.5 Tf 1 0 0 1 48 395 Tm (- Zombie Roster: 13 archetypes \(incl. HAZMAT_RUNNER & COLOSSUS_BOSS\) and 350 distinct) Tj
+/F1 9.5 Tf 1 0 0 1 48 381 Tm (  variants in ZombieVariantCatalog with unique stats, scales, tints, glows & attachments.) Tj
+/F1 9.5 Tf 1 0 0 1 48 367 Tm (- Weapons: 50 weapons bound to 3D weapon visuals, stats, upgrades & inventory.) Tj
+/F1 9.5 Tf 1 0 0 1 48 353 Tm (- Characters: 20 selectable 3D survivors \(11 male, 9 female\), including newly ported) Tj
+/F1 9.5 Tf 1 0 0 1 48 339 Tm (  BILAL_PILOT, FARAH_BIOCHEM, ADEL_BREACHER, NOUR_SHARPSHOOTER, and SAMI_HAZMAT.) Tj
+/F1 9.5 Tf 1 0 0 1 48 325 Tm (- Graphics Tiers: 4 working tiers \(SMOOTH / STANDARD / HIGH / ULTRA\).) Tj
+/F1 9.5 Tf 1 0 0 1 48 311 Tm (- Survival Vitals: SurvivalVitalsState \(hunger, thirst, energy, stamina, food, water\).) Tj
+/F1 9.5 Tf 1 0 0 1 48 297 Tm (- Quests: StageQuestCatalog \(Main & Side quests in AR/EN/FR with anti-replay locks\).) Tj
+/F1 9.5 Tf 1 0 0 1 48 283 Tm (- Economy & World: Shop, Crafting, Equipment, Shelter, World Events, Bosses & Save.) Tj
+/F1 9.5 Tf 1 0 0 1 48 269 Tm (- Multiplayer Server: Node.js WebSocket server \(Co-op, Squad 4, PvP 4v4, Friends,) Tj
+/F1 9.5 Tf 1 0 0 1 48 255 Tm (  Matchmaking, Auth/Facebook verification, durable purchases & replay protection\).) Tj
+/F1 9.5 Tf 1 0 0 1 48 241 Tm (- Bundled 3D Assets Inside APK: 21 binary glTF 2.0 \(.glb\) models in assets/models/) Tj
+/F1 9.5 Tf 1 0 0 1 48 227 Tm (  and 26 PBR textures \(.png, Albedo + Normal\) in assets/textures/pbr/.) Tj
+ET
+endstream
+endobj
+4 0 obj
+<< /Length 4007 >>
+stream
+BT
+/F2 12 Tf 1 0 0 1 48 752 Tm (4. Verification & Automated Test Results \(Actually Executed\)) Tj
+/F1 9.5 Tf 1 0 0 1 48 735 Tm (A. Android Gradle Build & Test Suite:) Tj
+/F1 9.5 Tf 1 0 0 1 48 721 Tm (   Command: ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon) Tj
+/F1 9.5 Tf 1 0 0 1 48 707 Tm (   Result : BUILD SUCCESSFUL \(exit code 0\)) Tj
+/F1 9.5 Tf 1 0 0 1 48 693 Tm (   - ExampleRobolectricTest : 9 tests, 0 failures, 0 errors, 0 skipped) Tj
+/F1 9.5 Tf 1 0 0 1 48 679 Tm (   - ExampleUnitTest        : 1 test,  0 failures, 0 errors, 0 skipped) Tj
+/F1 9.5 Tf 1 0 0 1 48 665 Tm (   - GameSystemsUnitTest    : 50 tests, 0 failures, 0 errors, 0 skipped) Tj
+/F1 9.5 Tf 1 0 0 1 48 651 Tm (   - TOTAL                  : 60 / 60 PASS \(0 failures\)) Tj
+/F1 9.5 Tf 1 0 0 1 48 637 Tm (   Highlights verified by unit tests:) Tj
+/F1 9.5 Tf 1 0 0 1 48 623 Tm (   * 20 characters \(11 male / 9 female\) with 3D meshes and human portraits) Tj
+/F1 9.5 Tf 1 0 0 1 48 609 Tm (   * 13 zombie archetypes and 350 variants with distinct stats and 3D meshes) Tj
+/F1 9.5 Tf 1 0 0 1 48 595 Tm (   * 30 zones, 400 campaign stages, 50 weapons, 4 graphics tiers) Tj
+/F1 9.5 Tf 1 0 0 1 48 581 Tm (   * SurvivalVitalsState, StageQuestCatalog anti-replay, and all 21 .glb asset paths) Tj
+/F1 9.5 Tf 1 0 0 1 48 567 Tm () Tj
+/F1 9.5 Tf 1 0 0 1 48 553 Tm (B. APK Asset & Archive Verification:) Tj
+/F1 9.5 Tf 1 0 0 1 48 539 Tm (   - app/build/outputs/apk/debug/output-metadata.json: v2.1.0 \(versionCode 2\)) Tj
+/F1 9.5 Tf 1 0 0 1 48 525 Tm (   - assets/models/*.glb inside APK       : 21 files verified) Tj
+/F1 9.5 Tf 1 0 0 1 48 511 Tm (   - assets/textures/pbr/*.png inside APK : 26 files verified) Tj
+/F1 9.5 Tf 1 0 0 1 48 497 Tm (   - unzip -tq ZombieSurvival3D.apk       : No errors detected) Tj
+/F1 9.5 Tf 1 0 0 1 48 483 Tm () Tj
+/F1 9.5 Tf 1 0 0 1 48 469 Tm (C. Node.js Multiplayer Server Test Suite:) Tj
+/F1 9.5 Tf 1 0 0 1 48 455 Tm (   Command: npm --prefix server test) Tj
+/F1 9.5 Tf 1 0 0 1 48 441 Tm (   Result : 7 / 7 PASS, 0 FAIL \(398.1 ms\)) Tj
+/F1 9.5 Tf 1 0 0 1 48 427 Tm (   Covers auth/economy/replay rule, Facebook token verification, friend presence,) Tj
+/F1 9.5 Tf 1 0 0 1 48 413 Tm (   4-player squad lobby, 4v4 PvP 8-player balancing, security pages, and durable txId.) Tj
+/F2 12 Tf 1 0 0 1 48 391 Tm (5. Final Root Deliverable Files & SHA-256 Checksums) Tj
+/F1 9.5 Tf 1 0 0 1 48 374 Tm (1\) ZombieSurvival3D.apk \(Upgraded Native Android APK v2.1.0\)) Tj
+/F1 9.5 Tf 1 0 0 1 48 360 Tm (   Size   : 35,708,133 bytes \(34.05 MB\)) Tj
+/F1 9.5 Tf 1 0 0 1 48 346 Tm (   SHA-256: 65b6639d3873ed64368ffd6af14251a7d53a46b75fddae24d0f036734314687d) Tj
+/F1 9.5 Tf 1 0 0 1 48 332 Tm () Tj
+/F1 9.5 Tf 1 0 0 1 48 318 Tm (2\) ZombieSurvival3D_Android_Source.zip \(Clean Android + Server Source, 185 files\)) Tj
+/F1 9.5 Tf 1 0 0 1 48 304 Tm (   Size   : 6,996,997 bytes \(6.67 MB\)) Tj
+/F1 9.5 Tf 1 0 0 1 48 290 Tm (   SHA-256: 68946ef24d11d1540c08a352a52e3117b6fe2213d6db155b06719007132ce4f0) Tj
+/F1 9.5 Tf 1 0 0 1 48 276 Tm () Tj
+/F1 9.5 Tf 1 0 0 1 48 262 Tm (3\) ZombieSurvival3D_Unity_Project.zip \(Unity 2022.3.48f1 LTS Export, 218 files\)) Tj
+/F1 9.5 Tf 1 0 0 1 48 248 Tm (   Size   : 6,685,989 bytes \(6.38 MB\)) Tj
+/F1 9.5 Tf 1 0 0 1 48 234 Tm (   SHA-256: cbf037a9222b45c58450ba8c6757ebbaa84e052a108000a427636663f9735b34) Tj
+/F1 9.5 Tf 1 0 0 1 48 220 Tm () Tj
+/F1 9.5 Tf 1 0 0 1 48 206 Tm (4\) Development_Report.pdf \(This report\)) Tj
+/F1 9.5 Tf 1 0 0 1 48 192 Tm () Tj
+/F2 12 Tf 1 0 0 1 48 170 Tm (6. Notes for Next Steps) Tj
+/F1 9.5 Tf 1 0 0 1 48 153 Tm (- Install ZombieSurvival3D.apk on an Android 7.0+ device to test live touch controls,) Tj
+/F1 9.5 Tf 1 0 0 1 48 139 Tm (  OpenGL rendering performance across the 4 graphics tiers, audio, and online play.) Tj
+/F1 9.5 Tf 1 0 0 1 48 125 Tm (- To generate a Unity-compiled APK instead, upload ZombieSurvival3D_Unity_Project.zip) Tj
+/F1 9.5 Tf 1 0 0 1 48 111 Tm (  to GitHub, add UNITY_LICENSE secrets, and trigger unity-android-build.yml.) Tj
 ET
 endstream
 endobj
 5 0 obj
-<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> /Contents 4 0 R >>
+<< /Type /Page /Parent 7 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> /Contents 3 0 R >>
 endobj
 6 0 obj
-<< /Length 2037 >>
-stream
-BT
-/F1 10 Tf 1 0 0 1 50 740 Tm (textures/landmarks across showcase biomes.) Tj
-/F2 13 Tf 1 0 0 1 50 714 Tm (5. Automated Test Results) Tj
-/F1 10 Tf 1 0 0 1 50 696 Tm (- Node.js Server Tests \(npm --prefix server test\): 7 / 7 PASS \(0 FAIL, 473 ms\).) Tj
-/F1 10 Tf 1 0 0 1 50 681 Tm (- Android Unit & Robolectric Tests \(./gradlew :app:testDebugUnitTest\): 59 / 59 PASS \(0) Tj
-/F1 10 Tf 1 0 0 1 50 666 Tm (FAIL, 0 ERR\).) Tj
-/F1 10 Tf 1 0 0 1 50 651 Tm (- Android Build \(./gradlew :app:assembleDebug\): BUILD SUCCESSFUL.) Tj
-/F2 13 Tf 1 0 0 1 50 625 Tm (6. Honest Limitations & Uncompleted Items) Tj
-/F1 10 Tf 1 0 0 1 50 607 Tm (- No Unity Editor or Blender in this container: Unity project .meta files and Play) Tj
-/F1 10 Tf 1 0 0 1 50 592 Tm (Mode could not be executed here.) Tj
-/F1 10 Tf 1 0 0 1 50 577 Tm (- No rigged FBX/GLB humanoid 3D models exist inside the original Kotlin procedural) Tj
-/F1 10 Tf 1 0 0 1 50 562 Tm (engine.) Tj
-/F1 10 Tf 1 0 0 1 50 547 Tm (- APK is signed with the development Debug keystore \(no Release upload keystore) Tj
-/F1 10 Tf 1 0 0 1 50 532 Tm (present\).) Tj
-/F1 10 Tf 1 0 0 1 50 517 Tm (- No physical Android phone/emulator FPS benchmark was executed in this headless) Tj
-/F1 10 Tf 1 0 0 1 50 502 Tm (container.) Tj
-/F1 10 Tf 1 0 0 1 50 487 Tm (- Direct push to GitHub requires user credentials/AI Studio GitHub panel.) Tj
-/F1 10 Tf 1 0 0 1 50 472 Tm (- Production Facebook OAuth requires valid Meta App ID & App Secret configured) Tj
-/F1 10 Tf 1 0 0 1 50 457 Tm (server-side.) Tj
-/F2 13 Tf 1 0 0 1 50 431 Tm (7. Final Deliverable Sizes) Tj
-/F1 10 Tf 1 0 0 1 50 413 Tm (- ZombieSurvival3D.apk: 34,996,846 bytes \(33.38 MB\)) Tj
-/F1 10 Tf 1 0 0 1 50 398 Tm (- ZombieSurvival3D_Source.zip: 6,324,034 bytes \(6.03 MB\)) Tj
-/F1 10 Tf 1 0 0 1 50 383 Tm (- ZombieSurvival3D_Unity_Project.zip: 5,677,489 bytes \(5.41 MB\)) Tj
-/F1 10 Tf 1 0 0 1 50 368 Tm (- Unity_Project_Guide.pdf & Development_Report.pdf generated at repository root.) Tj
-/F1 8 Tf 1 0 0 1 50 30 Tm (Zombie Survival 3D - Page 2/2) Tj
-ET
-endstream
+<< /Type /Page /Parent 7 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> /Contents 4 0 R >>
 endobj
 7 0 obj
-<< /Type /Page /Parent 3 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 1 0 R /F2 2 0 R >> >> /Contents 6 0 R >>
+<< /Type /Pages /Kids [5 0 R 6 0 R] /Count 2 >>
 endobj
 8 0 obj
-<< /Type /Catalog /Pages 3 0 R >>
+<< /Type /Catalog /Pages 7 0 R >>
 endobj
 xref
 0 9
@@ -104,13 +121,13 @@ xref
 0000000015 00000 n 
 0000000085 00000 n 
 0000000160 00000 n 
-0000000225 00000 n 
-0000004372 00000 n 
-0000004508 00000 n 
-0000006597 00000 n 
-0000006733 00000 n 
+0000004226 00000 n 
+0000008285 00000 n 
+0000008421 00000 n 
+0000008557 00000 n 
+0000008620 00000 n 
 trailer
 << /Size 9 /Root 8 0 R >>
 startxref
-6782
+8669
 %%EOF

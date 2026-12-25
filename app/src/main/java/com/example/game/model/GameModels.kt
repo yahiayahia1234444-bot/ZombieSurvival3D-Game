@@ -45,7 +45,12 @@ enum class CharacterPreset(
     AMIRA_SCIENTIST(SurvivorGender.GIRL, "أميرة", "Amira", "باحثة فيروسات", "Bio Scientist", false, 0xFF287D7B),
     RIMA_WINTER(SurvivorGender.GIRL, "ريما", "Rima", "قناصة الجليد", "Arctic Ranger", true, 0xFF6A8FA8),
     DANA_SHADOW(SurvivorGender.GIRL, "دانا", "Dana", "متسللة الظل", "Shadow Stealth", true, 0xFF36244A),
-    YASMIN_CAPTAIN(SurvivorGender.GIRL, "ياسمين", "Yasmin", "قائدة النخبة", "Elite Captain", true, 0xFF7A2632);
+    YASMIN_CAPTAIN(SurvivorGender.GIRL, "ياسمين", "Yasmin", "قائدة النخبة", "Elite Captain", true, 0xFF7A2632),
+    BILAL_PILOT(SurvivorGender.BOY, "بلال", "Bilal", "طيار المطار", "Airfield Pilot", true, 0xFF4D6147),
+    FARAH_BIOCHEM(SurvivorGender.GIRL, "فرح", "Farah", "خبيرة مختبر", "Lab Specialist", false, 0xFFB3C7D1),
+    ADEL_BREACHER(SurvivorGender.BOY, "عادل", "Adel", "مقتحم ثقيل", "Heavy Breacher", true, 0xFF2E3338),
+    NOUR_SHARPSHOOTER(SurvivorGender.GIRL, "نور", "Nour", "قناصة استطلاع", "Recon Marksman", true, 0xFF9E8561),
+    SAMI_HAZMAT(SurvivorGender.BOY, "سامي", "Sami", "وحدة العزل", "Quarantine Unit", true, 0xFFD6B824);
 
     fun label(lang: AppLanguage): String = if (lang == AppLanguage.AR) nameAr else nameEn
     fun role(lang: AppLanguage): String = if (lang == AppLanguage.AR) roleAr else roleEn
@@ -921,7 +926,9 @@ enum class ZombieType(val nameAr: String, val nameEn: String) {
     HAZARD("زومبي كيميائي", "Hazard"),
     EXPLOSIVE("زومبي متفجر", "Boomer"),
     GIANT("زومبي عملاق", "Titan"),
-    BOSS("زعيم", "Boss");
+    BOSS("زعيم", "Boss"),
+    HAZMAT_RUNNER("عدّاء كيميائي", "Hazmat Runner"),
+    COLOSSUS_BOSS("عملاق الجحيم", "Colossus Boss");
 
     fun label(lang: AppLanguage): String = if (lang == AppLanguage.AR) nameAr else nameEn
 }

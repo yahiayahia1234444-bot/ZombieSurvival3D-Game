@@ -1,0 +1,30 @@
+newmtl Mat_Skin
+Kd 0.820 0.640 0.520
+Ka 0.164 0.128 0.104
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+
+newmtl Mat_Suit
+Kd 0.620 0.480 0.300
+Ka 0.124 0.096 0.060
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/tactical_fabric_albedo.png
+map_Bump ../../Textures/PBR/tactical_fabric_normal.png
+
+newmtl Mat_Gear
+Kd 0.340 0.240 0.160
+Ka 0.068 0.048 0.032
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+
+newmtl Mat_Red
+Kd 0.880 0.140 0.140
+Ka 0.176 0.028 0.028
+Ke 0.250 0.020 0.020
+d 1.0
+illum 2
+

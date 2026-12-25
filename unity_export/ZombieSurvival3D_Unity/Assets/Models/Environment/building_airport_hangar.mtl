@@ -1,0 +1,27 @@
+newmtl Mat_Steel
+Kd 0.400 0.440 0.480
+Ka 0.080 0.088 0.096
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/metal_rusted_albedo.png
+map_Bump ../../Textures/PBR/metal_rusted_normal.png
+
+newmtl Mat_Hazard
+Kd 0.860 0.660 0.120
+Ka 0.172 0.132 0.024
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/industrial_hazard_albedo.png
+map_Bump ../../Textures/PBR/industrial_hazard_normal.png
+
+newmtl Mat_Floor
+Kd 0.240 0.260 0.280
+Ka 0.048 0.052 0.056
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/airport_tarmac_albedo.png
+map_Bump ../../Textures/PBR/airport_tarmac_normal.png
+

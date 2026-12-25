@@ -481,6 +481,10 @@ test("durable purchases persist across server restart and deduplicate repeated t
   const app1 = createServerApp({ persist: true, dataDir: tmpDir, tickIntervalMs: 120 });
   await new Promise((resolve) => app1.httpServer.listen(0, "127.0.0.1", resolve));
   const ws1 = new WebSocket(`ws://127.0.0.1:${app1.httpServer.address().port}`);
+  t.after(async () => {
+    try { ws1.terminate(); } catch {}
+    try { app1.httpServer.closeAllConnections?.(); await app1.close(); } catch {}
+  });
   await new Promise((r) => ws1.once("open", r));
 
   const auth1P = waitForMsg(ws1, (m) => m.type === "auth_ok");

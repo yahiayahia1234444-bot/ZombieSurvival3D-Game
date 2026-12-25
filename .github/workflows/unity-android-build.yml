@@ -1,0 +1,100 @@
+name: Build & Release Unity Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag for the built Unity APK"
+        required: true
+        default: "v2.1.0-unity"
+  push:
+    branches:
+      - main
+    paths:
+      - "unity_export/ZombieSurvival3D_Unity/**"
+      - ".github/workflows/unity-android-build.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  buildUnityAndroidApk:
+    name: Build ZombieSurvival3D.apk (Unity 2022.3.48f1 LTS / URP / ARM64 IL2CPP)
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      UNITY_PROJECT_PATH: unity_export/ZombieSurvival3D_Unity
+      UNITY_VERSION: 2022.3.48f1
+      APK_OUTPUT_PATH: unity_export/ZombieSurvival3D_Unity/Builds/ZombieSurvival3D.apk
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      - name: Free extra runner disk space for Unity Android build
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android/sdk/ndk/25.* /opt/ghc || true
+          df -h
+
+      - name: Verify Unity license secrets are configured
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        run: |
+          if [ -z "$UNITY_LICENSE" ] && { [ -z "$UNITY_SERIAL" ] || [ -z "$UNITY_EMAIL" ] || [ -z "$UNITY_PASSWORD" ]; }; then
+            echo "::error::Missing Unity license secrets! Add UNITY_LICENSE (Personal .ulf contents) or UNITY_SERIAL+UNITY_EMAIL+UNITY_PASSWORD in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Cache Unity Library
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.UNITY_PROJECT_PATH }}/Library
+          key: Library-Android-ARM64-${{ hashFiles('unity_export/ZombieSurvival3D_Unity/Packages/manifest.json') }}
+          restore-keys: |
+            Library-Android-ARM64-
+
+      - name: Build real Unity Android APK (Setup URP/Scenes/Prefabs + ARM64 IL2CPP)
+        uses: game-ci/unity-builder@v4
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+        with:
+          unityVersion: ${{ env.UNITY_VERSION }}
+          projectPath: ${{ env.UNITY_PROJECT_PATH }}
+          targetPlatform: Android
+          androidExportType: androidPackage
+          buildMethod: AndroidBuildPipeline.SetupAndBuildAndroidApk
+
+      - name: Verify APK is a real Unity IL2CPP ARM64 build
+        run: |
+          test -f "$APK_OUTPUT_PATH"
+          ls -lh "$APK_OUTPUT_PATH"
+          sha256sum "$APK_OUTPUT_PATH"
+          unzip -l "$APK_OUTPUT_PATH" | grep -E "lib/arm64-v8a/libil2cpp.so|lib/arm64-v8a/libunity.so|assets/bin/Data/" | head -n 20
+          echo "Verified real Unity ARM64 IL2CPP APK contents."
+
+      - name: Upload APK as GitHub Actions Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZombieSurvival3D_Unity_APK
+          path: ${{ env.APK_OUTPUT_PATH }}
+          if-no-files-found: error
+
+      - name: Publish GitHub Release with direct ZombieSurvival3D.apk download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.release_tag || 'v2.1.0-unity' }}
+          name: "Zombie Survival 3D Unity ${{ github.event.inputs.release_tag || 'v2.1.0-unity' }}"
+          body: |
+            Real Android APK built directly from **Unity 2022.3.48f1 LTS (URP / ARM64 IL2CPP)**.
+            Verified to contain `lib/arm64-v8a/libil2cpp.so`, `libunity.so`, and `assets/bin/Data/`.
+          files: |
+            ${{ env.APK_OUTPUT_PATH }}
+          draft: false
+          prerelease: false

@@ -1,33 +1,40 @@
+using System.IO;
 using UnityEditor;
 using UnityEngine;
 using ZombieSurvival3D.Core;
 
 public class CharacterEditorWindow : EditorWindow
 {
-    private CharacterPresetData _draft = new CharacterPresetData();
+    private System.Collections.Generic.List<CharacterPresetData> _presets;
+    private int _selected;
 
     [MenuItem("Window/Zombie Survival/Character Editor")]
     public static void ShowWindow() => GetWindow<CharacterEditorWindow>("Character Editor");
 
     private void OnGUI()
     {
-        GUILayout.Label("Visual Survivor Character Editor", EditorStyles.boldLabel);
-        _draft.id = EditorGUILayout.TextField("Character ID", _draft.id);
-        _draft.displayNameEn = EditorGUILayout.TextField("Name (EN)", _draft.displayNameEn);
-        _draft.displayNameAr = EditorGUILayout.TextField("Name (AR)", _draft.displayNameAr);
-        _draft.isFemale = EditorGUILayout.Toggle("Female Model", _draft.isFemale);
-        _draft.baseSpeed = EditorGUILayout.Slider("Move Speed", _draft.baseSpeed, 4f, 10f);
-        _draft.bonusHp = EditorGUILayout.Slider("Bonus HP", _draft.bonusHp, 0f, 100f);
-        _draft.jacketTint = EditorGUILayout.ColorField("Outfit Tint", _draft.jacketTint);
-        _draft.characterPrefab = (GameObject)EditorGUILayout.ObjectField("3D Model / Prefab (FBX/GLB)", _draft.characterPrefab, typeof(GameObject), false);
-        _draft.portraitSprite = (Sprite)EditorGUILayout.ObjectField("Portrait Sprite (2D)", _draft.portraitSprite, typeof(Sprite), false);
+        if (_presets == null) _presets = CharacterCatalog.BuildAll20();
+        GUILayout.Label($"Survivor Editor ({_presets.Count} characters: 15 original + 5 new)", EditorStyles.boldLabel);
+        _selected = EditorGUILayout.IntSlider("Character", _selected, 0, _presets.Count - 1);
+        var c = _presets[_selected];
+        c.id = EditorGUILayout.TextField("ID", c.id);
+        c.displayNameEn = EditorGUILayout.TextField("Name (EN)", c.displayNameEn);
+        c.displayNameAr = EditorGUILayout.TextField("Name (AR)", c.displayNameAr);
+        c.roleEn = EditorGUILayout.TextField("Role", c.roleEn);
+        c.isFemale = EditorGUILayout.Toggle("Female", c.isFemale);
+        c.baseSpeed = EditorGUILayout.Slider("Move Speed", c.baseSpeed, 4f, 10f);
+        c.bonusHp = EditorGUILayout.Slider("Bonus HP", c.bonusHp, 0f, 100f);
+        c.jacketTint = EditorGUILayout.ColorField("Outfit Tint", c.jacketTint);
+        c.modelAssetPath = EditorGUILayout.TextField("Model Path", c.modelAssetPath);
+        c.characterPrefab = (GameObject)EditorGUILayout.ObjectField("Override Prefab", c.characterPrefab, typeof(GameObject), false);
+        c.portraitSprite = (Sprite)EditorGUILayout.ObjectField("Portrait (2D)", c.portraitSprite, typeof(Sprite), false);
 
-        if (GUILayout.Button("Save Character JSON to Assets/Settings"))
+        if (GUILayout.Button("Save Preset JSON"))
         {
-            string path = $"Assets/Settings/char_{_draft.id}.json";
-            System.IO.File.WriteAllText(path, JsonUtility.ToJson(_draft, true));
+            Directory.CreateDirectory("Assets/Settings");
+            string safeId = string.Join("_", c.id.Split(Path.GetInvalidFileNameChars()));
+            File.WriteAllText($"Assets/Settings/char_{safeId}.json", JsonUtility.ToJson(c, true));
             AssetDatabase.Refresh();
-            Debug.Log("Saved character preset: " + path);
         }
     }
 }

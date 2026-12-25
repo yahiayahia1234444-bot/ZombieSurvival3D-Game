@@ -1,0 +1,23 @@
+newmtl Mat_Shell
+Kd 0.240 0.180 0.200
+Ka 0.048 0.036 0.040
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/metal_rusted_albedo.png
+map_Bump ../../Textures/PBR/metal_rusted_normal.png
+
+newmtl Mat_Skin
+Kd 0.420 0.260 0.240
+Ka 0.084 0.052 0.048
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+
+newmtl Mat_Core
+Kd 1.000 0.220 0.100
+Ka 0.200 0.044 0.020
+Ke 1.000 0.180 0.060
+d 1.0
+illum 2
+

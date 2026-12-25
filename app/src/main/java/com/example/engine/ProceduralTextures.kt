@@ -1,21 +1,34 @@
 package com.example.engine
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.opengl.GLES20
 import android.opengl.GLUtils
 import com.example.data.CrashDiagnostics
+import com.example.game.model.BiomeFamily
+import com.example.game.model.ZoneId
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Generates crisp procedural OpenGL ES 2.0 textures directly on device at the active
- * GraphicsTier's resolution (64 / 128 / 256 / 512 px) with optional mipmaps.
- * Zero network downloads and automatic VRAM cleanup when switching tiers.
+ * Loads all 26 bundled PBR PNG textures (13 Albedo + 13 Normal maps) from
+ * `app/src/main/assets/textures/pbr/` scaled to the active GraphicsTier resolution,
+ * with automatic mipmaps and safe procedural fallback if any texture fails to decode.
  */
+data class PbrTexPair(
+    val albedo: Int,
+    val normal: Int
+)
+
 class ProceduralTextures {
     var whiteTex: Int = 0
+    var flatNormalTex: Int = 0
+    var shadowTex: Int = 0
+
+    // Active default aliases (kept for compatibility across renderer passes)
     var groundTex: Int = 0
     var roadTex: Int = 0
     var concreteTex: Int = 0
@@ -23,11 +36,15 @@ class ProceduralTextures {
     var barkTex: Int = 0
     var foliageTex: Int = 0
     var fabricTex: Int = 0
-    var shadowTex: Int = 0
+
+    private val pbrPairs = mutableMapOf<String, PbrTexPair>()
+    private val allLoadedIds = mutableListOf<Int>()
     private var builtSize: Int = -1
     private var builtMip: Boolean = false
 
-    fun ensureBuilt(size: Int, useMipmaps: Boolean) {
+    val loadedPbrTextureCount: Int get() = pbrPairs.size * 2
+
+    fun ensureBuilt(size: Int, useMipmaps: Boolean, context: Context? = null) {
         val requested = size.coerceIn(128, 1024)
         if (builtSize == requested && builtMip == useMipmaps && groundTex != 0) return
         val candidates = listOf(requested, 512, 256, 128).filter { it <= requested }.distinct()
@@ -35,15 +52,32 @@ class ProceduralTextures {
             try {
                 release()
                 val mip = useMipmaps && candidate >= 256
-                whiteTex = uploadBitmap(createSolidWhite(), false)
+                whiteTex = uploadBitmap(createSolidColor(Color.WHITE), false)
+                flatNormalTex = uploadBitmap(createSolidColor(Color.rgb(128, 128, 255)), false)
                 shadowTex = uploadBitmap(createSoftShadowBitmap(candidate.coerceAtMost(256)), false, clampEdge = true)
-                groundTex = uploadBitmap(createGroundBitmap(candidate), mip)
-                roadTex = uploadBitmap(createAsphaltBitmap(candidate), mip)
-                concreteTex = uploadBitmap(createConcreteBitmap(candidate), mip)
-                metalTex = uploadBitmap(createMetalBitmap(candidate), mip)
-                barkTex = uploadBitmap(createBarkBitmap(candidate), mip)
-                foliageTex = uploadBitmap(createFoliageBitmap(candidate), mip)
-                fabricTex = uploadBitmap(createFabricBitmap(candidate.coerceAtMost(512)), mip)
+
+                if (context != null) {
+                    for (name in PBR_MATERIAL_NAMES) {
+                        val albedoId = loadAssetPng(context, "textures/pbr/${name}_albedo.png", candidate, mip)
+                        val normalId = loadAssetPng(context, "textures/pbr/${name}_normal.png", candidate, mip)
+                        if (albedoId != 0 && normalId != 0) {
+                            pbrPairs[name] = PbrTexPair(albedoId, normalId)
+                        } else {
+                            val fbA = if (albedoId != 0) albedoId else uploadBitmap(createProceduralFallback(name, candidate), mip)
+                            val fbN = if (normalId != 0) normalId else flatNormalTex
+                            pbrPairs[name] = PbrTexPair(fbA, fbN)
+                        }
+                    }
+                }
+
+                groundTex = pbrPairs["asphalt"]?.albedo ?: uploadBitmap(createGroundBitmap(candidate), mip)
+                roadTex = pbrPairs["airport_tarmac"]?.albedo ?: uploadBitmap(createAsphaltBitmap(candidate), mip)
+                concreteTex = pbrPairs["concrete"]?.albedo ?: uploadBitmap(createConcreteBitmap(candidate), mip)
+                metalTex = pbrPairs["metal_rusted"]?.albedo ?: uploadBitmap(createMetalBitmap(candidate), mip)
+                barkTex = pbrPairs["bark"]?.albedo ?: uploadBitmap(createBarkBitmap(candidate), mip)
+                foliageTex = pbrPairs["foliage"]?.albedo ?: uploadBitmap(createFoliageBitmap(candidate), mip)
+                fabricTex = pbrPairs["tactical_fabric"]?.albedo ?: uploadBitmap(createFabricBitmap(candidate.coerceAtMost(512)), mip)
+
                 builtSize = requested
                 builtMip = useMipmaps
                 return
@@ -58,14 +92,74 @@ class ProceduralTextures {
         }
     }
 
+    fun pair(materialName: String): PbrTexPair {
+        pbrPairs[materialName]?.let { return it }
+        val fallbackAlbedo = when (materialName) {
+            "bark" -> barkTex
+            "foliage", "forest_moss" -> foliageTex
+            "metal_rusted", "industrial_hazard" -> metalTex
+            "tactical_fabric" -> fabricTex
+            "airport_tarmac", "asphalt" -> roadTex
+            "concrete", "hospital_tile", "wood_crate" -> concreteTex
+            else -> groundTex
+        }
+        return PbrTexPair(if (fallbackAlbedo != 0) fallbackAlbedo else whiteTex, flatNormalTex)
+    }
+
+    fun groundPairForZone(zone: ZoneId): PbrTexPair = when (zone.biomeFamily) {
+        BiomeFamily.FOREST, BiomeFamily.VILLAGE -> pair("forest_moss")
+        BiomeFamily.DESERT, BiomeFamily.COAST -> pair("desert_sand")
+        BiomeFamily.SNOW, BiomeFamily.MOUNTAIN -> pair("snow")
+        BiomeFamily.HOSPITAL, BiomeFamily.LAB -> pair("hospital_tile")
+        BiomeFamily.INDUSTRIAL, BiomeFamily.RESTRICTED -> pair("industrial_hazard")
+        BiomeFamily.MILITARY -> pair("airport_tarmac")
+        BiomeFamily.CITY, BiomeFamily.HIGHWAY -> pair("asphalt")
+    }
+
+    fun roadPairForZone(zone: ZoneId): PbrTexPair = when (zone.biomeFamily) {
+        BiomeFamily.MILITARY, BiomeFamily.INDUSTRIAL -> pair("airport_tarmac")
+        BiomeFamily.DESERT, BiomeFamily.COAST -> pair("desert_sand")
+        BiomeFamily.SNOW, BiomeFamily.MOUNTAIN -> pair("snow")
+        BiomeFamily.HOSPITAL, BiomeFamily.LAB -> pair("concrete")
+        else -> pair("asphalt")
+    }
+
+    fun concretePairForZone(zone: ZoneId): PbrTexPair = when (zone.biomeFamily) {
+        BiomeFamily.HOSPITAL, BiomeFamily.LAB -> pair("hospital_tile")
+        BiomeFamily.VILLAGE -> pair("wood_crate")
+        BiomeFamily.INDUSTRIAL, BiomeFamily.RESTRICTED -> pair("industrial_hazard")
+        else -> pair("concrete")
+    }
+
     fun release() {
-        val ids = intArrayOf(whiteTex, groundTex, roadTex, concreteTex, metalTex, barkTex, foliageTex, fabricTex, shadowTex)
-        ids.forEach { id ->
+        val unique = allLoadedIds.distinct()
+        unique.forEach { id ->
             if (id != 0) GLES20.glDeleteTextures(1, intArrayOf(id), 0)
         }
-        whiteTex = 0; groundTex = 0; roadTex = 0; concreteTex = 0
-        metalTex = 0; barkTex = 0; foliageTex = 0; fabricTex = 0; shadowTex = 0
+        allLoadedIds.clear()
+        pbrPairs.clear()
+        whiteTex = 0; flatNormalTex = 0; shadowTex = 0
+        groundTex = 0; roadTex = 0; concreteTex = 0
+        metalTex = 0; barkTex = 0; foliageTex = 0; fabricTex = 0
         builtSize = -1
+    }
+
+    private fun loadAssetPng(context: Context, assetPath: String, targetSize: Int, mipmap: Boolean): Int {
+        return try {
+            val raw = context.assets.open(assetPath).use { it.readBytes() }
+            val decoded = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return 0
+            val bmp = if (decoded.width > targetSize || decoded.height > targetSize) {
+                Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true).also {
+                    if (it !== decoded) decoded.recycle()
+                }
+            } else {
+                decoded
+            }
+            uploadBitmap(bmp, mipmap)
+        } catch (t: Throwable) {
+            CrashDiagnostics.recordError("PBR_TEX_LOAD", t, assetPath)
+            0
+        }
     }
 
     private fun uploadBitmap(bmp: Bitmap, mipmap: Boolean, clampEdge: Boolean = false): Int {
@@ -88,7 +182,18 @@ class ProceduralTextures {
             GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
         }
         bmp.recycle()
+        if (id != 0) allLoadedIds.add(id)
         return id
+    }
+
+    private fun createProceduralFallback(name: String, size: Int): Bitmap = when (name) {
+        "asphalt", "airport_tarmac" -> createAsphaltBitmap(size)
+        "concrete", "hospital_tile", "wood_crate" -> createConcreteBitmap(size)
+        "metal_rusted", "industrial_hazard" -> createMetalBitmap(size)
+        "bark" -> createBarkBitmap(size)
+        "foliage", "forest_moss" -> createFoliageBitmap(size)
+        "tactical_fabric" -> createFabricBitmap(size.coerceAtMost(512))
+        else -> createGroundBitmap(size)
     }
 
     private fun hash2(x: Int, y: Int, seed: Int): Float {
@@ -98,14 +203,10 @@ class ProceduralTextures {
     }
 
     private fun valueNoise(u: Float, v: Float, period: Int, seed: Int): Float {
-        val x = u * period
-        val y = v * period
-        val x0 = x.toInt()
-        val y0 = y.toInt()
-        val fx = x - x0
-        val fy = y - y0
-        val sx = fx * fx * (3f - 2f * fx)
-        val sy = fy * fy * (3f - 2f * fy)
+        val x = u * period; val y = v * period
+        val x0 = x.toInt(); val y0 = y.toInt()
+        val fx = x - x0; val fy = y - y0
+        val sx = fx * fx * (3f - 2f * fx); val sy = fy * fy * (3f - 2f * fy)
         val p00 = hash2(x0 % period, y0 % period, seed)
         val p10 = hash2((x0 + 1) % period, y0 % period, seed)
         val p01 = hash2(x0 % period, (y0 + 1) % period, seed)
@@ -115,21 +216,20 @@ class ProceduralTextures {
         return nx0 + (nx1 - nx0) * sy
     }
 
-    private fun fbm(u: Float, v: Float, seed: Int): Float {
-        return valueNoise(u, v, 4, seed) * 0.50f +
+    private fun fbm(u: Float, v: Float, seed: Int): Float =
+        valueNoise(u, v, 4, seed) * 0.50f +
             valueNoise(u, v, 8, seed + 7) * 0.28f +
             valueNoise(u, v, 16, seed + 19) * 0.14f +
             valueNoise(u, v, 32, seed + 37) * 0.08f
-    }
 
     private fun gray(v: Float): Int {
         val c = (v.coerceIn(0f, 1f) * 255f).toInt()
         return Color.rgb(c, c, c)
     }
 
-    private fun createSolidWhite(): Bitmap {
+    private fun createSolidColor(color: Int): Bitmap {
         val bmp = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
-        bmp.eraseColor(Color.WHITE)
+        bmp.eraseColor(color)
         return bmp
     }
 
@@ -142,9 +242,8 @@ class ProceduralTextures {
                 val dx = (x + 0.5f - half) / half
                 val dy = (y + 0.5f - half) / half
                 val d = sqrt(dx * dx + dy * dy)
-                val alpha = ((1f - d).coerceIn(0f, 1f))
-                val soft = alpha * alpha * 0.72f
-                px[y * size + x] = Color.argb((soft * 255f).toInt(), 0, 0, 0)
+                val alpha = (1f - d).coerceIn(0f, 1f)
+                px[y * size + x] = Color.argb((alpha * alpha * 0.72f * 255f).toInt(), 0, 0, 0)
             }
         }
         bmp.setPixels(px, 0, size, 0, 0, size, size)
@@ -159,9 +258,7 @@ class ProceduralTextures {
             for (x in 0 until size) {
                 val u = x.toFloat() / size
                 val n = fbm(u, v, 11)
-                val pebble = if (valueNoise(u, v, 24, 53) > 0.78f) 0.12f else 0f
-                val patch = valueNoise(u, v, 6, 97)
-                val lum = (0.72f + n * 0.32f + pebble - (if (patch < 0.32f) 0.08f else 0f)).coerceIn(0.45f, 1f)
+                val lum = (0.72f + n * 0.32f).coerceIn(0.45f, 1f)
                 px[y * size + x] = gray(lum)
             }
         }
@@ -178,14 +275,8 @@ class ProceduralTextures {
                 val u = x.toFloat() / size
                 val grit = hash2(x, y, 21) * 0.14f
                 val wear = valueNoise(u, v, 8, 31) * 0.24f
-                val puddle = valueNoise(u, v, 5, 77)
-                val crackWave = sin((u * 12f + fbm(u, v, 44) * 3.5f).toDouble()).toFloat()
-                val crack = if (kotlin.math.abs(crackWave) > 0.982f) -0.32f else 0f
-                val sheen = if (puddle > 0.74f) 0.14f else 0f
-                val lum = (0.64f + wear + grit + crack + sheen).coerceIn(0.28f, 1f)
-                val c = (lum * 255f).toInt()
-                val bBoost = if (puddle > 0.74f) (c + 14).coerceAtMost(255) else c
-                px[y * size + x] = Color.rgb(c, c, bBoost)
+                val lum = (0.64f + wear + grit).coerceIn(0.28f, 1f)
+                px[y * size + x] = gray(lum)
             }
         }
         bmp.setPixels(px, 0, size, 0, 0, size, size)
@@ -197,23 +288,11 @@ class ProceduralTextures {
         val px = IntArray(size * size)
         for (y in 0 until size) {
             val v = y.toFloat() / size
-            val row = (v * 8f).toInt()
-            val mortarH = ((v * 8f) - row) < 0.06f
             for (x in 0 until size) {
                 val u = x.toFloat() / size
-                val colShift = if (row % 2 == 0) 0f else 0.5f
-                val brickU = (u * 4f + colShift)
-                val mortarV = (brickU - brickU.toInt()) < 0.05f
                 val grime = fbm(u, v, 73) * 0.22f
-                val drip = valueNoise(u, v * 0.35f, 12, 91)
-                val stain = ((1f - v) * 0.10f) + if (drip > 0.70f && v < 0.65f) 0.10f else 0f
-                val seam = if (mortarH || mortarV) -0.22f else 0f
-                val moss = valueNoise(u, v, 9, 131) > 0.74f && v < 0.38f
-                val lum = (0.78f + grime - stain + seam).coerceIn(0.36f, 1f)
-                val r = ((lum - if (moss) 0.10f else 0f).coerceIn(0f, 1f) * 255f).toInt()
-                val g = ((lum + if (moss) 0.05f else 0f).coerceIn(0f, 1f) * 255f).toInt()
-                val b = ((lum - if (moss) 0.09f else 0f).coerceIn(0f, 1f) * 255f).toInt()
-                px[y * size + x] = Color.rgb(r, g, b)
+                val lum = (0.78f + grime).coerceIn(0.36f, 1f)
+                px[y * size + x] = gray(lum)
             }
         }
         bmp.setPixels(px, 0, size, 0, 0, size, size)
@@ -225,18 +304,11 @@ class ProceduralTextures {
         val px = IntArray(size * size)
         for (y in 0 until size) {
             val v = y.toFloat() / size
-            val edgeY = (v * 4f) - (v * 4f).toInt()
             for (x in 0 until size) {
                 val u = x.toFloat() / size
                 val brush = valueNoise(u, v * 0.2f, 24, 61) * 0.14f
-                val panelSeam = if (edgeY < 0.04f || ((u * 4f) - (u * 4f).toInt()) < 0.04f) -0.22f else 0f
-                val rivet = if (edgeY in 0.08f..0.12f && (((u * 16f) - (u * 16f).toInt()) in 0.42f..0.58f)) 0.16f else 0f
-                val rust = valueNoise(u, v, 10, 88)
-                val lum = (0.78f + brush + panelSeam + rivet - if (rust > 0.72f) 0.16f else 0f).coerceIn(0.38f, 1f)
-                val r = (lum * 255f).toInt()
-                val g = ((lum - if (rust > 0.72f) 0.08f else 0f).coerceIn(0f, 1f) * 255f).toInt()
-                val b = ((lum - if (rust > 0.72f) 0.16f else 0f).coerceIn(0f, 1f) * 255f).toInt()
-                px[y * size + x] = Color.rgb(r, g, b)
+                val lum = (0.78f + brush).coerceIn(0.38f, 1f)
+                px[y * size + x] = gray(lum)
             }
         }
         bmp.setPixels(px, 0, size, 0, 0, size, size)
@@ -251,9 +323,7 @@ class ProceduralTextures {
             for (x in 0 until size) {
                 val u = x.toFloat() / size
                 val ridge = sin((u * 30f + fbm(u, v, 14) * 4.5f).toDouble()).toFloat() * 0.22f
-                val n = valueNoise(u, v, 16, 47) * 0.20f
-                val lum = (0.64f + ridge + n).coerceIn(0.30f, 1f)
-                px[y * size + x] = gray(lum)
+                px[y * size + x] = gray((0.64f + ridge).coerceIn(0.30f, 1f))
             }
         }
         bmp.setPixels(px, 0, size, 0, 0, size, size)
@@ -268,10 +338,8 @@ class ProceduralTextures {
             for (x in 0 until size) {
                 val u = x.toFloat() / size
                 val leaf = fbm(u, v, 105)
-                val cluster = valueNoise(u, v, 20, 151) * 0.22f
                 val sparkle = cos((u * 34f + v * 22f).toDouble()).toFloat() * 0.09f
-                val lum = (0.56f + leaf * 0.36f + cluster + sparkle).coerceIn(0.34f, 1f)
-                px[y * size + x] = gray(lum)
+                px[y * size + x] = gray((0.56f + leaf * 0.36f + sparkle).coerceIn(0.34f, 1f))
             }
         }
         bmp.setPixels(px, 0, size, 0, 0, size, size)
@@ -282,16 +350,34 @@ class ProceduralTextures {
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val px = IntArray(size * size)
         for (y in 0 until size) {
-            val v = y.toFloat() / size
             for (x in 0 until size) {
-                val u = x.toFloat() / size
                 val weave = if (((x / 2) + (y / 2)) % 2 == 0) 0.07f else -0.05f
-                val fold = valueNoise(u, v, 6, 33) * 0.16f
-                val lum = (0.82f + weave + fold).coerceIn(0.55f, 1f)
-                px[y * size + x] = gray(lum)
+                px[y * size + x] = gray((0.82f + weave).coerceIn(0.55f, 1f))
             }
         }
         bmp.setPixels(px, 0, size, 0, 0, size, size)
         return bmp
+    }
+
+    companion object {
+        val PBR_MATERIAL_NAMES: List<String> = listOf(
+            "airport_tarmac",
+            "asphalt",
+            "bark",
+            "concrete",
+            "desert_sand",
+            "foliage",
+            "forest_moss",
+            "hospital_tile",
+            "industrial_hazard",
+            "metal_rusted",
+            "snow",
+            "tactical_fabric",
+            "wood_crate"
+        )
+
+        val ALL_PBR_ASSET_PATHS: List<String> = PBR_MATERIAL_NAMES.flatMap { name ->
+            listOf("textures/pbr/${name}_albedo.png", "textures/pbr/${name}_normal.png")
+        }
     }
 }

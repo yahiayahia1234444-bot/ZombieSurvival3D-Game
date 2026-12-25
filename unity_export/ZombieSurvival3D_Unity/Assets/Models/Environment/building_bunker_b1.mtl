@@ -1,0 +1,28 @@
+newmtl Mat_Concrete
+Kd 0.480 0.500 0.520
+Ka 0.096 0.100 0.104
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/concrete_albedo.png
+map_Bump ../../Textures/PBR/concrete_normal.png
+
+newmtl Mat_Steel
+Kd 0.240 0.260 0.280
+Ka 0.048 0.052 0.056
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/metal_rusted_albedo.png
+map_Bump ../../Textures/PBR/metal_rusted_normal.png
+
+newmtl Mat_AccentRed
+Kd 0.860 0.180 0.140
+Ka 0.172 0.036 0.028
+Ks 0.250 0.250 0.250
+Ke 0.280 0.040 0.020
+d 1.0
+illum 2
+

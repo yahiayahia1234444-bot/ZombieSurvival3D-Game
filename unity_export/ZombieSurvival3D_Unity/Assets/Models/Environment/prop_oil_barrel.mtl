@@ -1,0 +1,10 @@
+newmtl Mat_Barrel
+Kd 0.700 0.180 0.140
+Ka 0.140 0.036 0.028
+Ks 0.250 0.250 0.250
+Ke 0.000 0.000 0.000
+d 1.0
+illum 2
+map_Kd ../../Textures/PBR/metal_rusted_albedo.png
+map_Bump ../../Textures/PBR/metal_rusted_normal.png
+

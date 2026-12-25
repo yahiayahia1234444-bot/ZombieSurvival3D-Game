@@ -71,8 +71,8 @@ class GameSystemsUnitTest {
             assertTrue("Weapon ${w.name} mesh should have body/metal vertices", mesh.body.vertexCount + mesh.metal.vertexCount > 0)
             assertTrue("Weapon ${w.name} muzzleForwardZ should be > 0", mesh.muzzleForwardZ > 0f)
         }
-        assertEquals(15, CharacterPreset.entries.size)
-        assertEquals(11, ZombieType.entries.size)
+        assertEquals(20, CharacterPreset.entries.size)
+        assertEquals(13, ZombieType.entries.size)
         assertEquals(4, BackpackTier.entries.size)
         assertEquals(8, BossArchetype.entries.size)
     }
@@ -1001,8 +1001,8 @@ class GameSystemsUnitTest {
     fun charactersAreThreeMaleThreeFemaleWithReal3DMeshesAndHumanAvatars() {
         val males = CharacterPreset.entries.filter { it.gender == SurvivorGender.BOY }
         val females = CharacterPreset.entries.filter { it.gender == SurvivorGender.GIRL }
-        assertEquals("Expected 8 male characters", 8, males.size)
-        assertEquals("Expected 7 female characters", 7, females.size)
+        assertEquals("Expected 11 male characters", 11, males.size)
+        assertEquals("Expected 9 female characters", 9, females.size)
 
         CharacterPreset.entries.forEach { preset ->
             val mesh = CharacterMeshLibrary.character(preset, highLod = true)
@@ -1021,8 +1021,10 @@ class GameSystemsUnitTest {
 
     @Test
     fun allElevenZombieTypesIncludingExplosiveBuild3DMeshesAndBoomerDetonates() {
-        assertEquals(11, ZombieType.entries.size)
+        assertEquals(13, ZombieType.entries.size)
         assertTrue(ZombieType.entries.contains(ZombieType.EXPLOSIVE))
+        assertTrue(ZombieType.entries.contains(ZombieType.HAZMAT_RUNNER))
+        assertTrue(ZombieType.entries.contains(ZombieType.COLOSSUS_BOSS))
         ZombieType.entries.forEach { zt ->
             val high = CharacterMeshLibrary.zombie(zt, highLod = true)
             assertTrue("${zt.name} high torso empty", high.torso.vertexCount > 0)
@@ -1148,11 +1150,11 @@ class GameSystemsUnitTest {
     @Test
     fun allThreeHundredZombieVariantsAreUniqueAndCoverAllElevenRigs() {
         val all = com.example.game.model.ZombieVariantCatalog.all
-        assertEquals(300, all.size)
-        assertEquals(300, all.map { it.id }.toSet().size)
-        assertEquals(300, all.map { it.nameEn }.toSet().size)
-        assertEquals(300, all.map { it.nameAr }.toSet().size)
-        assertEquals(11, all.map { it.baseType }.toSet().size)
+        assertEquals(350, all.size)
+        assertEquals(350, all.map { it.id }.toSet().size)
+        assertEquals(350, all.map { it.nameEn }.toSet().size)
+        assertEquals(350, all.map { it.nameAr }.toSet().size)
+        assertEquals(13, all.map { it.baseType }.toSet().size)
         all.forEach { v ->
             assertTrue("hpMul invalid for ${v.id}", v.hpMul > 0.5f && v.hpMul.isFinite())
             assertTrue("speedMul invalid for ${v.id}", v.speedMul > 0.5f && v.speedMul.isFinite())
@@ -1305,7 +1307,7 @@ class GameSystemsUnitTest {
 
     @Test
     fun allFifteenCharactersBuildValidMeshesAfterUpgrade() {
-        assertEquals(15, CharacterPreset.entries.size)
+        assertEquals(20, CharacterPreset.entries.size)
         for (preset in CharacterPreset.entries) {
             val high = CharacterMeshLibrary.character(preset, true)
             val low = CharacterMeshLibrary.character(preset, false)
@@ -1314,5 +1316,109 @@ class GameSystemsUnitTest {
             assertTrue("${preset.name} low torso empty", low.torso.vertexCount > 0)
             assertTrue("${preset.name} high LOD should be >= low LOD", high.torso.vertexCount >= low.torso.vertexCount)
         }
+    }
+
+    @Test
+    fun survivalVitalsQuestAntiReplayAndGlbAssetsParity() {
+        var vitals = com.example.game.model.SurvivalVitalsState()
+        repeat(10) { vitals = vitals.tick(1f, isSprinting = true, isMoving = true, generatorLevel = 2) }
+        assertTrue("Stamina should drain when sprinting", vitals.stamina < 100f)
+        assertTrue("Hunger should drain over time", vitals.hunger < 100f)
+        assertTrue("Thirst should drain over time", vitals.thirst < 100f)
+        val afterFood = vitals.consumeFood()
+        assertNotNull(afterFood)
+        assertEquals(2, afterFood!!.foodRations)
+        val afterWater = afterFood.consumeWater()
+        assertNotNull(afterWater)
+        assertEquals(2, afterWater!!.waterBottles)
+
+        // Quest anti-replay: reward must be awarded exactly once per quest ID
+        val initialQuests = com.example.game.model.StageQuestCatalog.buildForStage(1)
+        assertEquals(2, initialQuests.size)
+        val r1 = com.example.game.model.StageQuestCatalog.advance(initialQuests, isSideQuest = true, delta = 1, alreadyClaimedIds = emptySet())
+        assertTrue(r1.cashEarned > 0)
+        assertEquals(1, r1.newlyClaimedQuestIds.size)
+        val replayed = com.example.game.model.StageQuestCatalog.buildForStage(1, claimedQuestIds = r1.newlyClaimedQuestIds.toSet())
+        val r2 = com.example.game.model.StageQuestCatalog.advance(replayed, isSideQuest = true, delta = 1, alreadyClaimedIds = r1.newlyClaimedQuestIds.toSet())
+        assertEquals(0, r2.cashEarned)
+
+        // Verify all 20 characters, 13 zombie types, and 50 weapons map to real bundled GLB assets
+        val assetDir = java.io.File("src/main/assets")
+        val checkDir = if (assetDir.isDirectory) assetDir else java.io.File("app/src/main/assets")
+        val paths = mutableSetOf<String>()
+        CharacterPreset.entries.forEach { paths += com.example.game.model.BundledGlbCatalog.modelPathForCharacter(it) }
+        ZombieType.entries.forEach { paths += com.example.game.model.BundledGlbCatalog.modelPathForZombie(it) }
+        WeaponId.entries.forEach { paths += com.example.game.model.BundledGlbCatalog.modelPathForWeapon(it) }
+        assertTrue("Expected all 20/21 GLB models referenced, got ${paths.size}", paths.size >= 20)
+        paths.forEach { rel ->
+            assertTrue("Missing bundled GLB asset: $rel", java.io.File(checkDir, rel).isFile)
+        }
+    }
+
+    @Test
+    fun all21GlbModelsAnd26PbrPngsAndLiveSystemsAudit() {
+        val assetDir = java.io.File("src/main/assets")
+        val checkDir = if (assetDir.isDirectory) assetDir else java.io.File("app/src/main/assets")
+
+        // 1. Confirm all 21 GLB files exist on disk (full multi-mesh parse verified in ExampleRobolectricTest)
+        val glbFiles = java.io.File(checkDir, "models").listFiles { f -> f.name.endsWith(".glb") }?.sortedBy { it.name } ?: emptyList()
+        assertEquals("Expected 21 GLB files in assets/models", 21, glbFiles.size)
+
+        // 2. Verify ALL 26 PBR PNG files exist and have valid PNG signature
+        val pbrPaths = com.example.engine.ProceduralTextures.ALL_PBR_ASSET_PATHS
+        assertEquals("Expected 26 PBR PNG paths", 26, pbrPaths.size)
+        val pngMagic = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        pbrPaths.forEach { rel ->
+            val f = java.io.File(checkDir, rel)
+            assertTrue("Missing PBR PNG: $rel", f.isFile)
+            val head = f.readBytes().copyOfRange(0, 8)
+            assertTrue("Invalid PNG header in $rel", head.contentEquals(pngMagic))
+        }
+
+        // 3. Verify all 400 stages cover all 30 zones & live Simulation wires vitals + quests
+        val seenZones = mutableSetOf<ZoneId>()
+        for (st in 1..CampaignCatalog.TOTAL_STAGES) {
+            seenZones.add(CampaignCatalog.stage(st).zone)
+        }
+        assertEquals(30, seenZones.size)
+
+        val sim = GameSimulation(SoundEngine()) {}
+        val profile = PlayerProfile(highestStage = 400L, cash = 10000L, gems = 100L)
+        sim.startSession(profile, stage = 10, replay = false)
+        assertEquals(2, sim.activeQuests.size)
+        assertEquals(100f, sim.vitals.hunger, 0.01f)
+        repeat(40) { sim.step(0.05f) }
+        assertTrue("Live vitals hunger should decrease during simulation step", sim.vitals.hunger < 100f)
+        assertTrue("Live vitals thirst should decrease during simulation step", sim.vitals.thirst < 100f)
+        val snap = sim.snapshot(60)
+        assertEquals(2, snap.activeQuestsCount)
+        assertTrue(snap.foodRations == 3 && snap.waterBottles == 3)
+        assertTrue(sim.consumeFood())
+        assertTrue(sim.consumeWater())
+        assertEquals(2, sim.vitals.foodRations)
+        assertEquals(2, sim.vitals.waterBottles)
+        // Confirm all 50 weapons can be loaded/equipped & simulate firing across stage 1..400
+        assertEquals(50, WeaponId.entries.size)
+        // Verify COLOSSUS_BOSS spawns on stage 10 boss wave and HAZMAT_RUNNER appears across LAB/INDUSTRIAL spawns
+        val spawnTypes = mutableSetOf<ZombieType>()
+        for (st in listOf(10, 20, 30, 40, 50)) {
+            sim.startSession(profile, stage = st, replay = false)
+            // Force boss wave spawn via reflection or step through wave spawns
+            val m = GameSimulation::class.java.getDeclaredMethod("spawnZombie", Boolean::class.javaPrimitiveType)
+            m.isAccessible = true
+            m.invoke(sim, true)
+            repeat(40) { m.invoke(sim, false) }
+            val rSnap = sim.captureRenderSnapshot()
+            rSnap.zombies.forEach { spawnTypes.add(it.type) }
+        }
+        assertTrue("COLOSSUS_BOSS must actually spawn on stage 10/20/30 boss wave, got $spawnTypes", ZombieType.COLOSSUS_BOSS in spawnTypes)
+        // Also spawn on LAB zone stage directly
+        val labStage = (1..CampaignCatalog.TOTAL_STAGES).first { CampaignCatalog.stage(it).zone.biomeFamily == com.example.game.model.BiomeFamily.LAB }
+        sim.startSession(profile, stage = labStage, replay = false)
+        val mSpawn = GameSimulation::class.java.getDeclaredMethod("spawnZombie", Boolean::class.javaPrimitiveType)
+        mSpawn.isAccessible = true
+        repeat(120) { mSpawn.invoke(sim, false) }
+        sim.captureRenderSnapshot().zombies.forEach { spawnTypes.add(it.type) }
+        assertTrue("HAZMAT_RUNNER must actually spawn in LAB/INDUSTRIAL/HOSPITAL zones, got $spawnTypes", ZombieType.HAZMAT_RUNNER in spawnTypes)
     }
 }

@@ -364,6 +364,8 @@ async function verifyFacebookAccessToken(accessToken, fetchFn, appId, appSecret)
 
 function createServerApp(options = {}) {
   const persistEnabled = options.persist !== false;
+  const dataDir = path.resolve(options.dataDir || DATA_DIR);
+  const stateFile = path.resolve(dataDir, "state.json");
   const tickIntervalMs = options.tickIntervalMs ?? TICK_INTERVAL_MS;
   const disconnectGraceMs = options.disconnectGraceMs ?? DISCONNECT_GRACE_MS;
   const fetchFn = options.fetchFn || globalThis.fetch;
@@ -599,8 +601,8 @@ function createServerApp(options = {}) {
   function loadState() {
     if (!persistEnabled) return;
     try {
-      if (!isPathInside(DATA_DIR, STATE_FILE) || !fs.existsSync(STATE_FILE)) return;
-      const raw = JSON.parse(fs.readFileSync(STATE_FILE, "utf8"));
+      if (!isPathInside(dataDir, stateFile) || !fs.existsSync(stateFile)) return;
+      const raw = JSON.parse(fs.readFileSync(stateFile, "utf8"));
       for (const [uid, data] of Object.entries(raw.ledgers || {})) {
         const cleanUid = sanitizeUid(uid);
         if (!cleanUid) continue;
@@ -672,8 +674,8 @@ function createServerApp(options = {}) {
       saveTimer = null;
     }
     try {
-      if (!isPathInside(DATA_DIR, STATE_FILE)) return;
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+      if (!isPathInside(dataDir, stateFile)) return;
+      fs.mkdirSync(dataDir, { recursive: true });
       const out = { ledgers: {} };
       for (const [uid, l] of ledgers.entries()) {
         out.ledgers[uid] = {
@@ -716,9 +718,9 @@ function createServerApp(options = {}) {
           updatedAt: Number(l.updatedAt) || Date.now(),
         };
       }
-      const tmp = `${STATE_FILE}.tmp`;
+      const tmp = `${stateFile}.tmp`;
       fs.writeFileSync(tmp, JSON.stringify(out, null, 2), "utf8");
-      fs.renameSync(tmp, STATE_FILE);
+      fs.renameSync(tmp, stateFile);
     } catch (err) {
       console.warn("Could not persist state file:", err.message);
     }
@@ -2008,7 +2010,7 @@ function createServerApp(options = {}) {
       if (msg.type === "stage_clear") {
         const stage = clamp(parseInt(msg.stage || "0", 10), 1, MAX_STAGE);
         if (ledger.clearedStages.has(stage)) {
-          send(ws, { type: "stage_reward", stage, replay: true, cashAdded: 0, gemsAdded: 0 });
+          send(ws, { type: "stage_reward", stage, replay: true, cashAdded: 0, gemsAdded: 0, cash: ledger.cash, gems: ledger.gems, highestStage: ledger.highestStage });
           return;
         }
         ledger.clearedStages.add(stage);
