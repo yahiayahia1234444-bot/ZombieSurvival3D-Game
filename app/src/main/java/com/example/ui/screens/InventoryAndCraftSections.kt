@@ -67,26 +67,30 @@ import com.example.ui.theme.EmeraldBio
 import com.example.ui.theme.GemPurple
 import com.example.ui.theme.HazardAmber
 import com.example.ui.theme.ObsidianNight
+import com.example.game.inventory.InventorySnapshot
 import com.example.ui.theme.SignalCyan
 import java.util.Locale
 
 @Composable
 internal fun BackpackCapacityCard(
     profile: PlayerProfile,
+    inv: InventorySnapshot,
     lang: AppLanguage,
-    used: Int,
-    cap: Int,
-    remaining: Int,
-    ratio: Float,
-    isOverCapacity: Boolean
+    ratio: Float
 ) {
-    val wSlots = profile.weaponUsedSlots()
-    val aSlots = profile.ammoUsedSlots()
-    val cSlots = profile.consumableUsedSlots()
-    val mSlots = profile.materialUsedSlots()
-    val tSlots = profile.treasureUsedSlots()
+    val wSlots = inv.weaponSlots
+    val aSlots = inv.ammoSlots
+    val cSlots = inv.consumableSlots
+    val mSlots = inv.materialSlots
+    val tSlots = inv.treasureSlots
+    val used = inv.usedSlots
+    val cap = inv.maxSlots.coerceAtLeast(1)
+    val remaining = inv.remainingSlots
+    val isOverCapacity = inv.isOverCapacity
     val denom = maxOf(used, cap, 1).toFloat()
-    val weightKg = String.format(Locale.US, "%.1f", profile.totalBagWeightKg())
+    val weightUsed = String.format(Locale.US, "%.1f", inv.usedWeightKg)
+    val weightMax = String.format(Locale.US, "%.0f", inv.maxWeightKg)
+    val weightRatio = (inv.usedWeightKg / inv.maxWeightKg.coerceAtLeast(1f)).coerceIn(0f, 1f)
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
@@ -107,26 +111,51 @@ internal fun BackpackCapacityCard(
                         contentScale = ContentScale.Fit
                     )
                     Column {
-                        Text(profile.backpack().title(lang), style = MaterialTheme.typography.titleSmall, color = Color.White, fontWeight = FontWeight.Bold)
+                        Text(inv.backpackTier.title(lang), style = MaterialTheme.typography.titleSmall, color = Color.White, fontWeight = FontWeight.Bold)
                         Text(
                             bagTxt(
                                 lang,
-                                "المتبقي: $remaining خانة • الوزن: ${weightKg}kg",
-                                "Free: $remaining slots • Weight: ${weightKg}kg",
-                                "Libre : $remaining cases • Poids : ${weightKg}kg"
+                                "المتبقي: $remaining خانة • الوزن: ${weightUsed}/${weightMax}kg",
+                                "Free: $remaining slots • Weight: ${weightUsed}/${weightMax}kg",
+                                "Libre : $remaining • Poids : ${weightUsed}/${weightMax}kg"
                             ),
                             style = MaterialTheme.typography.labelSmall,
                             color = if (remaining == 0 || isOverCapacity) AlertCrimson else EmeraldBio
                         )
                     }
                 }
-                Text(
-                    "$used / $cap",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (isOverCapacity || ratio > 0.85f) AlertCrimson else EmeraldBio,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.testTag("backpack_capacity_text")
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        "$used / $cap",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (inv.isOverSlots || ratio > 0.85f) AlertCrimson else EmeraldBio,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.testTag("backpack_capacity_text")
+                    )
+                    Text(
+                        "${weightUsed}/${weightMax} kg",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (inv.isOverWeight || weightRatio > 0.85f) AlertCrimson else HazardAmber,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.testTag("backpack_weight_text")
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(6.dp)
+                    .clip(RoundedCornerShape(3.dp))
+                    .background(ObsidianNight)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .weight(weightRatio.coerceAtLeast(0.01f))
+                        .background(if (inv.isOverWeight) AlertCrimson else if (weightRatio > 0.8f) HazardAmber else SignalCyan)
                 )
+                val emptyW = (1f - weightRatio).coerceAtLeast(0f)
+                if (emptyW > 0f) Box(Modifier.fillMaxHeight().weight(emptyW))
             }
             Row(
                 modifier = Modifier
@@ -138,18 +167,28 @@ internal fun BackpackCapacityCard(
                 if (wSlots > 0) Box(Modifier.fillMaxHeight().weight(wSlots / denom).background(SignalCyan))
                 if (aSlots > 0) Box(Modifier.fillMaxHeight().weight(aSlots / denom).background(HazardAmber))
                 if (cSlots > 0) Box(Modifier.fillMaxHeight().weight(cSlots / denom).background(EmeraldBio))
-                if (mSlots > 0) Box(Modifier.fillMaxHeight().weight(mSlots / denom).background(Color.LightGray))
+                if (mSlots > 0) Box(Modifier.fillMaxHeight().weight(mSlots / denom).background(Color(0xFF60A5FA)))
                 if (tSlots > 0) Box(Modifier.fillMaxHeight().weight(tSlots / denom).background(GemPurple))
                 val empty = (cap - used).coerceAtLeast(0)
-                if (empty > 0) Box(Modifier.fillMaxHeight().weight(empty / denom))
+                if (empty > 0) Box(Modifier.fillMaxHeight().weight(empty / denom).background(ObsidianNight))
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(bagTxt(lang, "أسلحة:$wSlots", "Wpn:$wSlots", "Arm:$wSlots"), style = MaterialTheme.typography.labelSmall, color = SignalCyan)
                 Text(bagTxt(lang, "ذخيرة:$aSlots", "Ammo:$aSlots", "Mun:$aSlots"), style = MaterialTheme.typography.labelSmall, color = HazardAmber)
                 Text(bagTxt(lang, "مؤن:$cSlots", "Use:$cSlots", "Soin:$cSlots"), style = MaterialTheme.typography.labelSmall, color = EmeraldBio)
-                Text(bagTxt(lang, "مواد:$mSlots", "Mat:$mSlots", "Mat:$mSlots"), style = MaterialTheme.typography.labelSmall, color = Color.LightGray)
+                Text(bagTxt(lang, "مواد:$mSlots", "Mat:$mSlots", "Mat:$mSlots"), style = MaterialTheme.typography.labelSmall, color = Color(0xFF60A5FA))
                 Text(bagTxt(lang, "كنز:$tSlots", "Rel:$tSlots", "Tr:$tSlots"), style = MaterialTheme.typography.labelSmall, color = GemPurple)
             }
+            Text(
+                bagTxt(
+                    lang,
+                    "النقود والجواهر: 0 خانات • 0 كجم (لا تستهلك سعة الحقيبة)",
+                    "Cash & Gems: 0 slots • 0 kg (never fill backpack)",
+                    "Argent & gemmes : 0 case • 0 kg"
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

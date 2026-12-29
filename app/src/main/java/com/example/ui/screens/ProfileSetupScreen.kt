@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,6 +57,7 @@ import com.example.game.model.AppLanguage
 import com.example.game.model.CharacterPreset
 import com.example.game.model.PlayerProfile
 import com.example.game.model.WeaponId
+import com.example.ui.components.SafeOutlinedTextField
 import com.example.ui.theme.EmeraldBio
 import com.example.ui.theme.HazardAmber
 import com.example.ui.theme.ObsidianNight
@@ -98,6 +100,7 @@ fun ProfileSetupScreen(
                 )
             )
             .displayCutoutPadding()
+            .imePadding()
             .padding(horizontal = 24.dp, vertical = 14.dp)
     ) {
         Row(
@@ -120,7 +123,8 @@ fun ProfileSetupScreen(
                         equippedWeapon = WeaponId.RED9,
                         zombieType = null,
                         animState = PreviewAnimState.AIM,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize(),
+                        backpackTier = com.example.game.model.BackpackTier.STARTER
                     )
                     Surface(
                         color = ObsidianNight.copy(alpha = 0.78f),
@@ -200,14 +204,13 @@ fun ProfileSetupScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    OutlinedTextField(
+                    SafeOutlinedTextField(
                         value = nickname,
                         onValueChange = {
-                            if (it.length <= 24) {
-                                nickname = it
-                                errorMsg = null
-                            }
+                            nickname = it
+                            errorMsg = null
                         },
+                        maxLength = 24,
                         singleLine = true,
                         label = {
                             Text(t("اسم اللاعب (Nickname)", "Player Nickname", "Pseudo du joueur"))

@@ -134,8 +134,8 @@ class V220InventoryAndGraphicsTest {
             waterBottles = 2L
         )
         assertEquals(4, profile.weaponUsedSlots())
-        assertEquals(3 + 5, profile.ammoUsedSlots())
-        assertEquals(2 + 3 + 2, profile.consumableUsedSlots())
+        assertEquals(1 + 1, profile.ammoUsedSlots()) // 60/slot stacking
+        assertEquals(1 + 1 + 1 + 1, profile.consumableUsedSlots()) // 5/slot med/nade, 6/slot food & water each
         assertEquals(36, profile.ammoByCategory()[WeaponCategory.PISTOL])
         assertEquals(60, profile.ammoByCategory()[WeaponCategory.ASSAULT_RIFLE])
         assertTrue(profile.ammoWeightFor(WeaponId.AK_47) > 0f)
@@ -143,10 +143,10 @@ class V220InventoryAndGraphicsTest {
         assertFalse(profile.isBackpackOverCapacity())
         assertEquals(profile.effectiveBackpackCapacity() - profile.usedBackpackSlots(), profile.remainingBackpackSlots())
 
-        val overflow = profile.copy(grenades = 40L)
+        val overflow = profile.copy(grenades = 300L) // 60 slots alone + existing > 60
         assertTrue(overflow.isBackpackOverCapacity())
         assertEquals(0, overflow.remainingBackpackSlots())
-        assertEquals(40L, overflow.grenades) // Never auto-deletes items!
+        assertEquals(300L, overflow.grenades) // Never auto-deletes items!
     }
 
     @Test

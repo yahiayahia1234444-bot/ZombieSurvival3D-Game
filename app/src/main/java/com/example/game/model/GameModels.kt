@@ -900,14 +900,46 @@ enum class BackpackTier(
     val nameEn: String,
     val capacity: Int,
     val price: Int,
-    val unlockStage: Int
+    val unlockStage: Int,
+    val maxWeightKg: Float,
+    val nameFr: String,
+    val packR: Float,
+    val packG: Float,
+    val packB: Float,
+    val accentR: Float,
+    val accentG: Float,
+    val accentB: Float
 ) {
-    STARTER(1, "حقيبة البداية", "Starter Pack", 35, 0, 1),
-    TACTICAL(2, "حقيبة تكتيكية", "Tactical Pack", 65, 850, 3),
-    MILITARY(3, "حقيبة عسكرية", "Military Rucksack", 110, 2200, 8),
-    VAULT(4, "حقيبة المستكشف الكبرى", "Expedition Vault", 180, 4800, 15);
+    STARTER(
+        1, "حقيبة البداية الخفيفة", "Starter Scout Pack", 60, 0, 1, 50f, "Sac de base",
+        0.42f, 0.36f, 0.28f, 0.72f, 0.62f, 0.44f
+    ),
+    TACTICAL(
+        2, "حقيبة تكتيكية متوسطة", "Tactical Field Pack", 120, 750, 3, 85f, "Sac tactique",
+        0.24f, 0.32f, 0.26f, 0.22f, 0.86f, 0.58f
+    ),
+    MILITARY(
+        3, "حقيبة عسكرية ثقيلة", "Military Rucksack", 200, 1800, 6, 130f, "Sac militaire",
+        0.20f, 0.26f, 0.34f, 0.96f, 0.72f, 0.22f
+    ),
+    VAULT(
+        4, "حقيبة المستكشف المدرعة", "Expedition Vault Pack", 300, 3600, 10, 190f, "Coffre d'expédition",
+        0.18f, 0.22f, 0.28f, 0.24f, 0.92f, 0.98f
+    ),
+    ADVANCED(
+        5, "حقيبة النجاة المتقدمة", "Advanced Ops Pack", 450, 6200, 15, 270f, "Sac avancé",
+        0.16f, 0.20f, 0.32f, 0.68f, 0.48f, 0.98f
+    ),
+    ELITE(
+        6, "حقيبة النخبة الأسطورية", "Elite Vanguard Pack", 600, 9500, 20, 380f, "Sac d'élite",
+        0.14f, 0.16f, 0.22f, 1.0f, 0.82f, 0.28f
+    );
 
-    fun title(lang: AppLanguage): String = if (lang == AppLanguage.AR) nameAr else nameEn
+    fun title(lang: AppLanguage): String = when (lang) {
+        AppLanguage.AR -> nameAr
+        AppLanguage.FR -> nameFr
+        AppLanguage.EN -> nameEn
+    }
 
     companion object {
         fun fromTier(tier: Int): BackpackTier = entries.firstOrNull { it.tier == tier } ?: STARTER

@@ -20,9 +20,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Snackbar
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -39,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -46,14 +44,26 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.R
+import com.example.data.AiGuidePrefsStore
+import com.example.data.AiGuideVoiceController
 import com.example.data.LocalSaveStore
 import com.example.data.OnlineRoomRepository
 import com.example.data.PlayerRepository
+import com.example.data.TutorialVoiceController
 import com.example.data.currentFacebookId
 import com.example.data.currentProviderIds
 import com.example.data.signOutUser
+import com.example.game.guide.AiGuideLiveContext
 import com.example.game.model.AppLanguage
 import com.example.game.model.DeviceSettingsStore
+import com.example.game.tutorial.TutorialContext
+import com.example.ui.components.AiGuideDrawerDialog
+import com.example.ui.components.AiGuideFloatingButton
+import com.example.ui.components.SurvivalFeedbackHost
+import com.example.ui.components.TutorialCompletionDialog
+import com.example.ui.components.TutorialGuideCard
+import com.example.ui.components.TutorialSpotlightPointer
+import com.example.ui.components.TutorialWelcomeOverlay
 import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CharacterAndStagesScreen
 import com.example.ui.screens.GameHudScreen
@@ -67,15 +77,99 @@ import com.example.ui.theme.ObsidianNight
 import com.example.viewmodel.GameViewModel
 import com.example.viewmodel.MainTab
 import com.example.viewmodel.UiState
+import com.example.BuildConfig
+import com.example.data.OtaApplyResult
+import com.example.data.OtaUpdateManager
+import com.example.data.UpdateCheckResult
+import com.example.data.UpdateProgress
+import com.example.data.UpdateType
+import com.example.game.loading.StartupLoader
+import com.example.game.loading.StartupProgressState
+import com.example.game.model.CampaignCatalog
+import com.example.game.model.CharacterPreset
+import com.example.game.model.EquipmentId
+import com.example.game.model.StageEnvironmentCatalog
+import com.example.game.model.WeaponId
+import com.example.game.model.ZombieVariantCatalog
+import com.example.ui.components.UpdateModalDialog
+import com.example.ui.screens.SplashLoadingScreen
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.launch
 
 @Composable
 fun AppNavigation() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
     var offlineSession by remember { mutableStateOf(false) }
+
+    val otaManager = remember(context) {
+        OtaUpdateManager(
+            context = context,
+            versionCode = BuildConfig.VERSION_CODE,
+            versionName = BuildConfig.VERSION_NAME
+        )
+    }
+    var startupState by remember { mutableStateOf(StartupProgressState()) }
+    var startupAttempt by remember { mutableStateOf(0) }
+    var pendingUpdateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var isApplyingUpdate by remember { mutableStateOf(false) }
+    var updateProgress by remember { mutableStateOf(UpdateProgress()) }
+    var updateError by remember { mutableStateOf<String?>(null) }
+    var updateAppliedSuccess by remember { mutableStateOf(false) }
+
+    val triggerManualUpdateCheck: () -> Unit = {
+        scope.launch {
+            updateError = null
+            updateAppliedSuccess = false
+            val res = otaManager.checkForUpdates()
+            pendingUpdateResult = res
+            showUpdateDialog = true
+        }
+    }
+
+    LaunchedEffect(startupAttempt) {
+        val prefs = context.getSharedPreferences("zs3d_startup_cache", android.content.Context.MODE_PRIVATE)
+        val cacheKey = "verified_ver_${BuildConfig.VERSION_CODE}"
+        val cacheValid = prefs.getBoolean(cacheKey, false)
+        StartupLoader.runPipeline(
+            executors = mapOf(
+                "init_core" to { true },
+                "load_save" to {
+                    LocalSaveStore(context)
+                    DeviceSettingsStore(context).load()
+                    true
+                },
+                "verify_cache" to {
+                    otaManager.loadInstalledHashes()
+                    true
+                },
+                "load_campaign" to { CampaignCatalog.allStages.size == CampaignCatalog.TOTAL_STAGES },
+                "load_world" to { StageEnvironmentCatalog.all.size == StageEnvironmentCatalog.TOTAL_ENVIRONMENTS },
+                "load_weapons" to { WeaponId.entries.isNotEmpty() && EquipmentId.entries.isNotEmpty() },
+                "load_zombies" to { ZombieVariantCatalog.all.size == ZombieVariantCatalog.TOTAL_VARIANTS },
+                "load_characters" to { CharacterPreset.entries.isNotEmpty() },
+                "check_updates" to {
+                    val res = otaManager.checkForUpdates()
+                    if (res is UpdateCheckResult.Available) {
+                        pendingUpdateResult = res
+                        showUpdateDialog = true
+                    }
+                    true
+                },
+                "finalize" to {
+                    prefs.edit().putBoolean(cacheKey, true).apply()
+                    true
+                }
+            ),
+            cacheAlreadyValid = cacheValid,
+            onState = { st -> startupState = st }
+        )
+    }
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
@@ -86,7 +180,21 @@ fun AppNavigation() {
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
+    if (!startupState.completed) {
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            SplashLoadingScreen(
+                state = startupState,
+                versionName = BuildConfig.VERSION_NAME,
+                isAr = true,
+                onRetry = { startupAttempt += 1 }
+            )
+        }
+        return
+    }
+
     val user = currentUser
+    val activeMandatoryUpdate = (pendingUpdateResult as? UpdateCheckResult.Available)?.isMandatoryEffective == true
+
     if (user == null && !offlineSession) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             AuthScreen(
@@ -106,6 +214,7 @@ fun AppNavigation() {
                 initialProviders = listOf("offline"),
                 initialFacebookId = "",
                 offlineMode = true,
+                onCheckUpdates = triggerManualUpdateCheck,
                 onSignedOut = { offlineSession = false }
             )
         }
@@ -118,9 +227,60 @@ fun AppNavigation() {
                 initialProviders = currentProviderIds(user),
                 initialFacebookId = currentFacebookId(user),
                 offlineMode = false,
+                onCheckUpdates = triggerManualUpdateCheck,
                 onSignedOut = {
                     offlineSession = false
                     currentUser = null
+                }
+            )
+        }
+    }
+
+    if (showUpdateDialog && pendingUpdateResult != null) {
+        val activeRes = pendingUpdateResult!!
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            UpdateModalDialog(
+                result = activeRes,
+                currentVersionName = BuildConfig.VERSION_NAME,
+                isAr = true,
+                isApplying = isApplyingUpdate,
+                progress = updateProgress,
+                errorMessage = updateError,
+                appliedSuccess = updateAppliedSuccess,
+                onStartUpdate = {
+                    val avail = activeRes as? UpdateCheckResult.Available ?: return@UpdateModalDialog
+                    if (avail.manifest.updateType == UpdateType.APK) {
+                        val launched = OtaUpdateManager.launchOfficialApkUpdate(context, avail.manifest.apkUrl)
+                        if (!launched) {
+                            updateError = "تعذر فتح رابط تحديث التطبيق الرسمي."
+                        }
+                    } else {
+                        scope.launch {
+                            isApplyingUpdate = true
+                            updateError = null
+                            when (val applyRes = otaManager.downloadAndApplyOta(avail.manifest) { p -> updateProgress = p }) {
+                                is OtaApplyResult.Success -> {
+                                    updateAppliedSuccess = true
+                                    updateProgress = UpdateProgress(
+                                        downloadedBytes = applyRes.totalBytes,
+                                        totalBytes = applyRes.totalBytes,
+                                        phaseAr = "تم تطبيق التحديث بنجاح",
+                                        phaseEn = "Update applied"
+                                    )
+                                }
+                                is OtaApplyResult.Failure -> {
+                                    updateError = applyRes.messageAr
+                                }
+                            }
+                            isApplyingUpdate = false
+                        }
+                    }
+                },
+                onRetryCheck = triggerManualUpdateCheck,
+                onDismiss = {
+                    if (!activeMandatoryUpdate && !isApplyingUpdate) {
+                        showUpdateDialog = false
+                    }
                 }
             )
         }
@@ -135,6 +295,7 @@ private fun AuthenticatedGameShell(
     initialProviders: List<String>,
     initialFacebookId: String,
     offlineMode: Boolean,
+    onCheckUpdates: () -> Unit = {},
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -147,6 +308,7 @@ private fun AuthenticatedGameShell(
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) { "APPLICATION_KEY missing" }
                 val localStore = LocalSaveStore(app)
+                val voice = TutorialVoiceController(app)
                 if (offlineMode) {
                     GameViewModel(
                         playerRepo = null,
@@ -158,7 +320,8 @@ private fun AuthenticatedGameShell(
                         initialDisplayName = initialDisplayName,
                         initialPhotoUrl = initialPhotoUrl,
                         initialProviders = initialProviders,
-                        initialFacebookId = initialFacebookId
+                        initialFacebookId = initialFacebookId,
+                        voiceController = voice
                     )
                 } else {
                     val dbId = app.getString(R.string.firestore_database_id)
@@ -173,7 +336,8 @@ private fun AuthenticatedGameShell(
                         initialDisplayName = initialDisplayName,
                         initialPhotoUrl = initialPhotoUrl,
                         initialProviders = initialProviders,
-                        initialFacebookId = initialFacebookId
+                        initialFacebookId = initialFacebookId,
+                        voiceController = voice
                     )
                 }
             }
@@ -187,19 +351,29 @@ private fun AuthenticatedGameShell(
     val onlineState by vm.onlineState.collectAsStateWithLifecycle()
     val purchaseInProgress by vm.purchaseInProgress.collectAsStateWithLifecycle()
     val toast by vm.toast.collectAsStateWithLifecycle()
+    val tutorialState by vm.tutorialState.collectAsStateWithLifecycle()
 
     var currentTab by remember { mutableStateOf(MainTab.HOME) }
-    val snackbarHostState = remember { SnackbarHostState() }
-
-    LaunchedEffect(toast) {
-        val t = toast ?: return@LaunchedEffect
-        snackbarHostState.showSnackbar(t.message)
-        vm.dismissToast()
+    val aiGuidePrefs = remember(context) { AiGuidePrefsStore(context) }
+    var aiGuideSettings by remember { mutableStateOf(aiGuidePrefs.load()) }
+    var aiGuideOpen by remember { mutableStateOf(false) }
+    val aiGuideVoice = remember(context) { AiGuideVoiceController(context) }
+    DisposableEffect(aiGuideVoice) {
+        onDispose { aiGuideVoice.release() }
     }
 
     val loadedProfile = (profileState as? UiState.Success)?.data
     val lang = loadedProfile?.languageEnum() ?: AppLanguage.AR
-    val layoutDir = if (lang == AppLanguage.AR) LayoutDirection.Rtl else LayoutDirection.Ltr
+    val isAr = lang == AppLanguage.AR
+    val layoutDir = if (isAr) LayoutDirection.Rtl else LayoutDirection.Ltr
+    val liveAiContext = remember(loadedProfile, hudState, activeMatch, offlineMode, tutorialState.currentStepIndex, tutorialState.active) {
+        AiGuideLiveContext.fromGameState(
+            profile = loadedProfile,
+            hud = if (activeMatch != null) hudState else null,
+            offlineMode = offlineMode,
+            tutorialStep = if (tutorialState.active) tutorialState.currentStep else null
+        )
+    }
 
     CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
         if (activeMatch != null) {
@@ -215,14 +389,54 @@ private fun AuthenticatedGameShell(
                 onUpdatePerformanceMode = vm::updatePerformanceMode,
                 onUpdateCameraSensitivity = vm::updateCameraSensitivity,
                 onUpdateButtonOffset = vm::updateHudButtonOffset,
+                onUpdateButtonStyle = vm::updateHudButtonStyle,
+                onResetSingleButton = vm::resetSingleHudButton,
                 onUpdateButtonScale = vm::updateButtonScale,
                 onResetHudLayout = vm::resetHudLayout,
                 onSendHealGift = vm::sendAllyHealGift,
                 onSendAmmoGift = vm::sendAllyAmmoGift,
                 onHudTick = vm::onHudTick,
                 onTogglePause = vm::togglePause,
-                onExitMatch = vm::exitMatch
+                onExitMatch = vm::exitMatch,
+                tutorialState = tutorialState,
+                onTutorialNext = { vm.advanceTutorialStep() },
+                onTutorialSkip = vm::skipTutorial,
+                onTutorialToggleVoice = vm::toggleTutorialVoice,
+                onTutorialSpeak = vm::speakCurrentTutorialStep,
+                onTutorialBagOpened = vm::onTutorialInMatchBagOpened,
+                onTutorialCta = { step ->
+                    vm.exitMatch()
+                    when (step.context) {
+                        TutorialContext.INVENTORY -> {
+                            currentTab = MainTab.INVENTORY
+                            vm.onTutorialTabVisited("INVENTORY")
+                        }
+                        TutorialContext.SHOP -> {
+                            currentTab = MainTab.SHOP
+                            vm.onTutorialTabVisited("SHOP")
+                        }
+                        TutorialContext.ONLINE -> {
+                            currentTab = MainTab.ONLINE
+                            vm.onTutorialTabVisited("ONLINE")
+                        }
+                        else -> currentTab = MainTab.HOME
+                    }
+                },
+                onOpenAiGuide = { aiGuideOpen = true }
             )
+            if (aiGuideOpen) {
+                AiGuideDrawerDialog(
+                    liveContext = liveAiContext,
+                    gameIsAr = isAr,
+                    settings = aiGuideSettings,
+                    onUpdateSettings = { updated ->
+                        aiGuideSettings = updated
+                        aiGuidePrefs.save(updated)
+                    },
+                    voiceController = aiGuideVoice,
+                    onDismiss = { aiGuideOpen = false }
+                )
+            }
             return@CompositionLocalProvider
         }
 
@@ -259,7 +473,10 @@ private fun AuthenticatedGameShell(
                 items.forEach { (tab, icon, label) ->
                     NavigationRailItem(
                         selected = currentTab == tab,
-                        onClick = { currentTab = tab },
+                        onClick = {
+                            currentTab = tab
+                            vm.onTutorialTabVisited(tab.name)
+                        },
                         icon = { Icon(icon, contentDescription = label) },
                         label = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
                         alwaysShowLabel = false
@@ -270,12 +487,7 @@ private fun AuthenticatedGameShell(
 
             Scaffold(
                 modifier = Modifier.weight(1f).fillMaxHeight(),
-                containerColor = ObsidianNight,
-                snackbarHost = {
-                    SnackbarHost(snackbarHostState) { data ->
-                        Snackbar(snackbarData = data)
-                    }
-                }
+                containerColor = ObsidianNight
             ) { innerPadding ->
                 Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                     when (val s = profileState) {
@@ -292,8 +504,11 @@ private fun AuthenticatedGameShell(
                                     profile = p,
                                     canClaimDaily = vm.canClaimDaily(),
                                     offlineMode = offlineMode,
+                                    animatedBgEnabled = controlSettings.homeAnimatedBgEnabled,
+                                    graphicsTier = controlSettings.graphicsTier,
                                     onClaimDaily = vm::claimDailyReward,
                                     onPlayCurrentStage = { vm.launchStage(p.highestStage.toInt()) },
+                                    onCheckUpdates = onCheckUpdates,
                                     onNavigateTab = { currentTab = it }
                                 )
                                 MainTab.STAGES -> CharacterAndStagesScreen(
@@ -331,7 +546,9 @@ private fun AuthenticatedGameShell(
                                     onEquipEquipment = vm::equipEquipment,
                                     onUseFood = vm::consumeFoodFromBag,
                                     onUseWater = vm::consumeWaterFromBag,
-                                    onUseMedkit = vm::useMedkitFromBag
+                                    onUseMedkit = vm::useMedkitFromBag,
+                                    onBuyBackpack = vm::buyBackpack,
+                                    onSortWeapons = vm::sortWeaponsInBag
                                 )
                                 MainTab.ONLINE -> OnlineScreen(
                                     profile = p,
@@ -349,19 +566,25 @@ private fun AuthenticatedGameShell(
                                     onSelectRegion = vm::selectServerRegion,
                                     onAddFriendCode = vm::addFriendByCode,
                                     onSendFriendRequest = vm::sendFriendRequestByPlayerId,
+                                    onSearchPlayers = vm::searchPlayers,
+                                    onClearPlayerSearch = vm::clearPlayerSearch,
                                     onAcceptFriendRequest = vm::acceptFriendRequest,
                                     onRejectFriendRequest = vm::rejectFriendRequest,
                                     onRemoveFriend = vm::removeFriend,
                                     onInviteFriend = vm::inviteFriendToRoom,
                                     onRespondInvite = vm::respondRoomInvite,
                                     onMatchmake = vm::requestMatchmake,
-                                    onJoinInviteCode = vm::joinServerByInviteCode,
+                                    onJoinInviteCode = { code -> vm.joinServerByInviteCode(code) },
                                     onSetSquadReady = vm::setSquadReady,
                                     onKickMember = vm::kickSquadMember,
                                     onTransferLeader = vm::transferSquadLeader,
                                     onStartServerRoom = vm::startServerRoom,
                                     onLeaveServerRoom = vm::leaveServerRoom,
-                                    onCreateServerRoom = vm::createServerRoom
+                                    onCreateServerRoom = vm::createServerRoom,
+                                    onSwitchTeam = vm::switchSquadTeam,
+                                    onRefreshPublicRooms = vm::refreshPublicRooms,
+                                    onJoinPublicRoom = vm::joinPublicRoom,
+                                    onCreateAdvancedServerRoom = vm::createAdvancedServerRoom
                                 )
                                 MainTab.SETTINGS -> SettingsAndAchievementsScreen(
                                     profile = p,
@@ -380,8 +603,18 @@ private fun AuthenticatedGameShell(
                                     onDrawDistanceChanged = vm::updateDrawDistanceScale,
                                     onFxQualityChanged = vm::updateFxQualityScale,
                                     onLightingQualityChanged = vm::updateLightingQuality,
+                                    onCustomGraphicsChanged = vm::updateCustomGraphicsEnabled,
+                                    onRenderScaleChanged = vm::updateRenderScaleOverride,
+                                    onAoChanged = vm::updateAoEnabled,
+                                    onAntiAliasingChanged = vm::updateAntiAliasingEnabled,
+                                    onLodScaleChanged = vm::updateLodScale,
+                                    onFogQualityChanged = vm::updateFogQuality,
+                                    onResetGraphicsDefaults = vm::resetGraphicsDefaults,
                                     onToggleSound = vm::toggleSound,
                                     onToggleVibration = vm::toggleVibration,
+                                    onHomeAnimatedBgChanged = vm::updateHomeAnimatedBgEnabled,
+                                    onAudioVolumesChanged = vm::updateAudioVolumes,
+                                    onWeatherSettingsChanged = vm::updateWeatherSettings,
                                     onLanguageChanged = vm::setLanguage,
                                     onFacebookLinked = { fbToken ->
                                         val u = Firebase.auth.currentUser
@@ -391,9 +624,34 @@ private fun AuthenticatedGameShell(
                                                 photoUrl = u.photoUrl?.toString().orEmpty(),
                                                 providers = currentProviderIds(u),
                                                 facebookId = currentFacebookId(u),
-                                                fbAccessToken = fbToken
+                                                fbAccessToken = fbToken,
+                                                linkedProviderLabel = "Facebook"
                                             )
                                         }
+                                    },
+                                    onAppleLinked = {
+                                        val u = Firebase.auth.currentUser
+                                        if (u != null) {
+                                            vm.syncLinkedAccount(
+                                                displayName = u.displayName ?: p.displayName,
+                                                photoUrl = u.photoUrl?.toString().orEmpty(),
+                                                providers = currentProviderIds(u),
+                                                facebookId = currentFacebookId(u),
+                                                fbAccessToken = "",
+                                                linkedProviderLabel = "Apple"
+                                            )
+                                        }
+                                    },
+                                    offlineMode = offlineMode,
+                                    serverConnected = onlineState.serverState.connected,
+                                    activeLinkCode = onlineState.serverState.activeLinkCode,
+                                    linkCodeError = onlineState.serverState.linkCodeError,
+                                    onCreateLinkCode = vm::createAccountLinkCode,
+                                    onRedeemLinkCode = vm::redeemAccountLinkCode,
+                                    onMigrateGuest = vm::migrateGuestLocalProgress,
+                                    onReplayTutorial = {
+                                        currentTab = MainTab.HOME
+                                        vm.replayTutorial()
                                     },
                                     onSignOut = {
                                         if (offlineMode) onSignedOut()
@@ -403,8 +661,115 @@ private fun AuthenticatedGameShell(
                             }
                         }
                     }
+                    // Spotlight pointer & non-intrusive AI Guide card during active tutorial ONLY
+                    if (tutorialState.active && !tutorialState.welcomeVisible && !tutorialState.completionVisible) {
+                        val step = tutorialState.currentStep
+                        val pointerLabel = when (step.highlightTag) {
+                            "tab_shop" -> if (isAr) "افتح المتجر" else "Open Shop"
+                            "tab_online" -> if (isAr) "افتح الأونلاين" else "Open Online"
+                            "hud_bag_button" -> if (isAr) "افتح الحقيبة" else "Open Bag"
+                            else -> null
+                        }
+                        if (pointerLabel != null) {
+                            TutorialSpotlightPointer(
+                                label = pointerLabel,
+                                arrowDown = false,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(top = 12.dp, start = 12.dp)
+                            )
+                        }
+                        TutorialGuideCard(
+                            state = tutorialState,
+                            isAr = isAr,
+                            compactMode = false,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(12.dp),
+                            onNext = { vm.advanceTutorialStep() },
+                            onSkip = vm::skipTutorial,
+                            onToggleVoice = vm::toggleTutorialVoice,
+                            onSpeakCurrent = vm::speakCurrentTutorialStep,
+                            onCtaAction = { activeStep ->
+                                when (activeStep.context) {
+                                    TutorialContext.HOME, TutorialContext.IN_GAME -> {
+                                        val st = loadedProfile?.highestStage?.toInt() ?: 1
+                                        vm.launchStage(st)
+                                    }
+                                    TutorialContext.INVENTORY -> {
+                                        currentTab = MainTab.INVENTORY
+                                        vm.onTutorialTabVisited("INVENTORY")
+                                    }
+                                    TutorialContext.SHOP -> {
+                                        currentTab = MainTab.SHOP
+                                        vm.onTutorialTabVisited("SHOP")
+                                    }
+                                    TutorialContext.ONLINE -> {
+                                        currentTab = MainTab.ONLINE
+                                        vm.onTutorialTabVisited("ONLINE")
+                                    }
+                                    TutorialContext.SETTINGS -> currentTab = MainTab.SETTINGS
+                                }
+                            }
+                        )
+                    }
+
+                    if (aiGuideSettings.showFloatingOrb &&
+                        !tutorialState.active &&
+                        !tutorialState.welcomeVisible &&
+                        !tutorialState.completionVisible
+                    ) {
+                        AiGuideFloatingButton(
+                            hasUrgentAlert = liveAiContext.hasUrgentAlert,
+                            isAr = isAr,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 14.dp, bottom = 14.dp),
+                            onClick = { aiGuideOpen = true }
+                        )
+                    }
+
+                    SurvivalFeedbackHost(
+                        toast = toast,
+                        language = lang,
+                        onDismiss = vm::dismissToast,
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
                 }
             }
+        }
+
+        if (aiGuideOpen) {
+            AiGuideDrawerDialog(
+                liveContext = liveAiContext,
+                gameIsAr = isAr,
+                settings = aiGuideSettings,
+                onUpdateSettings = { updated ->
+                    aiGuideSettings = updated
+                    aiGuidePrefs.save(updated)
+                },
+                voiceController = aiGuideVoice,
+                onDismiss = { aiGuideOpen = false }
+            )
+        }
+
+        if (tutorialState.welcomeVisible) {
+            TutorialWelcomeOverlay(
+                isAr = isAr,
+                onStart = vm::startTutorialFromWelcome,
+                onSkip = vm::skipTutorial,
+                onToggleLanguage = {
+                    vm.setLanguage(if (isAr) AppLanguage.EN else AppLanguage.AR)
+                }
+            )
+        }
+        if (tutorialState.completionVisible) {
+            TutorialCompletionDialog(
+                isAr = isAr,
+                rewardGranted = tutorialState.completionGrantedReward,
+                isReplay = tutorialState.isReplayMode,
+                onDismiss = vm::dismissTutorialCompletion
+            )
         }
     }
 }

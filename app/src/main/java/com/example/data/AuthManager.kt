@@ -25,9 +25,11 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FacebookAuthProvider
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseAuthUserCollisionException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -37,27 +39,269 @@ import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 
+/** Public APK signing key hash hint for Meta Developers Console diagnostics (not a secret). */
+const val ANDROID_DEBUG_KEY_HASH_HINT = "w4Lp3ISFojXibQYPLY0dYd2tAlE="
+
+/**
+ * Pure Kotlin mapper for Firebase Auth & OAuth (Facebook/Apple/Google) error codes and messages.
+ * Produces clear, actionable Arabic/English messages with zero Android/Firebase runtime dependency.
+ */
+object AuthErrorMapper {
+    fun map(
+        provider: String,
+        errorCode: String?,
+        rawMessage: String?,
+        linkToCurrentUser: Boolean = false,
+        isArabic: Boolean = true
+    ): AuthMappedError {
+        val code = errorCode.orEmpty().trim().uppercase()
+        val msg = rawMessage.orEmpty().trim()
+        val lower = msg.lowercase()
+        val prov = provider.lowercase()
+
+        if (code == "ERROR_WEB_CONTEXT_CANCELED" ||
+            "cancel" in lower ||
+            "dismiss" in lower ||
+            "user canceled" in lower
+        ) {
+            return AuthMappedError(
+                cancelled = true,
+                code = code.ifBlank { "CANCELLED" },
+                message = if (isArabic) "تم إلغاء تسجيل الدخول." else "Sign-in cancelled."
+            )
+        }
+
+        if (code == "ERROR_PROVIDER_ALREADY_LINKED") {
+            return AuthMappedError(
+                cancelled = false,
+                code = code,
+                message = when {
+                    prov == "facebook" && isArabic -> "حساب Facebook مرتبط بالفعل بحسابك الحالي."
+                    prov == "apple" && isArabic -> "حساب Apple مرتبط بالفعل بحسابك الحالي."
+                    isArabic -> "طريقة تسجيل الدخول هذه مرتبطة بالفعل بحسابك."
+                    else -> "This sign-in provider is already linked to your account."
+                }
+            )
+        }
+
+        if (code == "ERROR_CREDENTIAL_ALREADY_IN_USE") {
+            return AuthMappedError(
+                cancelled = false,
+                code = code,
+                message = when {
+                    prov == "facebook" && isArabic ->
+                        "حساب Facebook هذا مرتبط بالفعل بلاعب آخر. لا يمكن إنشاء حسابات مكررة."
+                    prov == "apple" && isArabic ->
+                        "حساب Apple هذا مرتبط بالفعل بلاعب آخر. لا يمكن إنشاء حسابات مكررة."
+                    isArabic -> "هذا الحساب مرتبط بالفعل بلاعب آخر."
+                    else -> "This provider account is already linked to another player."
+                }
+            )
+        }
+
+        if (code == "ERROR_ACCOUNT_EXISTS_WITH_DIFFERENT_CREDENTIAL") {
+            return AuthMappedError(
+                cancelled = false,
+                code = code,
+                message = when {
+                    linkToCurrentUser && isArabic ->
+                        "هذا البريد مرتبط بحساب آخر. سجّل الدخول بالحساب الأساسي أو استخدم رمز الربط (Link Code) لدمج الحسابين."
+                    prov == "facebook" && isArabic ->
+                        "هذا البريد مرتبط بحساب Google أو البريد مسجّل مسبقاً. سجّل الدخول به أولاً ثم اربط Facebook من الإعدادات للحفاظ على نفس Player ID."
+                    prov == "apple" && isArabic ->
+                        "هذا البريد مرتبط بحساب آخر. سجّل الدخول به أولاً ثم اربط Apple من الإعدادات للحفاظ على نفس Player ID."
+                    isArabic ->
+                        "هذا البريد مرتبط بطريقة دخول أخرى. سجّل الدخول بها أولاً ثم اربط الحساب من الإعدادات."
+                    else ->
+                        "This email is already linked to another sign-in method. Sign in with it first, then link this provider in Settings."
+                }
+            )
+        }
+
+        if (prov == "facebook") {
+            if ("key hash" in lower || "invalid key" in lower) {
+                return AuthMappedError(
+                    cancelled = false,
+                    code = "FB_KEY_HASH_MISMATCH",
+                    message = if (isArabic) {
+                        "توقيع Android Key Hash غير مسجّل في Meta Developers Console. أضف المفتاح: $ANDROID_DEBUG_KEY_HASH_HINT"
+                    } else {
+                        "Android Key Hash is missing in Meta Developers Console. Add: $ANDROID_DEBUG_KEY_HASH_HINT"
+                    }
+                )
+            }
+            if ("app not set up" in lower || "not configured" in lower || "development mode" in lower || "not active" in lower) {
+                return AuthMappedError(
+                    cancelled = false,
+                    code = "FB_APP_MODE_RESTRICTED",
+                    message = if (isArabic) {
+                        "تطبيق Meta في وضع التطوير أو غير مكتمل الإعداد. أضف حسابك كـ Tester أو فعّل الوضع المباشر (Live) في Meta Developers Console."
+                    } else {
+                        "Meta app is in Development Mode or incomplete. Add your account as a Tester or switch the app to Live mode."
+                    }
+                )
+            }
+            if ("client token" in lower || "application id" in lower || "invalid app id" in lower) {
+                return AuthMappedError(
+                    cancelled = false,
+                    code = "FB_BAD_CONFIG",
+                    message = if (isArabic) {
+                        "بيانات Meta غير صالحة (facebook_app_id أو facebook_client_token). راجعها في Meta Developers Console وأعد البناء."
+                    } else {
+                        "Invalid Meta configuration (facebook_app_id or facebook_client_token). Verify in Meta Developers Console and rebuild."
+                    }
+                )
+            }
+        }
+
+        return when {
+            code == "ERROR_OPERATION_NOT_ALLOWED" || "operation-not-allowed" in lower || "not enabled" in lower ->
+                AuthMappedError(
+                    cancelled = false,
+                    code = code.ifBlank { "ERROR_OPERATION_NOT_ALLOWED" },
+                    message = when {
+                        prov == "facebook" && isArabic ->
+                            "مزود Facebook غير مفعّل في Firebase Console. فعّل Facebook وأضف App ID وApp Secret وRedirect URI: https://gen-lang-client-0983327498.firebaseapp.com/__/auth/handler"
+                        prov == "apple" && isArabic ->
+                            "مزود Apple غير مفعّل في Firebase Console. يتطلب حساب Apple Developer مدفوعاً (Service ID وTeam ID ومفتاح .p8)."
+                        isArabic -> "طريقة تسجيل الدخول هذه غير مفعّلة حالياً في Firebase Console."
+                        else -> "This sign-in provider is not enabled in Firebase Console."
+                    }
+                )
+            code == "ERROR_WEB_CONTEXT_ALREADY_PRESENTED" ->
+                AuthMappedError(
+                    cancelled = false,
+                    code = code,
+                    message = if (isArabic) "نافذة تسجيل الدخول مفتوحة بالفعل. أغلقها وحاول مجدداً." else "A sign-in window is already open. Close it and retry."
+                )
+            code == "ERROR_WEB_INTERNAL_ERROR" ->
+                AuthMappedError(
+                    cancelled = false,
+                    code = code,
+                    message = when {
+                        prov == "apple" && isArabic ->
+                            "تعذر إتمام مصادقة Apple عبر المتصفح. تأكد من تفعيل Apple Provider ووجود Redirect URI الصحيح في Firebase وApple Developer."
+                        isArabic -> "حدث خطأ داخلي أثناء فتح نافذة تسجيل الدخول. حاول مجدداً."
+                        else -> "Internal web auth error. Check OAuth provider configuration and try again."
+                    }
+                )
+            code == "ERROR_REQUIRES_RECENT_LOGIN" ->
+                AuthMappedError(
+                    cancelled = false,
+                    code = code,
+                    message = if (isArabic) "لأسباب أمنية، سجّل خروجك ثم أعد الدخول قبل ربط هذا الحساب." else "For security, please sign in again before linking this account."
+                )
+            code == "ERROR_USER_DISABLED" ->
+                AuthMappedError(
+                    cancelled = false,
+                    code = code,
+                    message = if (isArabic) "تم تعطيل هذا الحساب. تواصل مع الدعم الفني." else "This account has been disabled."
+                )
+            code == "ERROR_INVALID_CREDENTIAL" || code == "ERROR_WRONG_PASSWORD" || code == "ERROR_USER_NOT_FOUND" ||
+                "invalid-credential" in lower || "wrong-password" in lower || "user-not-found" in lower ->
+                AuthMappedError(
+                    cancelled = false,
+                    code = code.ifBlank { "ERROR_INVALID_CREDENTIAL" },
+                    message = when {
+                        prov == "facebook" && isArabic ->
+                            "بيانات اعتماد Facebook غير صالحة أو منتهية. تأكد من تطابق App ID وApp Secret بين Meta وFirebase."
+                        prov == "apple" && isArabic ->
+                            "بيانات اعتماد Apple غير صالحة أو منتهية. راجع إعدادات Service ID ومفتاح .p8 في Firebase."
+                        isArabic -> "البريد الإلكتروني أو كلمة المرور غير صحيحة."
+                        else -> "Invalid credentials. Please try again."
+                    }
+                )
+            code == "ERROR_EMAIL_ALREADY_IN_USE" || "email-already-in-use" in lower ->
+                AuthMappedError(
+                    cancelled = false,
+                    code = code.ifBlank { "ERROR_EMAIL_ALREADY_IN_USE" },
+                    message = if (isArabic) "هذا البريد الإلكتروني مستخدم بالفعل. جرّب تسجيل الدخول." else "This email is already in use. Try signing in."
+                )
+            code == "ERROR_WEAK_PASSWORD" || "weak-password" in lower ->
+                AuthMappedError(
+                    cancelled = false,
+                    code = code.ifBlank { "ERROR_WEAK_PASSWORD" },
+                    message = if (isArabic) "كلمة المرور ضعيفة جداً. استخدم 6 أحرف على الأقل." else "Password is too weak (minimum 6 characters)."
+                )
+            code == "ERROR_INVALID_EMAIL" || "invalid-email" in lower ->
+                AuthMappedError(
+                    cancelled = false,
+                    code = code.ifBlank { "ERROR_INVALID_EMAIL" },
+                    message = if (isArabic) "صيغة البريد الإلكتروني غير صحيحة." else "Invalid email address format."
+                )
+            code == "ERROR_TOO_MANY_REQUESTS" || "too-many-requests" in lower ->
+                AuthMappedError(
+                    cancelled = false,
+                    code = code.ifBlank { "ERROR_TOO_MANY_REQUESTS" },
+                    message = if (isArabic) "محاولات كثيرة متتالية. انتظر قليلاً ثم حاول مجدداً." else "Too many attempts. Please wait a moment and try again."
+                )
+            code == "ERROR_NETWORK_REQUEST_FAILED" || "network" in lower || "timeout" in lower ->
+                AuthMappedError(
+                    cancelled = false,
+                    code = code.ifBlank { "ERROR_NETWORK_REQUEST_FAILED" },
+                    message = if (isArabic) "تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مجدداً." else "Network error. Check your connection and try again."
+                )
+            else ->
+                AuthMappedError(
+                    cancelled = false,
+                    code = code.ifBlank { "AUTH_ERROR" },
+                    message = msg.ifBlank {
+                        when (prov) {
+                            "facebook" -> if (isArabic) "فشل تسجيل الدخول باستخدام Facebook." else "Facebook sign-in failed."
+                            "apple" -> if (isArabic) "تعذر إتمام تسجيل الدخول عبر Apple." else "Apple sign-in failed."
+                            "google" -> if (isArabic) "فشل تسجيل الدخول عبر Google." else "Google sign-in failed."
+                            else -> if (isArabic) "فشل تسجيل الدخول." else "Sign-in failed."
+                        }
+                    }
+                )
+        }
+    }
+}
+
+data class AuthMappedError(
+    val cancelled: Boolean,
+    val code: String,
+    val message: String
+)
+
 object FacebookAuthBridge {
     val callbackManager: CallbackManager = CallbackManager.Factory.create()
     @Volatile var lastAccessToken: String = ""
+    @Volatile var lastAccessTokenExpiresAtMs: Long = 0L
+
+    /** Stores a verified Facebook user token alongside its expiry timestamp (never logged). */
+    fun storeVerifiedToken(token: String, expiresAtMs: Long) {
+        if (token.isBlank()) {
+            clear()
+            return
+        }
+        lastAccessToken = token
+        lastAccessTokenExpiresAtMs = expiresAtMs
+    }
 
     /** Returns an active non-expired Facebook OAuth user token, or empty string if missing/expired. */
-    fun currentActiveToken(): String {
+    fun currentActiveToken(nowMs: Long = System.currentTimeMillis()): String {
         val sdkToken = runCatching {
             if (FacebookSdk.isInitialized()) AccessToken.getCurrentAccessToken() else null
         }.getOrNull()
         if (sdkToken != null) {
             if (sdkToken.isExpired) {
-                lastAccessToken = ""
+                clear()
                 return ""
             }
             return sdkToken.token
+        }
+        if (lastAccessToken.isBlank()) return ""
+        if (lastAccessTokenExpiresAtMs > 0L && nowMs >= lastAccessTokenExpiresAtMs) {
+            clear()
+            return ""
         }
         return lastAccessToken
     }
 
     fun clear() {
         lastAccessToken = ""
+        lastAccessTokenExpiresAtMs = 0L
     }
 }
 
@@ -125,6 +369,43 @@ fun currentProviderIds(user: FirebaseUser?): List<String> =
 
 fun currentFacebookId(user: FirebaseUser?): String =
     user?.providerData?.firstOrNull { it.providerId == FacebookAuthProvider.PROVIDER_ID }?.uid.orEmpty()
+
+fun currentAppleId(user: FirebaseUser?): String =
+    user?.providerData?.firstOrNull { it.providerId == "apple.com" }?.uid.orEmpty()
+
+/**
+ * Recovers an in-flight Firebase OAuthProvider flow (e.g. Sign in with Apple) if Android
+ * recreated the Activity during the browser Custom Tab roundtrip.
+ */
+fun checkPendingOAuthResult(
+    scope: CoroutineScope,
+    onAuthSuccess: (providerId: String) -> Unit,
+    onAuthError: (String) -> Unit,
+    onAuthCancelled: () -> Unit = {},
+    onNoPending: () -> Unit = {}
+) {
+    val pending = runCatching { Firebase.auth.pendingAuthResult }.getOrNull()
+    if (pending == null) {
+        onNoPending()
+        return
+    }
+    scope.launch {
+        try {
+            val result = pending.await()
+            val pid = result.credential?.provider ?: result.additionalUserInfo?.providerId ?: "apple.com"
+            onAuthSuccess(pid)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val mapped = AuthErrorMapper.map(
+                provider = "apple",
+                errorCode = (e as? FirebaseAuthException)?.errorCode,
+                rawMessage = e.localizedMessage
+            )
+            if (mapped.cancelled) onAuthCancelled() else onAuthError(mapped.message)
+        }
+    }
+}
 
 fun attemptAutoSignIn(
     context: Context,
@@ -245,22 +526,36 @@ fun onFacebookSignInClicked(
         return
     }
     if (!ensureFacebookSdkReady(context)) {
+        val missing = facebookMissingConfigKeys(context).joinToString(", ")
         onAuthError(
-            "إعداد Meta Facebook Login غير مكتمل بعد: أضف facebook_app_id و facebook_client_token الحقيقيين من Meta Developers Console ثم أعد البناء."
+            "إعداد Meta Facebook Login غير مكتمل بعد (مفقود: $missing). أضف facebook_app_id و facebook_client_token الحقيقيين من Meta Developers Console ثم أعد البناء."
         )
         return
+    }
+    if (linkToCurrentUser) {
+        val current = Firebase.auth.currentUser
+        if (current == null) {
+            onAuthError("سجّل الدخول بحساب سحابي أولاً قبل ربط حساب Facebook.")
+            return
+        }
+        if (current.providerData.any { it.providerId == FacebookAuthProvider.PROVIDER_ID }) {
+            onAuthError("حساب Facebook مرتبط بالفعل بحسابك الحالي.")
+            return
+        }
     }
     val loginManager = LoginManager.getInstance()
     loginManager.registerCallback(
         FacebookAuthBridge.callbackManager,
         object : FacebookCallback<LoginResult> {
             override fun onSuccess(result: LoginResult) {
-                val fbToken = result.accessToken.token
-                if (result.accessToken.isExpired || fbToken.isBlank()) {
+                val accessToken = result.accessToken
+                val fbToken = accessToken.token
+                if (accessToken.isExpired || fbToken.isBlank()) {
                     FacebookAuthBridge.clear()
                     onAuthError("انتهت صلاحية جلسة Facebook. حاول تسجيل الدخول مجدداً.")
                     return
                 }
+                val expiresAtMs = accessToken.expires?.time ?: 0L
                 scope.launch {
                     try {
                         val credential = FacebookAuthProvider.getCredential(fbToken)
@@ -272,23 +567,21 @@ fun onFacebookSignInClicked(
                             Firebase.auth.signInWithCredential(credential).await()
                         }
                         // Store only after Firebase verifies the credential (never logged)
-                        FacebookAuthBridge.lastAccessToken = fbToken
+                        FacebookAuthBridge.storeVerifiedToken(fbToken, expiresAtMs)
                         onAuthSuccess(fbToken)
-                    } catch (e: FirebaseAuthUserCollisionException) {
-                        FacebookAuthBridge.clear()
-                        Log.w("Auth", "Facebook account collision")
-                        onAuthError(
-                            if (linkToCurrentUser) {
-                                "حساب Facebook هذا مرتبط بالفعل بلاعب آخر. لا يمكن إنشاء حسابات مكررة."
-                            } else {
-                                "هذا البريد مرتبط بحساب Google مسجّل مسبقاً. سجّل الدخول عبر Google أولاً ثم اربط حساب Facebook من الإعدادات."
-                            }
-                        )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        Log.e("Auth", "Firebase Facebook auth failed", e)
-                        onAuthError(e.localizedMessage ?: "فشل التحقق من حساب Facebook عبر Firebase.")
+                        FacebookAuthBridge.clear()
+                        val code = (e as? FirebaseAuthException)?.errorCode
+                        Log.w("Auth", "Firebase Facebook auth failed: ${code ?: e.javaClass.simpleName}")
+                        val mapped = AuthErrorMapper.map(
+                            provider = "facebook",
+                            errorCode = code,
+                            rawMessage = e.localizedMessage,
+                            linkToCurrentUser = linkToCurrentUser
+                        )
+                        if (mapped.cancelled) onAuthCancelled() else onAuthError(mapped.message)
                     }
                 }
             }
@@ -298,8 +591,14 @@ fun onFacebookSignInClicked(
             }
 
             override fun onError(error: FacebookException) {
-                Log.e("Auth", "Facebook OAuth error", error)
-                onAuthError(error.localizedMessage ?: "فشل تسجيل الدخول باستخدام Facebook.")
+                Log.w("Auth", "Facebook OAuth error: ${error.javaClass.simpleName}")
+                val mapped = AuthErrorMapper.map(
+                    provider = "facebook",
+                    errorCode = null,
+                    rawMessage = error.localizedMessage,
+                    linkToCurrentUser = linkToCurrentUser
+                )
+                if (mapped.cancelled) onAuthCancelled() else onAuthError(mapped.message)
             }
         }
     )
@@ -307,8 +606,219 @@ fun onFacebookSignInClicked(
         loginManager.logInWithReadPermissions(activity, listOf("public_profile", "email"))
     } catch (e: Exception) {
         Log.e("Auth", "Unable to start Facebook Login", e)
-        onAuthError(e.localizedMessage ?: "تعذر بدء تسجيل الدخول باستخدام Facebook.")
+        val mapped = AuthErrorMapper.map(
+            provider = "facebook",
+            errorCode = null,
+            rawMessage = e.localizedMessage,
+            linkToCurrentUser = linkToCurrentUser
+        )
+        if (mapped.cancelled) onAuthCancelled() else onAuthError(mapped.message)
     }
+}
+
+private fun validateEmailAndPassword(email: String, password: String): String? {
+    val cleanEmail = email.trim()
+    if (cleanEmail.isBlank() || !cleanEmail.contains("@") || !cleanEmail.contains(".")) {
+        return "أدخل بريداً إلكترونياً صالحاً."
+    }
+    if (password.length < 6) {
+        return "يجب أن تتكون كلمة المرور من 6 أحرف على الأقل."
+    }
+    return null
+}
+
+/** Signs in with real Firebase Email & Password authentication. */
+fun onEmailSignInClicked(
+    context: Context,
+    email: String,
+    password: String,
+    scope: CoroutineScope,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit
+) {
+    if (!isNetworkAvailable(context)) {
+        onAuthError("لا يوجد اتصال بالإنترنت. تحقق من الشبكة وحاول مجدداً.")
+        return
+    }
+    validateEmailAndPassword(email, password)?.let { onAuthError(it); return }
+    val cleanEmail = email.trim()
+    scope.launch {
+        try {
+            Firebase.auth.signInWithEmailAndPassword(cleanEmail, password).await()
+            onAuthSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("Auth", "Email sign-in failed: ${e.message}")
+            onAuthError(friendlyFirebaseAuthError(e, "فشل تسجيل الدخول بالبريد الإلكتروني."))
+        }
+    }
+}
+
+/** Registers a new Firebase Email & Password account. */
+fun onEmailRegisterClicked(
+    context: Context,
+    email: String,
+    password: String,
+    scope: CoroutineScope,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit
+) {
+    if (!isNetworkAvailable(context)) {
+        onAuthError("لا يوجد اتصال بالإنترنت. تحقق من الشبكة وحاول مجدداً.")
+        return
+    }
+    validateEmailAndPassword(email, password)?.let { onAuthError(it); return }
+    val cleanEmail = email.trim()
+    scope.launch {
+        try {
+            Firebase.auth.createUserWithEmailAndPassword(cleanEmail, password).await()
+            onAuthSuccess()
+        } catch (e: FirebaseAuthUserCollisionException) {
+            onAuthError("هذا البريد الإلكتروني مسجّل بالفعل. استخدم تسجيل الدخول أو اربطه من الإعدادات.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w("Auth", "Email registration failed: ${e.message}")
+            onAuthError(friendlyFirebaseAuthError(e, "تعذر إنشاء الحساب بالبريد الإلكتروني."))
+        }
+    }
+}
+
+/** Sends a real Firebase password-reset email. */
+fun onEmailPasswordResetClicked(
+    context: Context,
+    email: String,
+    scope: CoroutineScope,
+    onSuccess: (String) -> Unit,
+    onError: (String) -> Unit
+) {
+    if (!isNetworkAvailable(context)) {
+        onError("لا يوجد اتصال بالإنترنت. تحقق من الشبكة وحاول مجدداً.")
+        return
+    }
+    val cleanEmail = email.trim()
+    if (cleanEmail.isBlank() || !cleanEmail.contains("@") || !cleanEmail.contains(".")) {
+        onError("أدخل بريداً إلكترونياً صالحاً لإرسال رابط استعادة كلمة المرور.")
+        return
+    }
+    scope.launch {
+        try {
+            Firebase.auth.sendPasswordResetEmail(cleanEmail).await()
+            onSuccess("تم إرسال رابط إعادة تعيين كلمة المرور إلى $cleanEmail")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onError(friendlyFirebaseAuthError(e, "تعذر إرسال رابط إعادة تعيين كلمة المرور."))
+        }
+    }
+}
+
+/** Links Email & Password credentials to the current signed-in Firebase account (keeps same Player ID). */
+fun linkEmailToCurrentUser(
+    context: Context,
+    email: String,
+    password: String,
+    scope: CoroutineScope,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit
+) {
+    if (!isNetworkAvailable(context)) {
+        onError("لا يوجد اتصال بالإنترنت. تحقق من الشبكة وحاول مجدداً.")
+        return
+    }
+    validateEmailAndPassword(email, password)?.let { onError(it); return }
+    val current = Firebase.auth.currentUser ?: run {
+        onError("سجّل الدخول بحساب سحابي أولاً قبل ربط البريد الإلكتروني.")
+        return
+    }
+    scope.launch {
+        try {
+            val cred = com.google.firebase.auth.EmailAuthProvider.getCredential(email.trim(), password)
+            current.linkWithCredential(cred).await()
+            onSuccess()
+        } catch (e: FirebaseAuthUserCollisionException) {
+            onError("هذا البريد الإلكتروني مرتبط بحساب آخر بالفعل.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            onError(friendlyFirebaseAuthError(e, "تعذر ربط البريد الإلكتروني بالحساب الحالي."))
+        }
+    }
+}
+
+/**
+ * Initiates Sign in with Apple via Firebase OAuthProvider("apple.com").
+ * Fails honestly with clear guidance if Apple provider/Service ID is not yet enabled in Firebase Console.
+ */
+fun onAppleSignInClicked(
+    context: Context,
+    scope: CoroutineScope,
+    linkToCurrentUser: Boolean = false,
+    onAuthSuccess: () -> Unit,
+    onAuthError: (String) -> Unit,
+    onAuthCancelled: () -> Unit = {}
+) {
+    if (!isNetworkAvailable(context)) {
+        onAuthError("لا يوجد اتصال بالإنترنت. تحقق من الشبكة وحاول مجدداً.")
+        return
+    }
+    val activity = context.findActivity() ?: run {
+        onAuthError("تعذر فتح تسجيل الدخول عبر Apple بدون نشاط Android.")
+        return
+    }
+    val auth = Firebase.auth
+    if (linkToCurrentUser) {
+        val current = auth.currentUser
+        if (current == null) {
+            onAuthError("سجّل الدخول بحساب سحابي أولاً قبل ربط حساب Apple.")
+            return
+        }
+        if (current.providerData.any { it.providerId == "apple.com" }) {
+            onAuthError("حساب Apple مرتبط بالفعل بحسابك الحالي.")
+            return
+        }
+    }
+    val provider = OAuthProvider.newBuilder("apple.com").apply {
+        scopes = listOf("email", "name")
+    }.build()
+    scope.launch {
+        try {
+            // Check pending OAuth result first in case Android recreated the Activity during Custom Tab return.
+            val pending = runCatching { auth.pendingAuthResult }.getOrNull()
+            if (pending != null) {
+                pending.await()
+            } else if (linkToCurrentUser) {
+                val user = auth.currentUser
+                    ?: throw IllegalStateException("سجّل الدخول أولاً قبل ربط حساب Apple.")
+                user.startActivityForLinkWithProvider(activity, provider).await()
+            } else {
+                auth.startActivityForSignInWithProvider(activity, provider).await()
+            }
+            onAuthSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            val code = (e as? FirebaseAuthException)?.errorCode
+            Log.w("Auth", "Apple OAuth failed: ${code ?: e.javaClass.simpleName}")
+            val mapped = AuthErrorMapper.map(
+                provider = "apple",
+                errorCode = code,
+                rawMessage = e.localizedMessage,
+                linkToCurrentUser = linkToCurrentUser
+            )
+            if (mapped.cancelled) onAuthCancelled() else onAuthError(mapped.message)
+        }
+    }
+}
+
+private fun friendlyFirebaseAuthError(e: Exception, fallback: String): String {
+    val mapped = AuthErrorMapper.map(
+        provider = "email",
+        errorCode = (e as? FirebaseAuthException)?.errorCode,
+        rawMessage = e.localizedMessage
+    )
+    return mapped.message.ifBlank { fallback }
 }
 
 fun signOutUser(

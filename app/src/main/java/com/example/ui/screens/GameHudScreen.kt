@@ -12,6 +12,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.displayCutoutPadding
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.Psychology
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.TouchApp
@@ -67,9 +69,11 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -97,7 +101,12 @@ import com.example.game.model.AppLanguage
 import com.example.game.model.ControlAndGraphicsSettings
 import com.example.game.model.GraphicsTier
 import com.example.game.model.HudButtonOffset
+import com.example.game.model.HudButtonStyle
 import com.example.game.model.HudControlId
+import com.example.game.tutorial.TutorialContext
+import com.example.game.tutorial.TutorialProgressState
+import com.example.game.tutorial.TutorialStepDef
+import com.example.ui.components.TutorialGuideCard
 import com.example.ui.theme.AlertCrimson
 import com.example.ui.theme.EmeraldBio
 import com.example.ui.theme.HazardAmber
@@ -119,17 +128,30 @@ fun GameHudScreen(
     onUpdatePerformanceMode: (Boolean) -> Unit,
     onUpdateCameraSensitivity: (Float) -> Unit,
     onUpdateButtonOffset: (HudControlId, HudButtonOffset) -> Unit,
+    onUpdateButtonStyle: (HudControlId, HudButtonStyle) -> Unit = { _, _ -> },
+    onResetSingleButton: (HudControlId) -> Unit = {},
     onUpdateButtonScale: (Float) -> Unit,
     onResetHudLayout: () -> Unit,
     onSendHealGift: () -> Unit,
     onSendAmmoGift: () -> Unit,
     onHudTick: (HudSnapshot) -> Unit,
     onTogglePause: () -> Unit,
-    onExitMatch: () -> Unit
+    onExitMatch: () -> Unit,
+    tutorialState: TutorialProgressState = TutorialProgressState(),
+    onTutorialNext: () -> Unit = {},
+    onTutorialSkip: () -> Unit = {},
+    onTutorialToggleVoice: () -> Unit = {},
+    onTutorialSpeak: () -> Unit = {},
+    onTutorialBagOpened: () -> Unit = {},
+    onTutorialCta: (TutorialStepDef) -> Unit = {},
+    onOpenAiGuide: (() -> Unit)? = null
 ) {
     val isAr = language == AppLanguage.AR
     var editLayoutMode by remember { mutableStateOf(false) }
+    var selectedControlId by remember { mutableStateOf(HudControlId.FIRE) }
     var showBagDialog by remember { mutableStateOf(false) }
+    val latestSettings by rememberUpdatedState(settings)
+    val latestOnOffset by rememberUpdatedState(onUpdateButtonOffset)
 
     BackHandler {
         when {
@@ -145,6 +167,8 @@ fun GameHudScreen(
 
     fun Modifier.customControl(id: HudControlId): Modifier {
         val off = settings.offsetFor(id)
+        val st = settings.styleFor(id)
+        val isSelected = editLayoutMode && selectedControlId == id
         return this
             .offset {
                 IntOffset(
@@ -152,28 +176,43 @@ fun GameHudScreen(
                     y = (off.yDp * density.density).roundToInt()
                 )
             }
+            .alpha(if (editLayoutMode) maxOf(st.alpha, 0.55f) else st.alpha.coerceIn(0.35f, 1.0f))
             .then(
                 if (editLayoutMode) {
                     Modifier
-                        .border(1.5.dp, HazardAmber, CircleShape)
-                        .pointerInput(id, off) {
-                            detectDragGestures { change, drag ->
-                                change.consume()
-                                val dxDp = drag.x / density.density
-                                val dyDp = drag.y / density.density
-                                val cur = settings.offsetFor(id)
-                                onUpdateButtonOffset(
-                                    id,
-                                    HudButtonOffset(
-                                        (cur.xDp + dxDp).coerceIn(-220f, 220f),
-                                        (cur.yDp + dyDp).coerceIn(-160f, 160f)
+                        .border(
+                            width = if (isSelected) 2.5.dp else 1.5.dp,
+                            color = if (isSelected) SignalCyan else HazardAmber,
+                            shape = CircleShape
+                        )
+                        .pointerInput(id) {
+                            detectDragGestures(
+                                onDragStart = { selectedControlId = id },
+                                onDrag = { change, drag ->
+                                    change.consume()
+                                    val dxDp = drag.x / density.density
+                                    val dyDp = drag.y / density.density
+                                    val cur = latestSettings.offsetFor(id)
+                                    latestOnOffset(
+                                        id,
+                                        HudButtonOffset(
+                                            (cur.xDp + dxDp).coerceIn(-220f, 220f),
+                                            (cur.yDp + dyDp).coerceIn(-160f, 160f)
+                                        )
                                     )
-                                )
-                            }
+                                }
+                            )
                         }
+                        .clickable { selectedControlId = id }
                 } else Modifier
             )
     }
+
+    fun ctrlSize(baseDp: Float, id: HudControlId): Dp =
+        (baseDp * btnScale * settings.styleFor(id).scale.coerceIn(0.7f, 1.5f)).dp
+
+    fun ctrlIconScale(id: HudControlId): Float =
+        settings.styleFor(id).iconScale.coerceIn(0.7f, 1.4f)
 
     // Lock combat HUD layout direction to LTR so left = move joystick, right = shoot/ADS/actions
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
@@ -368,41 +407,89 @@ fun GameHudScreen(
                     verticalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     if (editLayoutMode) {
+                        val selStyle = settings.styleFor(selectedControlId)
                         Surface(
-                            color = ObsidianNight.copy(alpha = 0.92f),
+                            color = ObsidianNight.copy(alpha = 0.94f),
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.border(1.5.dp, HazardAmber, RoundedCornerShape(14.dp))
+                            modifier = Modifier
+                                .border(1.5.dp, SignalCyan, RoundedCornerShape(14.dp))
+                                .testTag("hud_editor_panel")
                         ) {
                             Column(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Text(
-                                    if (isAr) "اسحب أي زر لتغيير مكانه" else "Drag any button to reposition",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = HazardAmber,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(if (isAr) "الحجم" else "Size", color = Color.White, style = MaterialTheme.typography.labelSmall)
-                                    Slider(
-                                        value = btnScale,
-                                        onValueChange = onUpdateButtonScale,
-                                        valueRange = 0.75f..1.35f,
-                                        modifier = Modifier.width(130.dp)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        if (isAr) "تخصيص: ${selectedControlId.label(language)} (اسحب أي زر)"
+                                        else "Edit: ${selectedControlId.label(language)} (Drag any button)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = SignalCyan,
+                                        fontWeight = FontWeight.Bold
                                     )
-                                    IconButton(onClick = onResetHudLayout, modifier = Modifier.size(48.dp)) {
-                                        Icon(Icons.Default.RestartAlt, contentDescription = "Reset", tint = Color.White)
+                                    OutlinedButton(
+                                        onClick = { onResetSingleButton(selectedControlId) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(34.dp).testTag("hud_reset_single_button")
+                                    ) {
+                                        Text(if (isAr) "إرجاع الزر" else "Reset Btn", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    IconButton(
+                                        onClick = onResetHudLayout,
+                                        modifier = Modifier.size(48.dp).testTag("hud_reset_all_button")
+                                    ) {
+                                        Icon(Icons.Default.RestartAlt, contentDescription = "Reset All", tint = HazardAmber)
                                     }
                                     Button(
                                         onClick = { editLayoutMode = false },
                                         colors = ButtonDefaults.buttonColors(containerColor = EmeraldBio, contentColor = ObsidianNight),
-                                        modifier = Modifier.height(40.dp)
+                                        modifier = Modifier.height(40.dp).testTag("hud_editor_done_button")
                                     ) {
                                         Icon(Icons.Default.Check, null, modifier = Modifier.size(16.dp))
                                         Text(if (isAr) "حفظ" else "Done", style = MaterialTheme.typography.labelSmall)
                                     }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        if (isAr) "حجم ${(selStyle.scale * 100).toInt()}%" else "Size ${(selStyle.scale * 100).toInt()}%",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                    Slider(
+                                        value = selStyle.scale,
+                                        onValueChange = { onUpdateButtonStyle(selectedControlId, selStyle.copy(scale = it)) },
+                                        valueRange = 0.7f..1.5f,
+                                        modifier = Modifier.width(86.dp).testTag("hud_btn_scale_slider")
+                                    )
+                                    Text(
+                                        if (isAr) "شفافية ${(selStyle.alpha * 100).toInt()}%" else "Alpha ${(selStyle.alpha * 100).toInt()}%",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                    Slider(
+                                        value = selStyle.alpha,
+                                        onValueChange = { onUpdateButtonStyle(selectedControlId, selStyle.copy(alpha = it)) },
+                                        valueRange = 0.35f..1.0f,
+                                        modifier = Modifier.width(86.dp).testTag("hud_btn_alpha_slider")
+                                    )
+                                    Text(
+                                        if (isAr) "أيقونة ${(selStyle.iconScale * 100).toInt()}%" else "Icon ${(selStyle.iconScale * 100).toInt()}%",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                    Slider(
+                                        value = selStyle.iconScale,
+                                        onValueChange = { onUpdateButtonStyle(selectedControlId, selStyle.copy(iconScale = it)) },
+                                        valueRange = 0.7f..1.4f,
+                                        modifier = Modifier.width(78.dp).testTag("hud_btn_icon_slider")
+                                    )
                                 }
                             }
                         }
@@ -498,37 +585,42 @@ fun GameHudScreen(
                     }
                 }
 
-                // --- LEFT SIDE: Smooth Virtual Joystick + Sprint + Medkit ---
+                // --- LEFT SIDE: Medkit mid-left edge, Sprint above-right of Joystick, Large Joystick bottom-left ---
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
-                        .padding(start = 6.dp, bottom = 4.dp)
-                        .size(width = (190 * btnScale).dp, height = (190 * btnScale).dp)
+                        .padding(start = 2.dp, bottom = 4.dp)
+                        .size(width = (224 * btnScale).dp, height = (228 * btnScale).dp)
                 ) {
-                    Box(modifier = Modifier.align(Alignment.TopStart).customControl(HudControlId.SPRINT)) {
-                        HudActionBtn(
-                            icon = Icons.AutoMirrored.Filled.DirectionsRun,
-                            desc = "Sprint",
-                            color = if (hud.isSprinting) EmeraldBio else Color(0xFF28343A),
-                            iconTint = if (hud.isSprinting) ObsidianNight else Color.White,
-                            sizeDp = (48 * btnScale).dp,
-                            testTag = "hud_sprint_button"
-                        ) { if (!editLayoutMode) simulation.inputSprinting = !simulation.inputSprinting }
-                    }
-                    Box(modifier = Modifier.align(Alignment.TopCenter).padding(start = 18.dp).customControl(HudControlId.HEAL)) {
+                    // Medkit (green heart + badge) pinned mid-left edge above Joystick
+                    Box(modifier = Modifier.align(Alignment.TopStart).padding(top = 18.dp).customControl(HudControlId.HEAL)) {
                         HudActionBtn(
                             icon = Icons.Default.Favorite,
                             desc = "Heal",
                             color = Color(0xFF144234),
                             iconTint = EmeraldBio,
-                            sizeDp = (48 * btnScale).dp,
+                            sizeDp = ctrlSize(50f, HudControlId.HEAL),
+                            iconScale = ctrlIconScale(HudControlId.HEAL),
                             badge = "${hud.medkits}",
                             testTag = "hud_heal_button"
                         ) { if (!editLayoutMode) simulation.useMedkit() }
                     }
-                    Box(modifier = Modifier.align(Alignment.BottomStart).customControl(HudControlId.JOYSTICK)) {
+                    // Sprint (running icon) positioned diagonally above-right of Joystick
+                    Box(modifier = Modifier.align(Alignment.TopEnd).padding(top = 28.dp, end = 20.dp).customControl(HudControlId.SPRINT)) {
+                        HudActionBtn(
+                            icon = Icons.AutoMirrored.Filled.DirectionsRun,
+                            desc = "Sprint",
+                            color = if (hud.isSprinting) EmeraldBio else Color(0xFF28343A),
+                            iconTint = if (hud.isSprinting) ObsidianNight else Color.White,
+                            sizeDp = ctrlSize(50f, HudControlId.SPRINT),
+                            iconScale = ctrlIconScale(HudControlId.SPRINT),
+                            testTag = "hud_sprint_button"
+                        ) { if (!editLayoutMode) simulation.inputSprinting = !simulation.inputSprinting }
+                    }
+                    // Large Movement Joystick bottom-left
+                    Box(modifier = Modifier.align(Alignment.BottomStart).padding(start = 10.dp).customControl(HudControlId.JOYSTICK)) {
                         VirtualJoystick(
-                            sizeDp = (118 * btnScale).dp,
+                            sizeDp = ctrlSize(124f, HudControlId.JOYSTICK),
                             enabled = !editLayoutMode,
                             onMove = { x, y, autoSprint ->
                                 simulation.inputMoveX = x
@@ -672,100 +764,132 @@ fun GameHudScreen(
                     }
                 }
 
-                // --- RIGHT SIDE: Free Fire / RE2 Pro Shooter Action Arc (Non-overlapping, customizable) ---
+                // --- RIGHT SIDE: Exact 1:1 Screenshot Action Arc (Fully independently customizable) ---
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .size(width = (232 * btnScale).dp, height = (206 * btnScale).dp)
+                        .size(width = (242 * btnScale).dp, height = (254 * btnScale).dp)
                 ) {
-                    // Circular swap button intentionally removed; players switch weapons instantly via the Free Fire-style icon strip above Vitals.
-
-                    // Grenade (upper mid)
-                    Box(modifier = Modifier.align(Alignment.TopCenter).padding(top = 18.dp, end = 10.dp).customControl(HudControlId.GRENADE)) {
-                        HudActionBtn(
-                            icon = Icons.Default.LocalFireDepartment,
-                            desc = "Grenade",
-                            color = Color(0xFF423012),
-                            iconTint = HazardAmber,
-                            sizeDp = (48 * btnScale).dp,
-                            badge = "${hud.grenades}",
-                            testTag = "hud_grenade_button"
-                        ) { if (!editLayoutMode) simulation.throwGrenade() }
-                    }
-
-                    // Aim / ADS (upper right)
-                    Box(modifier = Modifier.align(Alignment.TopEnd).padding(end = 4.dp, top = 4.dp).customControl(HudControlId.AIM)) {
+                    // Aim / Scope (top-right edge directly beneath Pause button)
+                    Box(modifier = Modifier.align(Alignment.TopEnd).padding(end = 6.dp, top = 0.dp).customControl(HudControlId.AIM)) {
                         HudActionBtn(
                             icon = Icons.Default.CenterFocusStrong,
                             desc = "Aim ADS",
                             color = if (hud.isAiming) SignalCyan else Color(0xFF1F3038),
                             iconTint = if (hud.isAiming) ObsidianNight else SignalCyan,
-                            sizeDp = (52 * btnScale).dp,
+                            sizeDp = ctrlSize(50f, HudControlId.AIM),
+                            iconScale = ctrlIconScale(HudControlId.AIM),
                             testTag = "hud_aim_button"
                         ) { if (!editLayoutMode) simulation.inputAiming = !simulation.inputAiming }
                     }
 
-                    // Reload (mid left arc)
-                    Box(modifier = Modifier.align(Alignment.CenterStart).padding(start = 2.dp, top = 20.dp).customControl(HudControlId.RELOAD)) {
+                    // Grenade (amber, above-left of Fire button)
+                    Box(modifier = Modifier.align(Alignment.TopStart).padding(start = 52.dp, top = 56.dp).customControl(HudControlId.GRENADE)) {
                         HudActionBtn(
-                            icon = Icons.Default.Refresh,
-                            desc = "Reload",
-                            color = Color(0xFF183642),
-                            iconTint = SignalCyan,
-                            sizeDp = (48 * btnScale).dp,
-                            testTag = "hud_reload_button"
-                        ) { if (!editLayoutMode) simulation.triggerReload() }
-                    }
-
-                    // Backpack (bottom inner edge — live inventory overlay)
-                    Box(modifier = Modifier.align(Alignment.BottomStart).padding(start = 2.dp, bottom = 6.dp)) {
-                        HudActionBtn(
-                            icon = Icons.Default.Backpack,
-                            desc = if (isAr) "الحقيبة" else "Backpack",
-                            color = Color(0xFF3A3216),
+                            icon = Icons.Default.LocalFireDepartment,
+                            desc = "Grenade",
+                            color = Color(0xFF423012),
                             iconTint = HazardAmber,
-                            sizeDp = (48 * btnScale).dp,
-                            badge = "${hud.bagUsedSlots}",
-                            testTag = "hud_bag_button"
-                        ) { if (!editLayoutMode) showBagDialog = true }
+                            sizeDp = ctrlSize(50f, HudControlId.GRENADE),
+                            iconScale = ctrlIconScale(HudControlId.GRENADE),
+                            badge = "${hud.grenades}",
+                            testTag = "hud_grenade_button"
+                        ) { if (!editLayoutMode) simulation.throwGrenade() }
                     }
 
-                    // Jump (bottom mid arc)
-                    Box(modifier = Modifier.align(Alignment.BottomStart).padding(start = 56.dp, bottom = 6.dp).customControl(HudControlId.JUMP)) {
+                    // Jump (far-right edge mid-height above Crouch)
+                    Box(modifier = Modifier.align(Alignment.CenterEnd).padding(end = 0.dp, bottom = 26.dp).customControl(HudControlId.JUMP)) {
                         HudActionBtn(
                             icon = Icons.Default.ArrowUpward,
                             desc = "Jump",
                             color = Color(0xFF28343A),
                             iconTint = Color.White,
-                            sizeDp = (48 * btnScale).dp,
+                            sizeDp = ctrlSize(50f, HudControlId.JUMP),
+                            iconScale = ctrlIconScale(HudControlId.JUMP),
                             testTag = "hud_jump_button"
                         ) { if (!editLayoutMode) simulation.jump() }
                     }
 
-                    // Crouch (next to Jump — stealth posture, reduced recoil/spread & lowered eye height)
-                    Box(modifier = Modifier.align(Alignment.BottomStart).padding(start = 110.dp, bottom = 6.dp)) {
+                    // Reload (cyan, directly left of Fire button)
+                    Box(modifier = Modifier.align(Alignment.BottomStart).padding(start = 6.dp, bottom = 64.dp).customControl(HudControlId.RELOAD)) {
+                        HudActionBtn(
+                            icon = Icons.Default.Refresh,
+                            desc = "Reload",
+                            color = Color(0xFF183642),
+                            iconTint = SignalCyan,
+                            sizeDp = ctrlSize(50f, HudControlId.RELOAD),
+                            iconScale = ctrlIconScale(HudControlId.RELOAD),
+                            testTag = "hud_reload_button"
+                        ) { if (!editLayoutMode) simulation.triggerReload() }
+                    }
+
+                    // Backpack (amber, bottom-left below Reload)
+                    Box(modifier = Modifier.align(Alignment.BottomStart).padding(start = 34.dp, bottom = 2.dp).customControl(HudControlId.BAG)) {
+                        HudActionBtn(
+                            icon = Icons.Default.Backpack,
+                            desc = if (isAr) "الحقيبة" else "Backpack",
+                            color = Color(0xFF3A3216),
+                            iconTint = HazardAmber,
+                            sizeDp = ctrlSize(50f, HudControlId.BAG),
+                            iconScale = ctrlIconScale(HudControlId.BAG),
+                            badge = "${hud.bagUsedSlots}",
+                            testTag = "hud_bag_button"
+                        ) {
+                            if (!editLayoutMode) {
+                                showBagDialog = true
+                                onTutorialBagOpened()
+                            }
+                        }
+                    }
+
+                    // Crouch (bottom-right corner directly below Jump)
+                    Box(modifier = Modifier.align(Alignment.BottomEnd).padding(end = 0.dp, bottom = 2.dp).customControl(HudControlId.CROUCH)) {
                         HudActionBtn(
                             icon = Icons.Default.KeyboardArrowDown,
                             desc = if (isAr) "انحناء" else "Crouch",
                             color = if (hud.isCrouching) HazardAmber else Color(0xFF28343A),
                             iconTint = if (hud.isCrouching) ObsidianNight else Color.White,
-                            sizeDp = (48 * btnScale).dp,
+                            sizeDp = ctrlSize(50f, HudControlId.CROUCH),
+                            iconScale = ctrlIconScale(HudControlId.CROUCH),
                             testTag = "hud_crouch_button"
                         ) { if (!editLayoutMode) simulation.toggleCrouch() }
                     }
 
-                    // Primary Fire Trigger (press-and-hold WITH drag-to-aim tracking like Free Fire!)
+                    // Quick 180° Tactical Turn (bottom-right left of Crouch)
+                    Surface(
+                        onClick = { if (!editLayoutMode) simulation.quickTurn180() },
+                        color = Color(0xCC1E2B30),
+                        shape = CircleShape,
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(end = 58.dp, bottom = 2.dp)
+                            .size(48.dp)
+                            .border(1.dp, SignalCyan.copy(alpha = 0.65f), CircleShape)
+                            .testTag("hud_turn_180_button")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "180°",
+                                color = SignalCyan,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Black,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    // Large Red Fire Trigger (press-and-hold WITH drag-to-aim tracking)
                     Box(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
-                            .padding(end = 4.dp, bottom = 10.dp)
+                            .padding(end = 56.dp, bottom = 36.dp)
                             .customControl(HudControlId.FIRE)
-                            .size((78 * btnScale).dp)
+                            .size(ctrlSize(86f, HudControlId.FIRE))
                             .clip(CircleShape)
                             .background(if (hud.isFiring) AlertCrimson else AlertCrimson.copy(alpha = 0.88f))
                             .border(
                                 width = if (hud.isFiring) 3.dp else 2.dp,
-                                color = if (hud.isFiring) HazardAmber else Color.White.copy(alpha = 0.80f),
+                                color = if (hud.isFiring) HazardAmber else Color.White.copy(alpha = 0.85f),
                                 shape = CircleShape
                             )
                             .then(
@@ -806,7 +930,7 @@ fun GameHudScreen(
                             Icons.Default.GpsFixed,
                             contentDescription = "Fire",
                             tint = Color.White,
-                            modifier = Modifier.size((32 * btnScale).dp)
+                            modifier = Modifier.size((36f * btnScale * settings.styleFor(HudControlId.FIRE).scale * ctrlIconScale(HudControlId.FIRE)).dp)
                         )
                     }
                 }
@@ -816,6 +940,9 @@ fun GameHudScreen(
             if (hud.paused && hud.finishedSummary == null && !editLayoutMode) {
                 AlertDialog(
                     onDismissRequest = onTogglePause,
+                    containerColor = com.example.ui.theme.BunkerCardHigh,
+                    titleContentColor = Color.White,
+                    textContentColor = Color.White,
                     title = { Text(if (isAr) "تم إيقاف اللعبة مؤقتاً" else "Game Paused") },
                     text = {
                         Column(
@@ -910,6 +1037,20 @@ fun GameHudScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text(if (isAr) "تخصيص أماكن وحجم الأزرار" else "Customize Buttons")
                             }
+                            if (onOpenAiGuide != null) {
+                                Button(
+                                    onClick = onOpenAiGuide,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = SignalCyan,
+                                        contentColor = ObsidianNight
+                                    ),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("pause_ai_guide_button")
+                                ) {
+                                    Icon(Icons.Default.Psychology, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (isAr) "افتح المرشد الذكي (AI Guide)" else "Open AI Guide", fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     },
                     confirmButton = {
@@ -927,109 +1068,51 @@ fun GameHudScreen(
                 )
             }
 
-            // Live In-Match Backpack Overlay
-            if (showBagDialog && hud.finishedSummary == null) {
-                AlertDialog(
-                    onDismissRequest = { showBagDialog = false },
-                    title = {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Default.Backpack, contentDescription = null, tint = HazardAmber)
-                                Text(if (isAr) "الحقيبة" else "Backpack", fontWeight = FontWeight.Bold)
+            // Live Free Fire-Style In-Match Survival Backpack Overlay (dark animated grid + 3D ground drop)
+            InGameBackpackOverlay(
+                visible = showBagDialog && hud.finishedSummary == null,
+                hud = hud,
+                language = language,
+                simulation = simulation,
+                onDismiss = { showBagDialog = false }
+            )
+
+            // Non-blocking compact AI Guide overlay during active tutorial ONLY
+            if (tutorialState.active && !tutorialState.welcomeVisible && !tutorialState.completionVisible &&
+                !hud.paused && hud.finishedSummary == null && !editLayoutMode && !showBagDialog
+            ) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = 56.dp, start = 12.dp, end = 12.dp)
+                ) {
+                    TutorialGuideCard(
+                        state = tutorialState,
+                        isAr = isAr,
+                        compactMode = true,
+                        onNext = onTutorialNext,
+                        onSkip = onTutorialSkip,
+                        onToggleVoice = onTutorialToggleVoice,
+                        onSpeakCurrent = onTutorialSpeak,
+                        onCtaAction = { step ->
+                            when (step.context) {
+                                TutorialContext.IN_GAME -> if (step.highlightTag == "hud_bag_button") {
+                                    showBagDialog = true
+                                    onTutorialBagOpened()
+                                } else onTutorialCta(step)
+                                else -> onTutorialCta(step)
                             }
-                            Text(
-                                "${hud.bagUsedSlots} / ${hud.bagCapacity}",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (hud.bagUsedSlots >= hud.bagCapacity) AlertCrimson else EmeraldBio
-                            )
                         }
-                    },
-                    text = {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            LinearProgressIndicator(
-                                progress = { (hud.bagUsedSlots.toFloat() / hud.bagCapacity.coerceAtLeast(1)).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxWidth().height(7.dp).clip(RoundedCornerShape(4.dp)),
-                                color = if (hud.bagUsedSlots >= hud.bagCapacity) AlertCrimson else HazardAmber,
-                                trackColor = Color.DarkGray
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(if (isAr) "علاج (Medkits): ${hud.medkits}" else "Medkits: ${hud.medkits}")
-                                Button(
-                                    onClick = { simulation.useMedkit() },
-                                    enabled = hud.medkits > 0 && hud.hp < hud.maxHp,
-                                    colors = ButtonDefaults.buttonColors(containerColor = EmeraldBio, contentColor = ObsidianNight),
-                                    modifier = Modifier.testTag("bag_use_medkit_button")
-                                ) {
-                                    Text(if (isAr) "استخدام" else "Use")
-                                }
-                            }
-                            Text(
-                                if (isAr) "قنابل يدوية: ${hud.grenades}" else "Grenades: ${hud.grenades}",
-                                style = MaterialTheme.typography.bodyMedium
-                            )
-                            Text(
-                                if (isAr) "الأسلحة (اضغط للتبديل):" else "Weapons (tap to equip):",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = HazardAmber
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(hud.ownedWeapons) { wp ->
-                                    val pair = hud.weaponAmmoPairs[wp]
-                                    val active = wp == hud.equippedWeapon
-                                    Surface(
-                                        color = if (active) EmeraldBio.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.08f),
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier
-                                            .border(1.dp, if (active) EmeraldBio else Color.Gray.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-                                            .clickable {
-                                                simulation.switchWeapon(wp)
-                                                showBagDialog = false
-                                            }
-                                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                                    ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text(wp.title(language), style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
-                                            if (pair != null) {
-                                                Text("${pair.first} / ${pair.second}", style = MaterialTheme.typography.labelSmall, color = SignalCyan)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            Text(
-                                if (isAr) "غنائم هذه الجولة:" else "Loot Collected This Run:",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = SignalCyan
-                            )
-                            Text(
-                                if (isAr) {
-                                    "خردة: ${hud.scrapSession}  •  بارود: ${hud.gunpowderSession}  •  أعشاب: ${hud.herbsSession}\n" +
-                                        "إلكترونيات: ${hud.electronicsSession}  •  قطع نادرة: ${hud.rarePartsSession}  •  كنوز: ${hud.treasuresCount}"
-                                } else {
-                                    "Scrap: ${hud.scrapSession}  •  Gunpowder: ${hud.gunpowderSession}  •  Herbs: ${hud.herbsSession}\n" +
-                                        "Electronics: ${hud.electronicsSession}  •  Rare Parts: ${hud.rarePartsSession}  •  Treasures: ${hud.treasuresCount}"
-                                },
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    },
-                    confirmButton = {
-                        Button(onClick = { showBagDialog = false }) { Text(if (isAr) "إغلاق" else "Close") }
-                    }
-                )
+                    )
+                }
             }
 
             hud.finishedSummary?.let { summary ->
                 AlertDialog(
                     onDismissRequest = onExitMatch,
+                    containerColor = com.example.ui.theme.BunkerCardHigh,
+                    titleContentColor = Color.White,
+                    textContentColor = Color.White,
                     title = {
                         Text(
                             if (summary.victory) {
@@ -1307,6 +1390,7 @@ private fun HudActionBtn(
     color: Color,
     iconTint: Color = Color.White,
     sizeDp: Dp = 48.dp,
+    iconScale: Float = 1.0f,
     badge: String? = null,
     testTag: String = "",
     onClick: () -> Unit
@@ -1323,7 +1407,12 @@ private fun HudActionBtn(
                 onClick = onClick,
                 modifier = if (testTag.isNotEmpty()) Modifier.testTag(testTag) else Modifier
             ) {
-                Icon(icon, contentDescription = desc, tint = iconTint, modifier = Modifier.size((sizeDp.value * 0.44f).dp))
+                Icon(
+                    icon,
+                    contentDescription = desc,
+                    tint = iconTint,
+                    modifier = Modifier.size((sizeDp.value * 0.44f * iconScale.coerceIn(0.7f, 1.4f)).dp)
+                )
             }
         }
         if (badge != null) {

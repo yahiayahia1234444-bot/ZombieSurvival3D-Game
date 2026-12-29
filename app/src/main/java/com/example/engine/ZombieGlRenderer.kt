@@ -5,6 +5,8 @@ import android.opengl.GLES20
 import android.opengl.GLSurfaceView
 import android.opengl.Matrix
 import com.example.data.CrashDiagnostics
+import com.example.game.inventory.InventoryManager
+import com.example.game.model.BackpackTier
 import com.example.game.model.BundledGlbCatalog
 import com.example.game.model.CharacterPreset
 import com.example.game.model.GraphicsTier
@@ -69,6 +71,9 @@ class ZombieGlRenderer(
     private var uEmissiveMode = 0
     private var uIgnoreFog = 0
     private var uAlpha = 0
+    private var uAoStrength = 0
+    private var uFogQuality = 0
+    private var uBloomBoost = 0
 
     // Fullscreen blit shader for dynamic internal render scale
     private var blitProgram = 0
@@ -203,11 +208,22 @@ class ZombieGlRenderer(
             uniform float uEmissiveMode;
             uniform float uIgnoreFog;
             uniform float uAlpha;
+            uniform float uAoStrength;
+            uniform float uFogQuality;
+            uniform float uBloomBoost;
             varying vec3 vWorldPos;
             varying vec3 vNorm;
             varying vec2 vUv;
             varying vec3 vColor;
             varying float vDist;
+            vec3 acesFilm(vec3 x) {
+                float a = 2.51;
+                float b = 0.03;
+                float c = 2.43;
+                float d = 0.59;
+                float e = 0.14;
+                return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+            }
             void main() {
                 vec4 texCol = texture2D(uTex, vUv);
                 vec3 detailTex = texCol.rgb;
@@ -223,12 +239,20 @@ class ZombieGlRenderer(
                 }
                 if (uIgnoreFog > 0.5) {
                     vec3 skyGrad = mix(uSkyHorizon, uSkyZenith, clamp(pow(vColor.r, 0.78), 0.0, 1.0));
-                    gl_FragColor = vec4(skyGrad, 1.0);
+                    vec3 skyDir = normalize(vWorldPos - uCamPos);
+                    vec3 sunDirN = normalize(uLightDir);
+                    float sunDot = max(dot(skyDir, sunDirN), 0.0);
+                    float sunDisc = smoothstep(0.9965, 0.9990, sunDot);
+                    float mieHalo = pow(sunDot, 10.0) * 0.34 + pow(sunDot, 64.0) * 0.45;
+                    float horizonGlow = pow(1.0 - abs(skyDir.y), 4.0) * 0.16;
+                    vec3 skyOut = skyGrad + uLightColor * (mieHalo + sunDisc * 1.15) + uSkyHorizon * horizonGlow;
+                    gl_FragColor = vec4(clamp(skyOut, 0.0, 1.0), 1.0);
                     return;
                 }
                 if (uEmissiveMode > 0.5) {
-                    float fogE = clamp(exp(-pow(vDist * uFogDensity * 0.85, 1.7)), 0.0, 1.0);
-                    gl_FragColor = vec4(mix(uFogColor, base * 1.18, fogE), texCol.a * uAlpha);
+                    float fogE = clamp(exp(-pow(vDist * uFogDensity * 0.80, 1.65)), 0.0, 1.0);
+                    vec3 glowCol = base * (1.16 + uBloomBoost * 0.22);
+                    gl_FragColor = vec4(mix(uFogColor, acesFilm(glowCol * 1.15), fogE), texCol.a * uAlpha);
                     return;
                 }
                 float nLen = length(vNorm);
@@ -240,7 +264,8 @@ class ZombieGlRenderer(
                     float tLen = length(tRaw);
                     vec3 t = tLen > 0.0001 ? (tRaw / tLen) : vec3(1.0, 0.0, 0.0);
                     vec3 b = cross(n, t);
-                    vec3 perturbed = n + (t * nm.x + b * nm.y) * 0.38;
+                    float normBoost = mix(0.42, 0.56, clamp(uFogQuality * 0.5, 0.0, 1.0));
+                    vec3 perturbed = n + (t * nm.x + b * nm.y) * normBoost;
                     float pLen = length(perturbed);
                     n = pLen > 0.0001 ? (perturbed / pLen) : n;
                 }
@@ -250,21 +275,31 @@ class ZombieGlRenderer(
                 float vLen = length(vVec);
                 vec3 v = vLen > 0.0001 ? (vVec / vLen) : vec3(0.0, 0.0, 1.0);
                 float ndl = max(dot(n, l), 0.0);
-                float wrap = max((dot(n, l) + 0.42) / 1.42, 0.0);
-                float hemi = 0.52 + 0.26 * n.y;
+                float wrap = max((dot(n, l) + 0.44) / 1.44, 0.0);
+                float hemi = 0.52 + 0.28 * n.y;
+                // Ground-bounce global illumination approximation fills undersides with subtle horizon warmth
+                float giBounce = max(-n.y, 0.0) * 0.14 * clamp(uAoStrength, 0.35, 1.0);
+                float groundBand = clamp(vWorldPos.y / 1.45, 0.0, 1.0);
+                float aoFactor = mix(1.0, 0.68 + 0.32 * mix(0.64 + 0.36 * max(n.y, 0.0), 1.0, groundBand), clamp(uAoStrength, 0.0, 1.0));
                 vec3 hVec = l + v;
                 float hLen = length(hVec);
                 vec3 h = hLen > 0.0001 ? (hVec / hLen) : l;
-                float spec = pow(max(dot(n, h), 0.0), 28.0) * uSpecStrength * ndl;
+                float spec = pow(max(dot(n, h), 0.0), 36.0) * uSpecStrength * ndl * 1.24;
                 float rim = pow(1.0 - max(dot(n, v), 0.0), 3.0) * uRimStrength;
-                vec3 skyRefl = mix(uSkyHorizon * 0.85, uSkyZenith * 1.25 + vec3(0.12, 0.16, 0.20), clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
-                float fresnel = pow(1.0 - max(dot(n, v), 0.0), 2.5) * uReflectStrength;
+                vec3 skyRefl = mix(uSkyHorizon * 0.88, uSkyZenith * 1.28 + vec3(0.14, 0.18, 0.24), clamp(n.y * 0.5 + 0.5, 0.0, 1.0));
+                float fresnel = pow(1.0 - max(dot(n, v), 0.0), 2.3) * uReflectStrength;
 
-                vec3 lit = base * (hemi + wrap * 0.86 * uLightColor) + uLightColor * spec + mix(uSkyHorizon, vec3(0.85, 0.92, 1.0), 0.45) * rim;
-                lit = mix(lit, skyRefl, clamp(fresnel, 0.0, 0.36));
+                vec3 giColor = mix(uSkyHorizon, uLightColor, 0.38) * giBounce;
+                vec3 lit = base * (hemi * aoFactor + wrap * 0.92 * uLightColor) + base * giColor + uLightColor * spec + mix(uSkyHorizon, vec3(0.86, 0.94, 1.0), 0.50) * rim;
+                lit = mix(lit, skyRefl, clamp(fresnel, 0.0, 0.42));
+                // Filmic tone mapping + subtle contrast boost keeps midtones rich and shadows readable
+                lit = mix(lit, acesFilm(lit * 1.20), 0.58);
 
-                float fogFactor = clamp(exp(-pow(vDist * uFogDensity, 1.75)), 0.0, 1.0);
-                vec3 finalCol = mix(uFogColor, lit, fogFactor);
+                float heightAttn = mix(1.0, clamp(1.0 - max(vWorldPos.y, 0.0) * 0.024, 0.48, 1.0), clamp(uFogQuality * 0.5, 0.0, 1.0));
+                float fogFactor = clamp(exp(-pow(vDist * uFogDensity * heightAttn, 1.68)), 0.0, 1.0);
+                float scatterAmt = pow(max(dot(-v, l), 0.0), 5.0) * clamp(uFogQuality * 0.20, 0.0, 0.38);
+                vec3 fogTint = mix(uFogColor, uLightColor * 0.88 + uSkyHorizon * 0.26, scatterAmt);
+                vec3 finalCol = mix(fogTint, lit, fogFactor);
                 gl_FragColor = vec4(finalCol, texCol.a * uAlpha);
             }
         """.trimIndent()
@@ -313,6 +348,9 @@ class ZombieGlRenderer(
         uEmissiveMode = GLES20.glGetUniformLocation(sceneProgram, "uEmissiveMode")
         uIgnoreFog = GLES20.glGetUniformLocation(sceneProgram, "uIgnoreFog")
         uAlpha = GLES20.glGetUniformLocation(sceneProgram, "uAlpha")
+        uAoStrength = GLES20.glGetUniformLocation(sceneProgram, "uAoStrength")
+        uFogQuality = GLES20.glGetUniformLocation(sceneProgram, "uFogQuality")
+        uBloomBoost = GLES20.glGetUniformLocation(sceneProgram, "uBloomBoost")
 
         val blitVert = """
             attribute vec2 aPos;
@@ -328,7 +366,19 @@ class ZombieGlRenderer(
             uniform sampler2D uTex;
             varying vec2 vUv;
             void main() {
-                gl_FragColor = texture2D(uTex, vUv);
+                vec2 tx = vec2(0.0009, 0.0016);
+                vec3 c = texture2D(uTex, vUv).rgb;
+                vec3 n = texture2D(uTex, vUv + vec2(0.0, tx.y)).rgb;
+                vec3 s = texture2D(uTex, vUv - vec2(0.0, tx.y)).rgb;
+                vec3 e = texture2D(uTex, vUv + vec2(tx.x, 0.0)).rgb;
+                vec3 w = texture2D(uTex, vUv - vec2(tx.x, 0.0)).rgb;
+                vec3 blur = (n + s + e + w) * 0.25;
+                float edge = length(c - blur);
+                vec3 aa = mix(c, blur, smoothstep(0.06, 0.22, edge) * 0.45);
+                // Subtle cinematic vignette & saturation clarity without crushing dark survival areas
+                vec2 d = vUv - vec2(0.5);
+                float vig = 1.0 - dot(d, d) * 0.24;
+                gl_FragColor = vec4(clamp(aa * vig, 0.0, 1.0), 1.0);
             }
         """.trimIndent()
         blitProgram = linkProgram(blitVert, blitFrag)
@@ -349,6 +399,9 @@ class ZombieGlRenderer(
         if (uTexDetailMode >= 0) GLES20.glUniform1f(uTexDetailMode, 0f)
         if (uTexAvgLum >= 0) GLES20.glUniform1f(uTexAvgLum, 0.5f)
         if (uTexStrength >= 0) GLES20.glUniform1f(uTexStrength, 0f)
+        if (uAoStrength >= 0) GLES20.glUniform1f(uAoStrength, 1f)
+        if (uFogQuality >= 0) GLES20.glUniform1f(uFogQuality, 1f)
+        if (uBloomBoost >= 0) GLES20.glUniform1f(uBloomBoost, 0.6f)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         if (uTex >= 0) GLES20.glUniform1i(uTex, 0)
         val initErr = GLES20.glGetError()
@@ -587,7 +640,10 @@ class ZombieGlRenderer(
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
         GLES20.glUniform3f(uFogColor, currentFogR, currentFogG, currentFogB)
-        GLES20.glUniform1f(uFogDensity, (tier.fogDensity * 0.55f + env.fogDensity * 0.45f))
+        GLES20.glUniform1f(uFogDensity, sim.effectiveFogDensity(env.fogDensity))
+        if (uAoStrength >= 0) GLES20.glUniform1f(uAoStrength, if (sim.effectiveAoEnabled()) 1.0f else 0.0f)
+        if (uFogQuality >= 0) GLES20.glUniform1f(uFogQuality, sim.effectiveFogQuality().toFloat())
+        if (uBloomBoost >= 0) GLES20.glUniform1f(uBloomBoost, (sim.effectiveFxQuality() * 0.75f).coerceIn(0.2f, 1.4f))
         GLES20.glUniform3f(uLightDir, env.sunDirX, env.sunDirY, env.sunDirZ)
         GLES20.glUniform3f(uLightColor, currentLightR, currentLightG, currentLightB)
         GLES20.glUniform3f(uSkyHorizon, currentSkyHR, currentSkyHG, currentSkyHB)
@@ -702,10 +758,14 @@ class ZombieGlRenderer(
             aimPitchDeg = effectivePitch,
             reloadProgress = reloadFrac,
             preset = sim.playerCharacter,
-            crouching = sim.isCrouching
+            crouching = sim.isCrouching,
+            backpackTier = sim.equippedBackpackTier
         )
 
         // Draw remote online Co-op / PvP players
+        val lodDistScale = sim.effectiveLodScale()
+        val remoteHighLodDist = 38f * lodDistScale
+        val zombieHighLodDist = 32f * lodDistScale
         frame.remotePlayers.forEach { rp ->
             val rpx = rp.x.toFloat(); val rpz = rp.z.toFloat()
             val prev = remoteLastPos[rp.userId]
@@ -725,7 +785,7 @@ class ZombieGlRenderer(
                 drawSculptedSurvivor(
                     x = rpx, y = rp.y.toFloat(), z = rpz, yaw = rp.yaw.toFloat(),
                     gender = g, weapon = w, walkPhase = phase, recoil = 0f,
-                    muzzleFlash = false, highLod = dist < 38f && tier != GraphicsTier.SMOOTH,
+                    muzzleFlash = false, highLod = dist < remoteHighLodDist && tier != GraphicsTier.SMOOTH,
                     teamTint = tint, preset = remotePreset
                 )
                 val barY = rp.y.toFloat() + 2.55f
@@ -755,7 +815,7 @@ class ZombieGlRenderer(
                 // Frustum view-cone cull for distant zombies behind camera (always keep < 8.5m visible for melee safety)
                 val inFront = d < 8.5f || (dx * fwdX + dz * fwdZ) >= -0.28f * sqrt(dx * dx + dz * dz).coerceAtLeast(0.001f)
                 if (inFront) {
-                    val useHigh = tier != GraphicsTier.SMOOTH && (z.type == ZombieType.BOSS || d < 32f)
+                    val useHigh = tier != GraphicsTier.SMOOTH && (z.type == ZombieType.BOSS || d < zombieHighLodDist)
                     drawSculptedZombie(z, useHigh)
                 }
             }
@@ -833,6 +893,11 @@ class ZombieGlRenderer(
         // Per-stage Weather Particles (400-environment spec: Rain / Ash / Spores / Dust / Snow / Sandstorm / Fog)
         drawWeatherParticles(env, tier)
 
+        // Real 3D World Navigation Tutorial arrows, beacon ring & pulsing ground chevron path (ONLY while tutorial active)
+        frame.tutorialNavTarget?.let { target ->
+            drawTutorial3DNavigation(target)
+        }
+
         // Blit offscreen FBO to native fullscreen framebuffer when renderScale < 1.0
         if (useFbo) {
             GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, 0)
@@ -906,16 +971,70 @@ class ZombieGlRenderer(
         }
     }
 
+    private fun drawTutorial3DNavigation(target: com.example.game.tutorial.TutorialWorldTarget) {
+        val isZombie = target.kind == com.example.game.tutorial.TutorialTargetKind.ZOMBIE
+        val cr = if (isZombie) 1.0f else 0.16f
+        val cg = if (isZombie) 0.26f else 0.94f
+        val cb = if (isZombie) 0.24f else 0.78f
+
+        GLES20.glUniform1f(uEmissiveMode, 1f)
+        bindTexture(textures.whiteTex)
+
+        // 1) Pulsing ground halo rings around the real target
+        val pulse = 1.15f + 0.25f * sin(animTime * 4.5f)
+        drawBeaconRing(target.x, 0.08f, target.z, pulse, cr, cg, cb)
+        drawBeaconRing(target.x, 0.14f, target.z, pulse * 0.65f, 1.0f, 0.85f, 0.25f)
+
+        // 2) Rising glowing vertical guide beam & floating bobbing 3D arrow above real target
+        val arrowY = (if (isZombie) 3.4f else 2.2f) + 0.32f * sin(animTime * 5.2f)
+        drawBox(target.x, arrowY + 0.42f, target.z, 0.18f, 0.56f, 0.18f, animTime * 90f, cr, cg, cb)
+        drawBox(target.x, arrowY - 0.02f, target.z, 0.52f, 0.20f, 0.52f, animTime * 90f, 1.0f, 0.86f, 0.22f)
+        drawBox(target.x, arrowY - 0.26f, target.z, 0.28f, 0.22f, 0.28f, animTime * 90f, cr, cg, cb)
+
+        // 3) Animated flowing ground chevron path from player toward the live target
+        val dx = target.x - sim.playerX
+        val dz = target.z - sim.playerZ
+        val dist = sqrt(dx * dx + dz * dz)
+        if (dist > 2.2f) {
+            val yaw = Math.toDegrees(atan2(dx.toDouble(), dz.toDouble())).toFloat()
+            val dirX = dx / dist
+            val dirZ = dz / dist
+            val rightX = dirZ
+            val rightZ = -dirX
+            val count = minOf(8, (dist / 2.4f).toInt().coerceAtLeast(1))
+            val flow = (animTime * 2.1f) % 1.0f
+            for (i in 0 until count) {
+                val t = ((i + flow) / count.toFloat()).coerceIn(0.08f, 0.94f)
+                val px = sim.playerX + dx * t
+                val pz = sim.playerZ + dz * t
+                drawBox(px - rightX * 0.24f, 0.07f, pz - rightZ * 0.24f, 0.12f, 0.05f, 0.56f, yaw + 35f, cr, cg, cb)
+                drawBox(px + rightX * 0.24f, 0.07f, pz + rightZ * 0.24f, 0.12f, 0.05f, 0.56f, yaw - 35f, cr, cg, cb)
+            }
+        }
+        GLES20.glUniform1f(uEmissiveMode, 0f)
+    }
+
     private fun drawGroundShadow(x: Float, z: Float, scale: Float, shadowQuality: Int) {
+        val env = sim.activeEnvironment
+        val dirLen = sqrt(env.sunDirX * env.sunDirX + env.sunDirZ * env.sunDirZ).coerceAtLeast(0.01f)
+        val sunOppX = -env.sunDirX / dirLen
+        val sunOppZ = -env.sunDirZ / dirLen
+        val sunStretch = if (shadowQuality >= 2) (1.28f + (1f - env.sunDirY.coerceIn(0.25f, 0.95f)) * 0.55f) else 1.0f
+
         Matrix.setIdentityM(modelMatrix, 0)
-        // Offset slightly away from sun/moon light direction on High/Ultra
-        val offX = if (shadowQuality >= 2) -0.22f * scale else 0f
-        val offZ = if (shadowQuality >= 2) -0.15f * scale else 0f
-        val stretchX = if (shadowQuality >= 2) scale * 1.28f else scale
-        val stretchZ = if (shadowQuality >= 2) scale * 1.08f else scale
+        val offX = if (shadowQuality >= 2) sunOppX * 0.28f * scale else 0f
+        val offZ = if (shadowQuality >= 2) sunOppZ * 0.28f * scale else 0f
         Matrix.translateM(modelMatrix, 0, x + offX, 0.01f, z + offZ)
-        Matrix.scaleM(modelMatrix, 0, stretchX, 1f, stretchZ)
+        Matrix.scaleM(modelMatrix, 0, scale * sunStretch, 1f, scale * 1.06f)
         drawMesh(PrimitiveMeshes.shadowQuad, 1f, 1f, 1f)
+
+        // Secondary soft penumbra shadow layer directly anchored under feet/chassis on High/Ultra
+        if (shadowQuality >= 2) {
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, x, 0.015f, z)
+            Matrix.scaleM(modelMatrix, 0, scale * 0.78f, 1f, scale * 0.78f)
+            drawMesh(PrimitiveMeshes.shadowQuad, 0.9f, 0.9f, 0.9f)
+        }
     }
 
     private fun drawSculptedSurvivor(
@@ -926,7 +1045,8 @@ class ZombieGlRenderer(
         aimPitchDeg: Float = 0f,
         reloadProgress: Float = 0f,
         preset: CharacterPreset? = null,
-        crouching: Boolean = false
+        crouching: Boolean = false,
+        backpackTier: BackpackTier = BackpackTier.STARTER
     ) {
         val resolvedPreset = preset ?: if (gender == SurvivorGender.GIRL) CharacterPreset.SALMA_SURVIVOR else CharacterPreset.FARES_TACTICAL
         val spec = CharacterRigAndWeaponAttachment.detailSpecFor(resolvedPreset)
@@ -1091,7 +1211,8 @@ class ZombieGlRenderer(
             headTopY = headTopY,
             torsoCenterY = torsoCenterY,
             legSwingDeg = legSwingDeg,
-            useNorm = useNorm
+            useNorm = useNorm,
+            backpackTier = backpackTier
         )
 
         // Metallic weapon pass locked directly to the right-hand palm socket!
@@ -1129,7 +1250,8 @@ class ZombieGlRenderer(
         headTopY: Float,
         torsoCenterY: Float,
         legSwingDeg: Float,
-        useNorm: Boolean
+        useNorm: Boolean,
+        backpackTier: BackpackTier = BackpackTier.STARTER
     ) {
         val fx = Math3D.forwardX(yaw)
         val fz = Math3D.forwardZ(yaw)
@@ -1215,62 +1337,87 @@ class ZombieGlRenderer(
             }
         }
 
-        // Distinct 3D back props so characters read uniquely from the rear 3rd-person camera!
+        // Tier-linked 3D backpack mesh driven by InventoryManager.visualSpecFor(backpackTier).
+        // Changing/upgrading backpack tier visibly transforms size, pouches, bedroll, antenna, exo-frame & canisters!
+        val pack = InventoryManager.visualSpecFor(backpackTier)
+        val bx = x - fx * pack.offsetBack
+        val by = y + torsoCenterY + pack.offsetY
+        val bz = z - fz * pack.offsetBack
+        // Main pack body + accent flap
+        drawBox(bx, by, bz, pack.width, pack.height, pack.depth, yaw, pack.packR, pack.packG, pack.packB)
+        drawBox(bx - fx * (pack.depth * 0.52f), by + pack.height * 0.16f, bz - fz * (pack.depth * 0.52f), pack.width * 0.86f, 0.06f, 0.04f, yaw, pack.accentR, pack.accentG, pack.accentB)
+        // Shoulder straps wrapping torso sides
+        drawBox(x - rx * 0.14f, y + torsoCenterY + 0.14f, z - rz * 0.14f, 0.05f, 0.24f, 0.34f, yaw, pack.packR * 0.8f, pack.packG * 0.8f, pack.packB * 0.8f)
+        drawBox(x + rx * 0.14f, y + torsoCenterY + 0.14f, z + rz * 0.14f, 0.05f, 0.24f, 0.34f, yaw, pack.packR * 0.8f, pack.packG * 0.8f, pack.packB * 0.8f)
+
+        if (pack.hasSidePouches) {
+            val sideOff = pack.width * 0.62f
+            drawBox(bx - rx * sideOff, by - 0.03f, bz - rz * sideOff, 0.09f, pack.height * 0.56f, pack.depth * 0.80f, yaw, pack.packR * 0.88f, pack.packG * 0.88f, pack.packB * 0.88f)
+            drawBox(bx + rx * sideOff, by - 0.03f, bz + rz * sideOff, 0.09f, pack.height * 0.56f, pack.depth * 0.80f, yaw, pack.packR * 0.88f, pack.packG * 0.88f, pack.packB * 0.88f)
+        }
+        if (pack.hasTopBedroll) {
+            drawBox(bx, by + pack.height * 0.58f, bz, pack.width * 0.96f, 0.10f, pack.depth * 0.88f, yaw, pack.accentR * 0.85f, pack.accentG * 0.85f, pack.accentB * 0.85f)
+        }
+        if (pack.hasRadioAntenna) {
+            val ax = bx + rx * (pack.width * 0.40f)
+            val az = bz + rz * (pack.width * 0.40f)
+            drawBox(ax, by + pack.height * 0.92f, az, 0.025f, 0.44f, 0.025f, yaw, 0.25f, 0.28f, 0.32f)
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            bindTexture(textures.whiteTex)
+            drawBox(ax, by + pack.height * 1.16f + 0.16f, az, 0.05f, 0.05f, 0.05f, yaw, pack.accentR, pack.accentG, pack.accentB)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+            bindPbrPair(textures.pair("tactical_fabric"), useNorm, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
+        }
+        if (pack.hasExoFrame) {
+            bindPbrPair(textures.pair("metal_rusted"), useNorm, PbrShadingMath.DETAIL_STRENGTH_WEAPON)
+            val frameOff = pack.width * 0.58f
+            drawBox(bx - rx * frameOff, by + 0.05f, bz - rz * frameOff, 0.045f, pack.height * 1.18f, 0.06f, yaw, 0.72f, 0.76f, 0.80f)
+            drawBox(bx + rx * frameOff, by + 0.05f, bz + rz * frameOff, 0.045f, pack.height * 1.18f, 0.06f, yaw, 0.72f, 0.76f, 0.80f)
+            drawBox(bx, by + pack.height * 0.62f, bz, pack.width * 1.24f, 0.045f, 0.06f, yaw, 0.72f, 0.76f, 0.80f)
+            bindPbrPair(textures.pair("tactical_fabric"), useNorm, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
+        }
+        if (pack.hasSideCanisters) {
+            val canOff = pack.width * 0.72f
+            drawBox(bx - rx * canOff, by + 0.02f, bz - rz * canOff, 0.09f, pack.height * 0.76f, 0.09f, yaw, 0.22f, 0.26f, 0.30f)
+            drawBox(bx + rx * canOff, by + 0.02f, bz + rz * canOff, 0.09f, pack.height * 0.76f, 0.09f, yaw, 0.22f, 0.26f, 0.30f)
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            bindTexture(textures.whiteTex)
+            drawBox(bx - rx * canOff - fx * 0.04f, by + 0.02f, bz - rz * canOff - fz * 0.04f, 0.04f, pack.height * 0.44f, 0.04f, yaw, pack.accentR, pack.accentG, pack.accentB)
+            drawBox(bx + rx * canOff - fx * 0.04f, by + 0.02f, bz + rz * canOff - fz * 0.04f, 0.04f, pack.height * 0.44f, 0.04f, yaw, pack.accentR, pack.accentG, pack.accentB)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+            bindPbrPair(textures.pair("tactical_fabric"), useNorm, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
+        }
+        if (pack.hasGlowStrip) {
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            bindTexture(textures.whiteTex)
+            drawBox(bx - fx * (pack.depth * 0.56f), by - pack.height * 0.14f, bz - fz * (pack.depth * 0.56f), pack.width * 0.72f, 0.045f, 0.03f, yaw, pack.accentR, pack.accentG, pack.accentB)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+            bindPbrPair(textures.pair("tactical_fabric"), useNorm, PbrShadingMath.DETAIL_STRENGTH_CHARACTER)
+        }
+
+        // Preserve iconic character-specific emblems layered cleanly on the tiered pack
         when (spec.backProp) {
             CharacterBackProp.MED_CROSS_PACK -> {
-                drawBox(x - fx * 0.24f, y + torsoCenterY + 0.02f, z - fz * 0.24f, 0.34f, 0.40f, 0.18f, yaw, 0.92f, 0.94f, 0.96f)
                 GLES20.glUniform1f(uEmissiveMode, 1f)
                 bindTexture(textures.whiteTex)
-                drawBox(x - fx * 0.34f, y + torsoCenterY + 0.02f, z - fz * 0.34f, 0.18f, 0.06f, 0.03f, yaw, 0.96f, 0.20f, 0.20f)
-                drawBox(x - fx * 0.34f, y + torsoCenterY + 0.02f, z - fz * 0.34f, 0.06f, 0.18f, 0.03f, yaw, 0.96f, 0.20f, 0.20f)
+                val ex = bx - fx * (pack.depth * 0.58f)
+                val ez = bz - fz * (pack.depth * 0.58f)
+                drawBox(ex, by, ez, 0.14f, 0.045f, 0.025f, yaw, 0.96f, 0.20f, 0.20f)
+                drawBox(ex, by, ez, 0.045f, 0.14f, 0.025f, yaw, 0.96f, 0.20f, 0.20f)
                 GLES20.glUniform1f(uEmissiveMode, 0f)
             }
-            CharacterBackProp.RADIO_ANTENNA_PACK -> {
-                drawBox(x - fx * 0.23f, y + torsoCenterY + 0.02f, z - fz * 0.23f, 0.30f, 0.34f, 0.15f, yaw, gr, gg, gb)
-                drawBox(x - fx * 0.24f + rx * 0.11f, y + torsoCenterY + 0.46f, z - fz * 0.24f + rz * 0.11f, 0.03f, 0.56f, 0.03f, yaw, 0.28f, 0.30f, 0.34f)
+            CharacterBackProp.BIO_TANK -> {
                 GLES20.glUniform1f(uEmissiveMode, 1f)
                 bindTexture(textures.whiteTex)
-                drawBox(x - fx * 0.24f + rx * 0.11f, y + torsoCenterY + 0.74f, z - fz * 0.24f + rz * 0.11f, 0.055f, 0.055f, 0.055f, yaw, ar, ag, ab)
+                val ex = bx - fx * (pack.depth * 0.56f)
+                val ez = bz - fz * (pack.depth * 0.56f)
+                drawBox(ex, by + 0.05f, ez, 0.16f, 0.05f, 0.03f, yaw, 0.18f, 0.92f, 0.72f)
                 GLES20.glUniform1f(uEmissiveMode, 0f)
-            }
-            CharacterBackProp.OXYGEN_CANISTER, CharacterBackProp.BIO_TANK -> {
-                val tankR = if (spec.backProp == CharacterBackProp.BIO_TANK) 0.18f else ar
-                val tankG = if (spec.backProp == CharacterBackProp.BIO_TANK) 0.92f else ag
-                val tankB = if (spec.backProp == CharacterBackProp.BIO_TANK) 0.72f else ab
-                drawBox(x - fx * 0.24f - rx * 0.08f, y + torsoCenterY + 0.03f, z - fz * 0.24f - rz * 0.08f, 0.13f, 0.46f, 0.13f, yaw, gr, gg, gb)
-                drawBox(x - fx * 0.24f + rx * 0.08f, y + torsoCenterY + 0.03f, z - fz * 0.24f + rz * 0.08f, 0.13f, 0.46f, 0.13f, yaw, gr, gg, gb)
-                GLES20.glUniform1f(uEmissiveMode, 1f)
-                bindTexture(textures.whiteTex)
-                drawBox(x - fx * 0.31f, y + torsoCenterY + 0.06f, z - fz * 0.31f, 0.24f, 0.08f, 0.04f, yaw, tankR, tankG, tankB)
-                GLES20.glUniform1f(uEmissiveMode, 0f)
-            }
-            CharacterBackProp.AMMO_DRUM_PACK -> {
-                drawBox(x - fx * 0.25f, y + torsoCenterY + 0.0f, z - fz * 0.25f, 0.40f, 0.36f, 0.22f, yaw, gr, gg, gb)
-                drawBox(x - fx * 0.36f, y + torsoCenterY + 0.04f, z - fz * 0.36f, 0.32f, 0.06f, 0.05f, yaw, 0.94f, 0.76f, 0.24f)
             }
             CharacterBackProp.CAPE_DRAPE -> {
-                drawBox(x - fx * 0.23f, y + torsoCenterY - 0.18f, z - fz * 0.23f, 0.44f, 0.78f, 0.05f, yaw, ar * 0.85f, ag * 0.85f, ab * 0.85f)
+                drawBox(bx - fx * (pack.depth * 0.48f), y + torsoCenterY - 0.30f, bz - fz * (pack.depth * 0.48f), 0.42f, 0.56f, 0.04f, yaw, ar * 0.85f, ag * 0.85f, ab * 0.85f)
             }
-            CharacterBackProp.JET_THRUSTER_PACK -> {
-                drawBox(x - fx * 0.24f, y + torsoCenterY + 0.04f, z - fz * 0.24f, 0.36f, 0.34f, 0.16f, yaw, gr, gg, gb)
-                GLES20.glUniform1f(uEmissiveMode, 1f)
-                bindTexture(textures.whiteTex)
-                drawBox(x - fx * 0.26f - rx * 0.11f, y + torsoCenterY - 0.16f, z - fz * 0.26f - rz * 0.11f, 0.09f, 0.10f, 0.09f, yaw, ar, ag, ab)
-                drawBox(x - fx * 0.26f + rx * 0.11f, y + torsoCenterY - 0.16f, z - fz * 0.26f + rz * 0.11f, 0.09f, 0.10f, 0.09f, yaw, ar, ag, ab)
-                GLES20.glUniform1f(uEmissiveMode, 0f)
-            }
-            CharacterBackProp.SHIELD_RIG -> {
-                drawBox(x - fx * 0.27f, y + torsoCenterY + 0.04f, z - fz * 0.27f, 0.42f, 0.56f, 0.08f, yaw, 0.32f, 0.36f, 0.40f)
-                drawBox(x - fx * 0.32f, y + torsoCenterY + 0.10f, z - fz * 0.32f, 0.28f, 0.08f, 0.04f, yaw, ar, ag, ab)
-            }
-            CharacterBackProp.QUIVER_CASE -> {
-                drawBox(x - fx * 0.22f + rx * 0.10f, y + torsoCenterY + 0.08f, z - fz * 0.22f + rz * 0.10f, 0.14f, 0.56f, 0.14f, yaw + 18f, gr, gg, gb)
-                drawBox(x - fx * 0.22f + rx * 0.10f, y + torsoCenterY + 0.36f, z - fz * 0.22f + rz * 0.10f, 0.16f, 0.06f, 0.16f, yaw + 18f, ar, ag, ab)
-            }
-            CharacterBackProp.TACTICAL_PACK -> {
-                drawBox(x - fx * 0.22f, y + torsoCenterY + 0.02f, z - fz * 0.22f, 0.32f, 0.36f, 0.16f, yaw, gr, gg, gb)
-                drawBox(x - fx * 0.30f, y + torsoCenterY - 0.04f, z - fz * 0.30f, 0.26f, 0.07f, 0.05f, yaw, ar, ag, ab)
-            }
+            else -> Unit
         }
 
         // Shoulder pauldrons, chest rig, scarf/collar, knee pads
@@ -1820,7 +1967,7 @@ class ZombieGlRenderer(
     }
 
     private fun drawLoot3D(l: SimLoot) {
-        val bob = sin(l.bobPhase.toDouble()).toFloat() * 0.16f
+        val bob = sin(l.bobPhase.toDouble()).toFloat() * 0.08f
         val spin = l.bobPhase * 32f
         when (l.kind) {
             LootKind.TREASURE_CHEST -> {
@@ -1829,7 +1976,7 @@ class ZombieGlRenderer(
                 }
                 if (glbChest != null && glbChest.parts.isNotEmpty()) {
                     val useNorm = sim.graphicsTier != GraphicsTier.SMOOTH && !sim.performanceMode
-                    val baseY = 0.04f + bob * 0.12f
+                    val baseY = 0.02f
                     for (part in glbChest.parts) {
                         if (part.isEmissive) {
                             GLES20.glUniform1f(uEmissiveMode, 1f)
@@ -1843,7 +1990,7 @@ class ZombieGlRenderer(
                         if (part.isEmissive) GLES20.glUniform1f(uEmissiveMode, 0f)
                     }
                 } else {
-                    val baseY = 0.42f + bob * 0.2f
+                    val baseY = 0.40f
                     drawBox(l.x, baseY, l.z, 1.42f, 0.82f, 0.98f, 0f, 0.46f, 0.28f, 0.12f)
                     drawBox(l.x, baseY + 0.48f, l.z, 1.48f, 0.24f, 1.04f, 0f, 0.62f, 0.38f, 0.14f)
                     drawBox(l.x, baseY + 0.62f, l.z, 1.32f, 0.14f, 0.86f, 0f, 0.95f, 0.74f, 0.16f)
@@ -1851,20 +1998,39 @@ class ZombieGlRenderer(
                 }
                 GLES20.glUniform1f(uEmissiveMode, 1f)
                 bindTexture(textures.whiteTex)
-                drawBeaconRing(l.x, 0.05f, l.z, 2.2f + bob * 0.4f, 0.98f, 0.78f, 0.16f)
+                drawBeaconRing(l.x, 0.04f, l.z, 2.0f + bob * 0.4f, 0.98f, 0.78f, 0.16f)
                 GLES20.glUniform1f(uEmissiveMode, 0f)
             }
             LootKind.AMMO -> {
-                drawBox(l.x, 0.34f + bob, l.z, 0.66f, 0.44f, 0.42f, spin, 0.28f, 0.36f, 0.22f)
-                drawBox(l.x, 0.36f + bob, l.z, 0.70f, 0.12f, 0.46f, spin, 0.95f, 0.72f, 0.14f)
+                drawBox(l.x, 0.24f + bob, l.z, 0.66f, 0.44f, 0.42f, spin, 0.28f, 0.36f, 0.22f)
+                drawBox(l.x, 0.26f + bob, l.z, 0.70f, 0.12f, 0.46f, spin, 0.95f, 0.72f, 0.14f)
             }
             LootKind.CASH -> {
-                drawBox(l.x, 0.30f + bob, l.z, 0.62f, 0.20f, 0.36f, spin, 0.16f, 0.74f, 0.34f)
-                drawBox(l.x, 0.30f + bob, l.z, 0.16f, 0.24f, 0.40f, spin, 0.96f, 0.82f, 0.18f)
+                drawBox(l.x, 0.18f + bob, l.z, 0.62f, 0.20f, 0.36f, spin, 0.16f, 0.74f, 0.34f)
+                drawBox(l.x, 0.18f + bob, l.z, 0.16f, 0.24f, 0.40f, spin, 0.96f, 0.82f, 0.18f)
             }
             LootKind.GRENADE -> {
-                drawBox(l.x, 0.34f + bob, l.z, 0.36f, 0.44f, 0.36f, spin, 0.18f, 0.62f, 0.32f)
-                drawBox(l.x, 0.60f + bob, l.z, 0.14f, 0.12f, 0.14f, spin, 0.80f, 0.82f, 0.80f)
+                drawBox(l.x, 0.24f + bob, l.z, 0.36f, 0.44f, 0.36f, spin, 0.18f, 0.62f, 0.32f)
+                drawBox(l.x, 0.50f + bob, l.z, 0.14f, 0.12f, 0.14f, spin, 0.80f, 0.82f, 0.80f)
+            }
+            LootKind.MEDKIT -> {
+                // Crisp survival med case with red cross emblem
+                drawBox(l.x, 0.32f + bob, l.z, 0.62f, 0.38f, 0.48f, spin, 0.90f, 0.94f, 0.92f)
+                drawBox(l.x, 0.52f + bob, l.z, 0.30f, 0.06f, 0.10f, spin, 0.92f, 0.18f, 0.22f)
+                drawBox(l.x, 0.52f + bob, l.z, 0.10f, 0.06f, 0.30f, spin, 0.92f, 0.18f, 0.22f)
+                drawBox(l.x, 0.32f + bob, l.z + 0.25f, 0.24f, 0.08f, 0.04f, spin, 0.12f, 0.82f, 0.46f)
+            }
+            LootKind.FOOD -> {
+                // Amber military ration crate
+                drawBox(l.x, 0.28f + bob, l.z, 0.56f, 0.28f, 0.42f, spin, 0.84f, 0.58f, 0.20f)
+                drawBox(l.x, 0.44f + bob, l.z, 0.58f, 0.08f, 0.44f, spin, 0.58f, 0.36f, 0.14f)
+                drawBox(l.x, 0.30f + bob, l.z + 0.22f, 0.28f, 0.12f, 0.04f, spin, 0.98f, 0.86f, 0.32f)
+            }
+            LootKind.WATER -> {
+                // Cyan hydration canteen bottle
+                drawBox(l.x, 0.34f + bob, l.z, 0.32f, 0.52f, 0.32f, spin, 0.12f, 0.72f, 0.92f)
+                drawBox(l.x, 0.63f + bob, l.z, 0.16f, 0.12f, 0.16f, spin, 0.88f, 0.92f, 0.96f)
+                drawBox(l.x, 0.36f + bob, l.z, 0.34f, 0.10f, 0.34f, spin, 0.06f, 0.40f, 0.62f)
             }
             LootKind.HERBS -> {
                 drawBox(l.x, 0.36f + bob, l.z, 0.56f, 0.18f, 0.18f, spin, 0.16f, 0.92f, 0.48f)
@@ -1882,6 +2048,16 @@ class ZombieGlRenderer(
                 drawBox(l.x, 0.38f + bob, l.z, 0.34f, 0.58f, 0.34f, spin, 0.14f, 0.86f, 0.96f)
                 drawBox(l.x, 0.38f + bob, l.z, 0.52f, 0.16f, 0.16f, spin + 45f, 0.98f, 0.78f, 0.18f)
             }
+        }
+        if (l.isPlayerDropped && l.kind != LootKind.TREASURE_CHEST) {
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            bindTexture(textures.whiteTex)
+            val ready = l.pickupCooldown <= 0f
+            val r = if (ready) 0.14f else 0.98f
+            val g = if (ready) 0.92f else 0.72f
+            val b = if (ready) 1.0f else 0.18f
+            drawBeaconRing(l.x, 0.05f, l.z, 1.05f + bob * 0.35f, r, g, b)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
         }
     }
 

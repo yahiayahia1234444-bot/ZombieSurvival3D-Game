@@ -160,7 +160,7 @@ data class PlayerProfile(
     fun ammoSlotsFor(w: WeaponId): Int {
         val count = ammoFor(w).toLong()
         if (count <= 0L) return 0
-        return ((count + 11L) / 12L).toInt().coerceAtLeast(0)
+        return ((count + 59L) / 60L).toInt().coerceAtLeast(0)
     }
 
     fun ammoWeightFor(w: WeaponId): Float = ammoFor(w) * w.ammoWeight
@@ -185,19 +185,25 @@ data class PlayerProfile(
 
     fun ammoUsedSlots(): Int = ammoReserve.values.sumOf {
         val v = it.coerceAtLeast(0L)
-        if (v == 0L) 0L else (v + 11L) / 12L
+        if (v == 0L) 0L else (v + 59L) / 60L
     }.toInt()
 
-    fun consumableUsedSlots(): Int =
-        medkits.coerceAtLeast(0L).toInt() +
-            grenades.coerceAtLeast(0L).toInt() +
-            ((foodRations.coerceAtLeast(0L) + waterBottles.coerceAtLeast(0L)) / 2L).toInt()
+    fun consumableUsedSlots(): Int {
+        val medSlots = if (medkits <= 0L) 0L else (medkits + 4L) / 5L
+        val grenSlots = if (grenades <= 0L) 0L else (grenades + 4L) / 5L
+        val foodSlots = if (foodRations <= 0L) 0L else (foodRations + 5L) / 6L
+        val waterSlots = if (waterBottles <= 0L) 0L else (waterBottles + 5L) / 6L
+        return (medSlots + grenSlots + foodSlots + waterSlots).toInt()
+    }
 
-    fun materialUsedSlots(): Int =
-        (scrap + gunpowder + herbs + electronics + rareParts).coerceAtLeast(0L).toInt() / 3
+    fun materialUsedSlots(): Int {
+        val total = (scrap + gunpowder + herbs + electronics + rareParts).coerceAtLeast(0L)
+        return if (total <= 0L) 0 else ((total + 24L) / 25L).toInt()
+    }
 
     fun treasureUsedSlots(): Int = treasures.values.sum().coerceAtLeast(0L).toInt()
 
+    /** Cash & gems are strictly tracked outside inventory capacity and ALWAYS consume 0 slots / 0 kg. */
     fun usedBackpackSlots(): Int =
         weaponUsedSlots() +
             consumableUsedSlots() +
@@ -215,14 +221,14 @@ data class PlayerProfile(
     }.toFloat()
 
     fun totalBagWeightKg(): Float =
-        ownedWeapons.distinct().size * 2.4f +
+        ownedWeapons.distinct().size * 2.0f +
             totalAmmoWeightKg() +
-            medkits.coerceAtLeast(0L) * 0.45f +
-            grenades.coerceAtLeast(0L) * 0.50f +
-            foodRations.coerceAtLeast(0L) * 0.35f +
-            waterBottles.coerceAtLeast(0L) * 0.55f +
-            (scrap + gunpowder + herbs + electronics + rareParts).coerceAtLeast(0L) * 0.15f +
-            treasures.values.sum().coerceAtLeast(0L) * 0.80f
+            medkits.coerceAtLeast(0L) * 0.25f +
+            grenades.coerceAtLeast(0L) * 0.35f +
+            foodRations.coerceAtLeast(0L) * 0.20f +
+            waterBottles.coerceAtLeast(0L) * 0.30f +
+            (scrap + gunpowder + herbs + electronics + rareParts).coerceAtLeast(0L) * 0.05f +
+            treasures.values.sum().coerceAtLeast(0L) * 0.50f
 
     fun ageGroupEnum(): AgeGroup? = AgeGroup.fromName(ageGroup)
 

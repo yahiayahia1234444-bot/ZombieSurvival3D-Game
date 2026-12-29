@@ -161,7 +161,8 @@ fun CharacterAndStagesScreen(
                             equippedWeapon = equippedWeapon,
                             zombieType = if (previewZombies) selectedZombie else null,
                             animState = previewAnim,
-                            modifier = Modifier.fillMaxSize().testTag("live_3d_preview_surface")
+                            modifier = Modifier.fillMaxSize().testTag("live_3d_preview_surface"),
+                            backpackTier = profile.backpack()
                         )
                         Surface(
                             color = Color(0xAA0A0F14),

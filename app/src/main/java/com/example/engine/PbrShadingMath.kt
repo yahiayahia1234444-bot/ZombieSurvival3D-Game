@@ -13,7 +13,8 @@ object PbrShadingMath {
     const val DETAIL_STRENGTH_CHARACTER = 0.42f
     const val DETAIL_STRENGTH_WEAPON = 0.48f
     const val DETAIL_STRENGTH_WORLD = 0.65f
-    const val NORMAL_MAP_STRENGTH = 0.38f
+    const val NORMAL_MAP_STRENGTH = 0.42f
+    const val NORMAL_MAP_STRENGTH_HIGH = 0.56f
     const val MIN_SAFE_AVG_LUM = 0.20f
 
     fun luminance(r: Float, g: Float, b: Float): Float =
@@ -64,13 +65,15 @@ object PbrShadingMath {
         lightR: Float,
         lightG: Float,
         lightB: Float,
-        rimTerm: Float = 0.04f
+        rimTerm: Float = 0.04f,
+        aoStrength: Float = 1f
     ): FloatArray {
-        val wrap = max((nDotL + 0.42f) / 1.42f, 0f)
-        val hemi = 0.52f + 0.26f * normalY.coerceIn(-1f, 1f)
-        val lr = hemi + wrap * 0.86f * lightR
-        val lg = hemi + wrap * 0.86f * lightG
-        val lb = hemi + wrap * 0.86f * lightB
+        val wrap = max((nDotL + 0.44f) / 1.44f, 0f)
+        val hemi = 0.52f + 0.28f * normalY.coerceIn(-1f, 1f)
+        val giBounce = max(-normalY, 0f) * 0.14f * aoStrength.coerceIn(0.35f, 1f)
+        val lr = hemi + wrap * 0.92f * lightR + giBounce * lightR
+        val lg = hemi + wrap * 0.92f * lightG + giBounce * lightG
+        val lb = hemi + wrap * 0.92f * lightB + giBounce * lightB
         return floatArrayOf(
             min(baseRgb[0] * lr + rimTerm, 1f),
             min(baseRgb[1] * lg + rimTerm, 1f),

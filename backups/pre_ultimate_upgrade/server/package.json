@@ -1,0 +1,16 @@
+{
+  "name": "zombie-survival-3d-server",
+  "version": "2.0.0",
+  "description": "Authoritative multiplayer WebSocket server for Zombie Survival 3D (Co-op, PvP, regions, friend/invite codes, zombie sync, anti-cheat).",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test test/server.test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

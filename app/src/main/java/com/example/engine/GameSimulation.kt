@@ -1,6 +1,8 @@
 package com.example.engine
 
 import com.example.data.CrashDiagnostics
+import com.example.game.inventory.InventoryManager
+import com.example.game.model.BackpackTier
 import com.example.game.model.BiomeFamily
 import java.util.concurrent.atomic.AtomicBoolean
 import com.example.game.model.BossArchetype
@@ -24,6 +26,9 @@ import com.example.game.model.ZombieAttachmentStyle
 import com.example.game.model.ZombieType
 import com.example.game.model.ZombieVariantCatalog
 import com.example.game.model.ZoneId
+import com.example.game.tutorial.TutorialTargetKind
+import com.example.game.tutorial.TutorialWorldTarget
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -85,13 +90,16 @@ data class SimLoot(
     val kind: LootKind,
     val x: Float,
     val z: Float,
-    val amount: Int,
+    var amount: Int,
     val treasureId: TreasureId? = null,
+    val weaponId: WeaponId? = null,
+    var pickupCooldown: Float = 0f,
+    val isPlayerDropped: Boolean = false,
     var bobPhase: Float = Random.nextFloat() * 6.28f
 )
 
 enum class LootKind {
-    AMMO, CASH, GRENADE, SCRAP, GUNPOWDER, HERBS, ELECTRONICS, TREASURE_CHEST, RARE_PARTS
+    AMMO, CASH, GRENADE, MEDKIT, FOOD, WATER, SCRAP, GUNPOWDER, HERBS, ELECTRONICS, TREASURE_CHEST, RARE_PARTS
 }
 
 data class SimProjectile(
@@ -164,7 +172,12 @@ data class SimMatchSummary(
     val foodRationsRemaining: Int = 3,
     val waterBottlesRemaining: Int = 3,
     val medkitsRemaining: Int,
-    val score: Int
+    val score: Int,
+    val scrapDelta: Int = 0,
+    val gunpowderDelta: Int = 0,
+    val herbsDelta: Int = 0,
+    val electronicsDelta: Int = 0,
+    val rarePartsDelta: Int = 0
 )
 
 data class HudSnapshot(
@@ -225,8 +238,11 @@ data class HudSnapshot(
     val headshotBannerActive: Boolean = false,
     val targetFps: Int = 60,
     val graphicsTier: GraphicsTier = GraphicsTier.STANDARD,
+    val bagTier: BackpackTier = BackpackTier.STARTER,
     val bagUsedSlots: Int = 0,
     val bagCapacity: Int = 35,
+    val bagWeightKg: Float = 0f,
+    val bagMaxWeightKg: Float = 28f,
     val scrapSession: Int = 0,
     val gunpowderSession: Int = 0,
     val herbsSession: Int = 0,
@@ -241,8 +257,21 @@ data class HudSnapshot(
     val energy: Float = 100f,
     val foodRations: Int = 3,
     val waterBottles: Int = 3,
+    val scrapInBag: Int = 0,
+    val gunpowderInBag: Int = 0,
+    val herbsInBag: Int = 0,
+    val electronicsInBag: Int = 0,
+    val rarePartsInBag: Int = 0,
+    val droppedLootCount: Int = 0,
     val activeQuestsCount: Int = 0,
-    val completedQuestsCount: Int = 0
+    val completedQuestsCount: Int = 0,
+    val tutMovedDistance: Float = 0f,
+    val tutCameraTurnedDeg: Float = 0f,
+    val tutSprinted: Boolean = false,
+    val tutJumped: Boolean = false,
+    val tutFiredCount: Int = 0,
+    val tutReloaded: Boolean = false,
+    val tutUsedMedkit: Boolean = false
 )
 
 class GameSimulation(
@@ -287,12 +316,27 @@ class GameSimulation(
     @Volatile var cameraSensitivity: Float = 1.0f
     @Volatile var moveSpeedScale: Float = 1.0f
     @Volatile var performanceMode: Boolean = false
+    @Volatile var isCustomGraphics: Boolean = false
+    @Volatile var renderScaleOverride: Float = -1f
+    @Volatile var aoEnabled: Boolean = true
+    @Volatile var antiAliasingEnabled: Boolean = true
+    @Volatile var lodScale: Float = 1.0f
+    @Volatile var fogQualityOverride: Int = -1
     @Volatile var isMovingNow: Boolean = false
+    @Volatile var tutorialTargetKindName: String = ""
+    @Volatile var tutMovedDistance: Float = 0f
+    @Volatile var tutCameraTurnedDeg: Float = 0f
+    @Volatile var tutSprinted: Boolean = false
+    @Volatile var tutJumped: Boolean = false
+    @Volatile var tutFiredCount: Int = 0
+    @Volatile var tutReloaded: Boolean = false
+    @Volatile var tutUsedMedkit: Boolean = false
     var isBossStage: Boolean = false
         private set
 
     var playerGender: SurvivorGender = SurvivorGender.BOY
     var playerCharacter: CharacterPreset = CharacterPreset.FARES_TACTICAL
+    @Volatile var equippedBackpackTier: BackpackTier = BackpackTier.STARTER
     var playerX: Float = 0f
     var playerY: Float = 0f
     var playerZ: Float = 0f
@@ -353,6 +397,12 @@ class GameSimulation(
     var herbsEarned: Int = 0
     var electronicsEarned: Int = 0
     var rarePartsEarned: Int = 0
+    var scrapDelta: Int = 0
+    var gunpowderDelta: Int = 0
+    var herbsDelta: Int = 0
+    var electronicsDelta: Int = 0
+    var rarePartsDelta: Int = 0
+    private var bagFullBannerCooldown: Float = 0f
     val treasuresFound = mutableMapOf<String, Int>()
 
     var wave: Int = 1
@@ -380,9 +430,37 @@ class GameSimulation(
     var onPvpHit: ((targetUid: String, damage: Int) -> Unit)? = null
     private var lastSummary: SimMatchSummary? = null
 
+    private fun findClearGroundPos(x: Float, z: Float, radius: Float, zone: ZoneId = activeZone): Pair<Float, Float> {
+        val obs = obstaclesByZone[zone] ?: return x to z
+        if (obs.none { it.overlapsCircle(x, z, radius) }) return x to z
+        for (ring in 1..6) {
+            val dist = ring * 1.4f
+            for (step in 0 until 8) {
+                val ang = step * (Math.PI.toFloat() * 0.25f) + ring * 0.35f
+                val cx = x + cos(ang) * dist
+                val cz = z + sin(ang) * dist
+                if (obs.none { it.overlapsCircle(cx, cz, radius) }) {
+                    return cx to cz
+                }
+            }
+        }
+        return x to z
+    }
+
     fun setZoneObstacles(zone: ZoneId, obs: List<AabbObstacle>) {
         synchronized(lock) {
             obstaclesByZone[zone] = obs
+            // Push any already-spawned loot or chests cleanly out of vehicles/walls/props
+            for (i in lootItems.indices) {
+                val loot = lootItems[i]
+                val pad = if (loot.kind == LootKind.TREASURE_CHEST) 1.2f else 0.75f
+                if (Math3D.dist2D(loot.x, loot.z, zone.centerX, zone.centerZ) <= 130f &&
+                    obs.any { it.overlapsCircle(loot.x, loot.z, pad) }
+                ) {
+                    val (cx, cz) = findClearGroundPos(loot.x, loot.z, pad, zone)
+                    lootItems[i] = loot.copy(x = cx, z = cz)
+                }
+            }
         }
     }
 
@@ -404,6 +482,12 @@ class GameSimulation(
             fxQualityScale = settings.fxQualityScale.coerceIn(0.25f, 1.5f)
             lightingQuality = settings.lightingQuality
             performanceMode = settings.performanceMode
+            isCustomGraphics = settings.isCustomGraphics
+            renderScaleOverride = settings.renderScaleOverride
+            aoEnabled = settings.aoEnabled
+            antiAliasingEnabled = settings.antiAliasingEnabled
+            lodScale = settings.lodScale.coerceIn(0.5f, 1.35f)
+            fogQualityOverride = settings.fogQualityOverride.coerceIn(-1, 2)
         }
     }
 
@@ -430,8 +514,34 @@ class GameSimulation(
         return if (performanceMode) base * 0.65f else base
     }
 
-    fun effectiveRenderScale(): Float =
-        if (performanceMode) minOf(graphicsTier.renderScale, 0.72f) else graphicsTier.renderScale
+    fun effectiveRenderScale(): Float {
+        val base = if (renderScaleOverride in 0.55f..1.0f) renderScaleOverride else graphicsTier.renderScale
+        return if (performanceMode) minOf(base, 0.72f).coerceAtLeast(0.60f) else base.coerceIn(0.60f, 1.0f)
+    }
+
+    fun effectiveAoEnabled(): Boolean = !performanceMode && aoEnabled
+
+    fun effectiveAntiAliasing(): Boolean = !performanceMode && antiAliasingEnabled
+
+    fun effectiveLodScale(): Float =
+        if (performanceMode) minOf(lodScale.coerceIn(0.5f, 1.35f), 0.72f) else lodScale.coerceIn(0.5f, 1.35f)
+
+    fun effectiveFogQuality(): Int = when {
+        performanceMode -> 0
+        fogQualityOverride in 0..2 -> fogQualityOverride
+        graphicsTier == GraphicsTier.SMOOTH -> 0
+        graphicsTier == GraphicsTier.STANDARD -> 1
+        else -> 2
+    }
+
+    fun effectiveFogDensity(stageBaseFog: Float): Float {
+        val mult = when (effectiveFogQuality()) {
+            0 -> 1.15f
+            1 -> 0.98f
+            else -> 0.84f
+        }
+        return ((graphicsTier.fogDensity * 0.55f + stageBaseFog * 0.45f) * mult).coerceIn(0.002f, 0.032f)
+    }
 
     fun effectiveMaxActiveZombies(): Int =
         if (performanceMode) (graphicsTier.maxActiveZombies * 0.72f).toInt().coerceAtLeast(6) else graphicsTier.maxActiveZombies
@@ -481,6 +591,7 @@ class GameSimulation(
             dayTimeHours = activeEnvironment.timeOfDayStart
             playerCharacter = p.characterPreset()
             playerGender = playerCharacter.gender
+            equippedBackpackTier = p.backpack()
             playerX = activeZone.centerX
             playerZ = activeZone.centerZ + 4f
             playerY = 0f
@@ -526,6 +637,13 @@ class GameSimulation(
             grenades = p.grenades.toInt()
             medkits = p.medkits.toInt()
             kills = 0
+            tutMovedDistance = 0f
+            tutCameraTurnedDeg = 0f
+            tutSprinted = false
+            tutJumped = false
+            tutFiredCount = 0
+            tutReloaded = false
+            tutUsedMedkit = false
             score = 0
             cashEarned = 0
             gemsEarned = 0
@@ -534,6 +652,12 @@ class GameSimulation(
             herbsEarned = 0
             electronicsEarned = 0
             rarePartsEarned = 0
+            scrapDelta = 0
+            gunpowderDelta = 0
+            herbsDelta = 0
+            electronicsDelta = 0
+            rarePartsDelta = 0
+            bagFullBannerCooldown = 0f
             treasuresFound.clear()
 
             wave = 1
@@ -602,6 +726,18 @@ class GameSimulation(
             playerYaw = (playerYaw - dxDeg * sens) % 360f
             // Natural touch pitch: drag finger UP (dyDeg < 0) tilts crosshair UP (+pitch)!
             cameraPitch = Math3D.clamp(cameraPitch - dyDeg * (sens * 0.62f), -26f, 34f)
+            tutCameraTurnedDeg += (abs(dxDeg) + abs(dyDeg)) * sens
+        }
+    }
+
+    /** Instant tactical 180-degree horizontal turn synchronized with player body yaw. */
+    fun quickTurn180() {
+        synchronized(lock) {
+            if (!paused && !finished) {
+                playerYaw = ((playerYaw + 180f) % 360f + 360f) % 360f
+                characterBodyYaw = playerYaw
+                tutCameraTurnedDeg += 180f
+            }
         }
     }
 
@@ -610,6 +746,7 @@ class GameSimulation(
             if (!paused && !finished && playerY <= 0.01f) {
                 isCrouching = false
                 playerVy = 8.6f
+                tutJumped = true
             }
         }
     }
@@ -662,6 +799,7 @@ class GameSimulation(
             reloading = true
             reloadDuration = (w.effectiveReloadSec(profile.upgradeLevel(w, UpgradeStat.RELOAD_SPEED)) * (1f - equipmentReloadBonus)).coerceAtLeast(0.42f)
             reloadTimer = reloadDuration
+            tutReloaded = true
             soundEngine.playReload()
         }
     }
@@ -696,6 +834,7 @@ class GameSimulation(
             if (paused || finished || medkits <= 0 || playerHp >= playerMaxHp) return
             medkits--
             playerHp = (playerHp + 55f).coerceAtMost(playerMaxHp)
+            tutUsedMedkit = true
             soundEngine.playHeal()
             showBanner("تم استخدام العلاج +55", "Medkit used +55 HP", 1.8f)
         }
@@ -751,6 +890,160 @@ class GameSimulation(
         }
     }
 
+    /**
+     * Drops a real item out of the player's inventory onto the 3D world floor in front of the player.
+     * Enforces exact quantity conservation: subtracts from live bag state and spawns a [SimLoot]
+     * marked [SimLoot.isPlayerDropped] with a brief pickup cooldown so it never snaps straight back.
+     */
+    fun dropItem(kind: LootKind, amount: Int, weaponId: WeaponId? = null): Boolean {
+        synchronized(lock) {
+            if (finished || amount <= 0) return false
+            val targetWeapon = weaponId ?: equippedWeapon
+            val actualQty: Int = when (kind) {
+                LootKind.AMMO -> {
+                    val res = reserveAmmo[targetWeapon] ?: 0
+                    val mag = magAmmo[targetWeapon] ?: 0
+                    val have = res + mag
+                    val qty = amount.coerceIn(0, have)
+                    if (qty <= 0) return false
+                    val fromReserve = minOf(res, qty)
+                    reserveAmmo[targetWeapon] = res - fromReserve
+                    val remainingFromMag = qty - fromReserve
+                    if (remainingFromMag > 0) {
+                        magAmmo[targetWeapon] = (mag - remainingFromMag).coerceAtLeast(0)
+                    }
+                    qty
+                }
+                LootKind.MEDKIT -> {
+                    val qty = amount.coerceIn(0, medkits)
+                    if (qty <= 0) return false
+                    medkits -= qty
+                    qty
+                }
+                LootKind.GRENADE -> {
+                    val qty = amount.coerceIn(0, grenades)
+                    if (qty <= 0) return false
+                    grenades -= qty
+                    qty
+                }
+                LootKind.FOOD -> {
+                    val qty = amount.coerceIn(0, vitals.foodRations)
+                    if (qty <= 0) return false
+                    vitals = vitals.copy(foodRations = vitals.foodRations - qty)
+                    qty
+                }
+                LootKind.WATER -> {
+                    val qty = amount.coerceIn(0, vitals.waterBottles)
+                    if (qty <= 0) return false
+                    vitals = vitals.copy(waterBottles = vitals.waterBottles - qty)
+                    qty
+                }
+                LootKind.SCRAP -> {
+                    val have = liveMaterialTotal(LootKind.SCRAP)
+                    val qty = amount.coerceIn(0, have)
+                    if (qty <= 0) return false
+                    scrapDelta -= qty
+                    qty
+                }
+                LootKind.GUNPOWDER -> {
+                    val have = liveMaterialTotal(LootKind.GUNPOWDER)
+                    val qty = amount.coerceIn(0, have)
+                    if (qty <= 0) return false
+                    gunpowderDelta -= qty
+                    qty
+                }
+                LootKind.HERBS -> {
+                    val have = liveMaterialTotal(LootKind.HERBS)
+                    val qty = amount.coerceIn(0, have)
+                    if (qty <= 0) return false
+                    herbsDelta -= qty
+                    qty
+                }
+                LootKind.ELECTRONICS -> {
+                    val have = liveMaterialTotal(LootKind.ELECTRONICS)
+                    val qty = amount.coerceIn(0, have)
+                    if (qty <= 0) return false
+                    electronicsDelta -= qty
+                    qty
+                }
+                LootKind.RARE_PARTS -> {
+                    val have = liveMaterialTotal(LootKind.RARE_PARTS)
+                    val qty = amount.coerceIn(0, have)
+                    if (qty <= 0) return false
+                    rarePartsDelta -= qty
+                    qty
+                }
+                LootKind.CASH, LootKind.TREASURE_CHEST -> return false
+            }
+
+            val fx = Math3D.forwardX(playerYaw)
+            val fz = Math3D.forwardZ(playerYaw)
+            val dropDist = 2.25f
+            val candX = playerX + fx * dropDist
+            val candZ = playerZ + fz * dropDist
+            val safeX = if (hitsObstacle(candX, candZ, 0.55f)) playerX + fx * 1.15f else candX
+            val safeZ = if (hitsObstacle(candX, candZ, 0.55f)) playerZ + fz * 1.15f else candZ
+
+            lootItems.add(
+                SimLoot(
+                    id = nextId++,
+                    kind = kind,
+                    x = safeX,
+                    z = safeZ,
+                    amount = actualQty,
+                    weaponId = if (kind == LootKind.AMMO) targetWeapon else null,
+                    pickupCooldown = 1.6f,
+                    isPlayerDropped = true
+                )
+            )
+            effects.add(SimEffect(safeX, 0.14f, safeZ, 0.15f, 0.90f, 1.0f, 0.55f, 0.55f, 1.35f))
+            soundEngine.playWeaponSwap()
+            val labelAr = lootLabelAr(kind, targetWeapon)
+            val labelEn = lootLabelEn(kind, targetWeapon)
+            showBanner("تم إسقاط $actualQty × $labelAr على الأرض", "Dropped $actualQty × $labelEn on ground", 2.2f)
+            return true
+        }
+    }
+
+    private fun liveMaterialTotal(kind: LootKind): Int = when (kind) {
+        LootKind.SCRAP -> (profile.scrap + scrapEarned + scrapDelta).toInt().coerceAtLeast(0)
+        LootKind.GUNPOWDER -> (profile.gunpowder + gunpowderEarned + gunpowderDelta).toInt().coerceAtLeast(0)
+        LootKind.HERBS -> (profile.herbs + herbsEarned + herbsDelta).toInt().coerceAtLeast(0)
+        LootKind.ELECTRONICS -> (profile.electronics + electronicsEarned + electronicsDelta).toInt().coerceAtLeast(0)
+        LootKind.RARE_PARTS -> (profile.rareParts + rarePartsEarned + rarePartsDelta).toInt().coerceAtLeast(0)
+        else -> 0
+    }
+
+    private fun lootLabelAr(kind: LootKind, w: WeaponId?): String = when (kind) {
+        LootKind.AMMO -> "ذخيرة ${w?.nameAr ?: ""}".trim()
+        LootKind.MEDKIT -> "حقيبة علاج"
+        LootKind.GRENADE -> "قنبلة"
+        LootKind.FOOD -> "طعام"
+        LootKind.WATER -> "ماء"
+        LootKind.SCRAP -> "خردة"
+        LootKind.GUNPOWDER -> "بارود"
+        LootKind.HERBS -> "أعشاب"
+        LootKind.ELECTRONICS -> "إلكترونيات"
+        LootKind.RARE_PARTS -> "قطع نادرة"
+        LootKind.CASH -> "نقود"
+        LootKind.TREASURE_CHEST -> "كنز"
+    }
+
+    private fun lootLabelEn(kind: LootKind, w: WeaponId?): String = when (kind) {
+        LootKind.AMMO -> "${w?.nameEn ?: ""} Ammo".trim()
+        LootKind.MEDKIT -> "Medkit"
+        LootKind.GRENADE -> "Grenade"
+        LootKind.FOOD -> "Food"
+        LootKind.WATER -> "Water"
+        LootKind.SCRAP -> "Scrap"
+        LootKind.GUNPOWDER -> "Gunpowder"
+        LootKind.HERBS -> "Herbs"
+        LootKind.ELECTRONICS -> "Electronics"
+        LootKind.RARE_PARTS -> "Rare Parts"
+        LootKind.CASH -> "Cash"
+        LootKind.TREASURE_CHEST -> "Treasure"
+    }
+
     fun applyIncomingHeal(amount: Int) {
         synchronized(lock) {
             if (finished) return
@@ -796,19 +1089,46 @@ class GameSimulation(
         val tCount = profile.treasures.values.sum().toInt() + treasuresFound.values.sum()
         val ammoSlots = reserveAmmo.values.sumOf {
             val v = it.coerceAtLeast(0)
-            if (v == 0) 0 else (v + 11) / 12
+            if (v == 0) 0 else (v + 59) / 60
         } + magAmmo.values.sumOf {
             val v = it.coerceAtLeast(0)
-            if (v == 0) 0 else (v + 11) / 12
+            if (v == 0) 0 else (v + 59) / 60
         }
-        val matCount = ((profile.scrap + scrapEarned).toInt() +
-            (profile.gunpowder + gunpowderEarned).toInt() +
-            (profile.herbs + herbsEarned).toInt() +
-            (profile.electronics + electronicsEarned).toInt() +
-            (profile.rareParts + rarePartsEarned).toInt()) / 3
-        val foodWaterSlots = (vitals.foodRations + vitals.waterBottles) / 2
-        return (ownedWeapons.size * 2) + medkits + grenades + foodWaterSlots + ammoSlots + matCount + tCount
+        val totalMats = liveMaterialTotal(LootKind.SCRAP) +
+            liveMaterialTotal(LootKind.GUNPOWDER) +
+            liveMaterialTotal(LootKind.HERBS) +
+            liveMaterialTotal(LootKind.ELECTRONICS) +
+            liveMaterialTotal(LootKind.RARE_PARTS)
+        val matCount = if (totalMats <= 0) 0 else (totalMats + 24) / 25
+        val medSlots = if (medkits <= 0) 0 else (medkits + 4) / 5
+        val nadeSlots = if (grenades <= 0) 0 else (grenades + 4) / 5
+        val foodWaterTotal = vitals.foodRations + vitals.waterBottles
+        val foodWaterSlots = if (foodWaterTotal <= 0) 0 else (foodWaterTotal + 5) / 6
+        return (ownedWeapons.size * 2) + medSlots + nadeSlots + foodWaterSlots + ammoSlots + matCount + tCount
     }
+
+    fun currentBagWeightKg(): Float {
+        val weaponKg = ownedWeapons.size * InventoryManager.WEAPON_WEIGHT_KG
+        val ammoKg = (reserveAmmo.entries + magAmmo.entries).sumOf { (w, cnt) ->
+            (cnt.coerceAtLeast(0) * w.ammoWeight).toDouble()
+        }.toFloat()
+        val consumablesKg = medkits * InventoryManager.MEDKIT_WEIGHT_KG +
+            grenades * InventoryManager.GRENADE_WEIGHT_KG +
+            vitals.foodRations * InventoryManager.FOOD_WEIGHT_KG +
+            vitals.waterBottles * InventoryManager.WATER_WEIGHT_KG
+        val matsKg = (
+            liveMaterialTotal(LootKind.SCRAP) +
+                liveMaterialTotal(LootKind.GUNPOWDER) +
+                liveMaterialTotal(LootKind.HERBS) +
+                liveMaterialTotal(LootKind.ELECTRONICS) +
+                liveMaterialTotal(LootKind.RARE_PARTS)
+            ) * InventoryManager.MATERIAL_WEIGHT_KG
+        val treasureKg = (profile.treasures.values.sum() + treasuresFound.values.sum().toLong()) *
+            InventoryManager.TREASURE_WEIGHT_KG
+        return weaponKg + ammoKg + consumablesKg + matsKg + treasureKg
+    }
+
+    fun maxBagWeightKg(): Float = InventoryManager.maxWeightKgFor(profile)
 
     fun step(rawDt: Float) {
         val dt = rawDt.coerceIn(0.001f, 0.05f)
@@ -816,6 +1136,7 @@ class GameSimulation(
             if (paused || finished) return
 
             if (bannerTimer > 0f) bannerTimer = (bannerTimer - dt).coerceAtLeast(0f)
+            if (bagFullBannerCooldown > 0f) bagFullBannerCooldown = (bagFullBannerCooldown - dt).coerceAtLeast(0f)
             if (muzzleFlashTimer > 0f) muzzleFlashTimer = (muzzleFlashTimer - dt).coerceAtLeast(0f)
             if (damageFlashTimer > 0f) damageFlashTimer = (damageFlashTimer - dt).coerceAtLeast(0f)
             if (hitMarkerTimer > 0f) hitMarkerTimer = (hitMarkerTimer - dt).coerceAtLeast(0f)
@@ -869,8 +1190,13 @@ class GameSimulation(
                 val mz = (rz * inputMoveX + fz * inputMoveY) / moveLen.coerceAtLeast(1f)
                 val nextX = Math3D.clamp(playerX + mx * moveSpeed * dt, -310f, 430f)
                 val nextZ = Math3D.clamp(playerZ + mz * moveSpeed * dt, -310f, 310f)
+                val prevX = playerX
+                val prevZ = playerZ
                 if (!hitsObstacle(nextX, playerZ, 0.65f)) playerX = nextX
                 if (!hitsObstacle(playerX, nextZ, 0.65f)) playerZ = nextZ
+                val stepDist = Math3D.dist2D(prevX, prevZ, playerX, playerZ)
+                if (stepDist > 0.001f) tutMovedDistance += stepDist
+                if (sprintingNow && stepDist > 0.01f) tutSprinted = true
                 walkPhase += dt * (if (sprintingNow) 14.5f else 9.5f) * (moveLen.coerceIn(0.4f, 1f))
 
                 // Free Fire-style 360° body rotation: face travel direction when running freely,
@@ -1123,6 +1449,9 @@ class GameSimulation(
                 }
             }
 
+            // 5b. Smooth Soft Collision separation (prevents zombie-zombie & zombie-player clipping without jitter)
+            applySoftCollisions(dt)
+
             // Fallen zombies collapse animation timer
             val fzIt = fallenZombies.iterator()
             while (fzIt.hasNext()) {
@@ -1131,14 +1460,19 @@ class GameSimulation(
                 if (fzItem.life <= 0f) fzIt.remove()
             }
 
-            // 6. Auto-pickup non-chest loot
+            // 6. Auto-pickup non-chest loot (NEVER delete items left unpicked when bag is full!)
             val lootIt = lootItems.iterator()
             while (lootIt.hasNext()) {
                 val l = lootIt.next()
                 l.bobPhase += dt * 3.2f
+                if (l.pickupCooldown > 0f) {
+                    l.pickupCooldown = (l.pickupCooldown - dt).coerceAtLeast(0f)
+                    continue
+                }
                 if (l.kind != LootKind.TREASURE_CHEST && Math3D.dist2D(playerX, playerZ, l.x, l.z) < 2.1f) {
-                    collectLoot(l)
-                    lootIt.remove()
+                    if (collectLoot(l)) {
+                        lootIt.remove()
+                    }
                 }
             }
 
@@ -1155,6 +1489,102 @@ class GameSimulation(
                 tr.life -= dt
                 if (tr.life <= 0f) trIt.remove()
             }
+        }
+    }
+
+    /**
+     * Applies damped elastic radial separation so zombies never stack inside each other
+     * or clip inside the player torso/camera, while keeping movement smooth and obstacle-safe.
+     * Exposed internally for unit tests.
+     */
+    internal fun applySoftCollisions(dt: Float) {
+        val count = zombies.size
+        if (count == 0) return
+        val stepGain = (dt * 7.5f).coerceIn(0.08f, 0.45f)
+        val playerRadius = 0.56f
+        val maxPushPerTick = 0.34f
+
+        // Zombie <-> Zombie separation (Bosses & heavies carry higher mass so crowds flow around them)
+        for (i in 0 until count) {
+            val a = zombies[i]
+            val massA = when (a.type) {
+                ZombieType.BOSS -> 4.0f
+                ZombieType.GIANT -> 2.8f
+                ZombieType.ARMORED, ZombieType.STRONG -> 1.8f
+                else -> 1.0f
+            }
+            for (j in i + 1 until count) {
+                val b = zombies[j]
+                val dx = b.x - a.x
+                val dz = b.z - a.z
+                val minDist = (a.radius + b.radius) * 0.92f
+                val distSq = dx * dx + dz * dz
+                if (distSq >= minDist * minDist) continue
+                val dist = sqrt(distSq)
+                val nx: Float
+                val nz: Float
+                if (dist > 0.0005f) {
+                    nx = dx / dist
+                    nz = dz / dist
+                } else {
+                    val angle = ((a.id * 37 + b.id * 91) % 360) * (Math.PI.toFloat() / 180f)
+                    nx = cos(angle)
+                    nz = sin(angle)
+                }
+                val overlap = (minDist - dist).coerceAtMost(minDist)
+                val massB = when (b.type) {
+                    ZombieType.BOSS -> 4.0f
+                    ZombieType.GIANT -> 2.8f
+                    ZombieType.ARMORED, ZombieType.STRONG -> 1.8f
+                    else -> 1.0f
+                }
+                val totalMass = massA + massB
+                val pushA = (overlap * (massB / totalMass) * stepGain).coerceAtMost(maxPushPerTick)
+                val pushB = (overlap * (massA / totalMass) * stepGain).coerceAtMost(maxPushPerTick)
+
+                val ax = a.x - nx * pushA
+                val az = a.z - nz * pushA
+                if (!hitsObstacle(ax, a.z, a.radius)) a.x = ax
+                if (!hitsObstacle(a.x, az, a.radius)) a.z = az
+
+                val bx = b.x + nx * pushB
+                val bz = b.z + nz * pushB
+                if (!hitsObstacle(bx, b.z, b.radius)) b.x = bx
+                if (!hitsObstacle(b.x, bz, b.radius)) b.z = bz
+            }
+        }
+
+        // Player <-> Zombie separation (keeps zombies right outside melee contact without sliding through player)
+        for (i in 0 until count) {
+            val z = zombies[i]
+            val dx = z.x - playerX
+            val dz = z.z - playerZ
+            val minDist = z.radius + playerRadius
+            val distSq = dx * dx + dz * dz
+            if (distSq >= minDist * minDist) continue
+            val dist = sqrt(distSq)
+            val nx: Float
+            val nz: Float
+            if (dist > 0.0005f) {
+                nx = dx / dist
+                nz = dz / dist
+            } else {
+                nx = Math3D.forwardX(playerYaw)
+                nz = Math3D.forwardZ(playerYaw)
+            }
+            val overlap = (minDist - dist).coerceAtMost(minDist)
+            val zPush = (overlap * 0.78f * stepGain * 1.4f).coerceAtMost(maxPushPerTick)
+            val pPush = (overlap * 0.22f * stepGain).coerceAtMost(0.10f)
+
+            val zx = z.x + nx * zPush
+            val zz = z.z + nz * zPush
+            if (!hitsObstacle(zx, z.z, z.radius)) z.x = zx
+            if (!hitsObstacle(z.x, zz, z.radius)) z.z = zz
+
+            val px = playerX - nx * pPush
+            val pz = playerZ - nz * pPush
+            if (!hitsObstacle(px, playerZ, playerRadius)) playerX = px
+            if (!hitsObstacle(playerX, pz, playerRadius)) playerZ = pz
         }
     }
 
@@ -1215,6 +1645,7 @@ class GameSimulation(
             return
         }
         magAmmo[w] = cur - 1
+        tutFiredCount++
         fireCooldown = 1f / w.effectiveFireRate(profile.upgradeLevel(w, UpgradeStat.FIRE_RATE))
         recoilKick = w.recoilKick
         val dmg = w.effectiveDamage(profile.upgradeLevel(w, UpgradeStat.DAMAGE))
@@ -1486,81 +1917,170 @@ class GameSimulation(
     private fun rollZombieDrop(x: Float, z: Float) {
         if (isReplay) return // Replay awards ZERO extra economic rewards!
         val roll = Random.nextFloat()
+        if (roll < 0.38f) return // NOTHING (not guaranteed!)
+        val (cx, cz) = findClearGroundPos(x, z, 0.75f)
         when {
-            roll < 0.38f -> return // NOTHING (not guaranteed!)
-            roll < 0.62f -> lootItems.add(SimLoot(nextId++, LootKind.AMMO, x, z, 10))
-            roll < 0.82f -> lootItems.add(SimLoot(nextId++, LootKind.CASH, x, z, 28 + stageNumber * 6))
-            roll < 0.89f -> lootItems.add(SimLoot(nextId++, LootKind.GRENADE, x, z, 1))
-            roll < 0.94f -> lootItems.add(SimLoot(nextId++, LootKind.SCRAP, x, z, 1))
-            roll < 0.97f -> lootItems.add(SimLoot(nextId++, LootKind.GUNPOWDER, x, z, 1))
-            else -> lootItems.add(SimLoot(nextId++, LootKind.HERBS, x, z, 1))
+            roll < 0.62f -> lootItems.add(SimLoot(nextId++, LootKind.AMMO, cx, cz, 10))
+            roll < 0.82f -> lootItems.add(SimLoot(nextId++, LootKind.CASH, cx, cz, 28 + stageNumber * 6))
+            roll < 0.89f -> lootItems.add(SimLoot(nextId++, LootKind.GRENADE, cx, cz, 1))
+            roll < 0.94f -> lootItems.add(SimLoot(nextId++, LootKind.SCRAP, cx, cz, 1))
+            roll < 0.97f -> lootItems.add(SimLoot(nextId++, LootKind.GUNPOWDER, cx, cz, 1))
+            else -> lootItems.add(SimLoot(nextId++, LootKind.HERBS, cx, cz, 1))
         }
     }
 
-    private fun collectLoot(loot: SimLoot) {
-        val cap = profile.effectiveBackpackCapacity()
+    private fun notifyBagFullOnce(ar: String, en: String) {
+        if (bagFullBannerCooldown <= 0f) {
+            showBanner(ar, en, 1.9f)
+            bagFullBannerCooldown = 2.0f
+        }
+    }
+
+    /**
+     * Picks up [loot] respecting BOTH backpack slot capacity AND max carry weight.
+     * Returns true ONLY when the entire stack was collected (safe to remove from world).
+     * Partial fits decrement [loot.amount] and leave the rest untouched on the ground.
+     * Player-dropped items are always recoverable even in replay stages.
+     */
+    private fun collectLoot(loot: SimLoot): Boolean {
+        val cap = equippedBackpackTier.capacity.coerceAtLeast(1)
+        val maxKg = maxBagWeightKg().coerceAtLeast(1f)
         val used = currentBagUsedSlots()
-        val hasBagSpace = used < cap
-        when (loot.kind) {
+        val usedKg = currentBagWeightKg()
+        val freeSlots = (cap - used).coerceAtLeast(0)
+        val freeKg = (maxKg - usedKg).coerceAtLeast(0f)
+        val qty = loot.amount.coerceAtLeast(0)
+        if (qty <= 0) return true
+
+        val canGainResource = !isReplay || loot.isPlayerDropped
+
+        return when (loot.kind) {
             LootKind.AMMO -> {
-                val addedSlots = ((loot.amount.coerceAtLeast(0) + 11) / 12)
-                if (used + addedSlots <= cap || hasBagSpace) {
-                    soundEngine.playPickup()
-                    val allowed = if (used + addedSlots <= cap) loot.amount else ((cap - used).coerceAtLeast(0) * 12).coerceAtMost(loot.amount)
-                    if (allowed > 0) {
-                        reserveAmmo[equippedWeapon] = (reserveAmmo[equippedWeapon] ?: 0) + allowed
-                    } else {
-                        showBanner("الحقيبة ممتلئة! لا يمكن حمل ذخيرة إضافية", "Backpack full! Cannot carry more ammo", 2.0f)
-                    }
+                val w = loot.weaponId ?: equippedWeapon
+                val maxByWeight = if (w.ammoWeight > 0f) ((freeKg + 0.01f) / w.ammoWeight).toInt().coerceAtLeast(0) else qty
+                val maxBySlots = (freeSlots * 12).coerceAtLeast(0)
+                val take = minOf(qty, maxBySlots, maxByWeight)
+                if (take <= 0) {
+                    notifyBagFullOnce("الحقيبة ممتلئة! بقيت الذخيرة على الأرض", "Backpack full! Ammo stayed on ground")
+                    false
                 } else {
-                    showBanner("الحقيبة ممتلئة! لا يمكن حمل ذخيرة إضافية", "Backpack full! Cannot carry more ammo", 2.0f)
+                    reserveAmmo[w] = (reserveAmmo[w] ?: 0) + take
+                    loot.amount -= take
+                    soundEngine.playPickup()
+                    if (loot.isPlayerDropped) {
+                        showBanner("تم التقاط +$take ذخيرة (${w.nameAr})", "Picked up +$take ${w.nameEn} ammo", 1.8f)
+                    }
+                    loot.amount <= 0
                 }
-                return
             }
             LootKind.CASH -> {
                 soundEngine.playPickup()
-                if (!isReplay) cashEarned += loot.amount
-                return
+                if (!isReplay) cashEarned += qty
+                true
+            }
+            LootKind.MEDKIT -> {
+                val maxByWeight = ((freeKg + 0.01f) / InventoryManager.MEDKIT_WEIGHT_KG).toInt().coerceAtLeast(0)
+                val take = minOf(qty, freeSlots, maxByWeight)
+                if (take <= 0) {
+                    notifyBagFullOnce("الحقيبة ممتلئة! بقيت حقيبة العلاج على الأرض", "Backpack full! Medkit stayed on ground")
+                    false
+                } else {
+                    medkits += take
+                    loot.amount -= take
+                    soundEngine.playPickup()
+                    showBanner("تم التقاط +$take حقيبة علاج", "Picked up +$take Medkit", 1.8f)
+                    loot.amount <= 0
+                }
             }
             LootKind.GRENADE -> {
-                if (hasBagSpace) {
-                    soundEngine.playPickup()
-                    grenades += loot.amount
+                val maxByWeight = ((freeKg + 0.01f) / InventoryManager.GRENADE_WEIGHT_KG).toInt().coerceAtLeast(0)
+                val take = minOf(qty, freeSlots, maxByWeight)
+                if (take <= 0) {
+                    notifyBagFullOnce("الحقيبة ممتلئة! بقيت القنابل على الأرض", "Backpack full! Grenade stayed on ground")
+                    false
                 } else {
-                    showBanner("الحقيبة ممتلئة! لا يمكن حمل قنابل إضافية", "Backpack full! Cannot carry more", 2.0f)
+                    grenades += take
+                    loot.amount -= take
+                    soundEngine.playPickup()
+                    if (loot.isPlayerDropped) {
+                        showBanner("تم التقاط +$take قنبلة", "Picked up +$take Grenade", 1.8f)
+                    }
+                    loot.amount <= 0
                 }
-                return
             }
-            else -> soundEngine.playPickup()
-        }
-        when (loot.kind) {
-            LootKind.AMMO, LootKind.CASH, LootKind.GRENADE -> Unit
-            LootKind.SCRAP -> if (!isReplay) {
-                if (hasBagSpace) scrapEarned += loot.amount
-                else showBanner("الحقيبة ممتلئة!", "Backpack full!", 1.8f)
+            LootKind.FOOD -> {
+                val maxByWeight = ((freeKg + 0.01f) / InventoryManager.FOOD_WEIGHT_KG).toInt().coerceAtLeast(0)
+                val maxBySlots = (freeSlots * 2).coerceAtLeast(if (freeKg >= InventoryManager.FOOD_WEIGHT_KG) 1 else 0)
+                val take = minOf(qty, maxBySlots, maxByWeight)
+                if (take <= 0) {
+                    notifyBagFullOnce("الحقيبة ممتلئة! بقي الطعام على الأرض", "Backpack full! Food stayed on ground")
+                    false
+                } else {
+                    vitals = vitals.copy(foodRations = vitals.foodRations + take)
+                    loot.amount -= take
+                    soundEngine.playPickup()
+                    showBanner("تم التقاط +$take طعام", "Picked up +$take Food", 1.8f)
+                    loot.amount <= 0
+                }
             }
-            LootKind.GUNPOWDER -> if (!isReplay) {
-                if (hasBagSpace) gunpowderEarned += loot.amount
-                else showBanner("الحقيبة ممتلئة!", "Backpack full!", 1.8f)
+            LootKind.WATER -> {
+                val maxByWeight = ((freeKg + 0.01f) / InventoryManager.WATER_WEIGHT_KG).toInt().coerceAtLeast(0)
+                val maxBySlots = (freeSlots * 2).coerceAtLeast(if (freeKg >= InventoryManager.WATER_WEIGHT_KG) 1 else 0)
+                val take = minOf(qty, maxBySlots, maxByWeight)
+                if (take <= 0) {
+                    notifyBagFullOnce("الحقيبة ممتلئة! بقي الماء على الأرض", "Backpack full! Water stayed on ground")
+                    false
+                } else {
+                    vitals = vitals.copy(waterBottles = vitals.waterBottles + take)
+                    loot.amount -= take
+                    soundEngine.playPickup()
+                    showBanner("تم التقاط +$take ماء", "Picked up +$take Water", 1.8f)
+                    loot.amount <= 0
+                }
             }
-            LootKind.HERBS -> if (!isReplay) {
-                if (hasBagSpace) herbsEarned += loot.amount
-                else showBanner("الحقيبة ممتلئة!", "Backpack full!", 1.8f)
-            }
-            LootKind.ELECTRONICS -> if (!isReplay) {
-                if (hasBagSpace) electronicsEarned += loot.amount
-                else showBanner("الحقيبة ممتلئة!", "Backpack full!", 1.8f)
-            }
-            LootKind.RARE_PARTS -> if (!isReplay) {
-                if (hasBagSpace) rarePartsEarned += loot.amount
-                else showBanner("الحقيبة ممتلئة!", "Backpack full!", 1.8f)
+            LootKind.SCRAP, LootKind.GUNPOWDER, LootKind.HERBS, LootKind.ELECTRONICS, LootKind.RARE_PARTS -> {
+                if (!canGainResource) return true
+                val maxByWeight = ((freeKg + 0.01f) / InventoryManager.MATERIAL_WEIGHT_KG).toInt().coerceAtLeast(0)
+                val maxBySlots = (freeSlots * 3).coerceAtLeast(if (freeKg >= InventoryManager.MATERIAL_WEIGHT_KG) 1 else 0)
+                val take = minOf(qty, maxBySlots, maxByWeight)
+                if (take <= 0) {
+                    notifyBagFullOnce("الحقيبة ممتلئة! بقيت الموارد على الأرض", "Backpack full! Resource stayed on ground")
+                    false
+                } else {
+                    if (loot.isPlayerDropped) {
+                        when (loot.kind) {
+                            LootKind.SCRAP -> scrapDelta += take
+                            LootKind.GUNPOWDER -> gunpowderDelta += take
+                            LootKind.HERBS -> herbsDelta += take
+                            LootKind.ELECTRONICS -> electronicsDelta += take
+                            LootKind.RARE_PARTS -> rarePartsDelta += take
+                            else -> Unit
+                        }
+                    } else {
+                        when (loot.kind) {
+                            LootKind.SCRAP -> scrapEarned += take
+                            LootKind.GUNPOWDER -> gunpowderEarned += take
+                            LootKind.HERBS -> herbsEarned += take
+                            LootKind.ELECTRONICS -> electronicsEarned += take
+                            LootKind.RARE_PARTS -> rarePartsEarned += take
+                            else -> Unit
+                        }
+                    }
+                    loot.amount -= take
+                    soundEngine.playPickup()
+                    if (loot.isPlayerDropped) {
+                        showBanner("تم التقاط +$take ${lootLabelAr(loot.kind, null)}", "Picked up +$take ${lootLabelEn(loot.kind, null)}", 1.8f)
+                    }
+                    loot.amount <= 0
+                }
             }
             LootKind.TREASURE_CHEST -> {
+                soundEngine.playPickup()
                 if (!isReplay) {
                     val tId = loot.treasureId ?: TreasureId.GOLD_WATCH
                     cashEarned += 90
                     gemsEarned += 1
-                    if (hasBagSpace) {
+                    if (freeSlots > 0 && freeKg >= InventoryManager.TREASURE_WEIGHT_KG) {
                         treasuresFound[tId.name] = (treasuresFound[tId.name] ?: 0) + 1
                         electronicsEarned += 1
                         showBanner("كنز نادر: ${tId.nameAr} (+90$)", "Rare Treasure: ${tId.nameEn} (+90$)", 2.8f)
@@ -1570,6 +2090,7 @@ class GameSimulation(
                 } else {
                     showBanner("صندوق كنز (إعادة: بدون مكافآت)", "Treasure Chest (Replay: No Rewards)", 2.2f)
                 }
+                true
             }
         }
     }
@@ -1788,7 +2309,12 @@ class GameSimulation(
             foodRationsRemaining = vitals.foodRations,
             waterBottlesRemaining = vitals.waterBottles,
             medkitsRemaining = medkits,
-            score = score
+            score = score,
+            scrapDelta = scrapDelta,
+            gunpowderDelta = gunpowderDelta,
+            herbsDelta = herbsDelta,
+            electronicsDelta = electronicsDelta,
+            rarePartsDelta = rarePartsDelta
         )
         lastSummary = summary
         if (victory) soundEngine.playVictory()
@@ -1834,7 +2360,7 @@ class GameSimulation(
                 playerYaw = playerYaw,
                 characterBodyYaw = characterBodyYaw,
                 radarZombies = zombies.take(20).map { Triple(it.x - playerX, it.z - playerZ, it.type == ZombieType.BOSS) },
-                radarLoot = lootItems.filter { it.kind == LootKind.TREASURE_CHEST }.map { (it.x - playerX) to (it.z - playerZ) },
+                radarLoot = lootItems.filter { it.kind == LootKind.TREASURE_CHEST || it.isPlayerDropped }.map { (it.x - playerX) to (it.z - playerZ) },
                 radarAllies = remotePlayers.map { (it.x.toFloat() - playerX) to (it.z.toFloat() - playerZ) },
                 fps = fps,
                 bannerMessageAr = if (bannerTimer > 0f) bannerAr else "",
@@ -1870,8 +2396,11 @@ class GameSimulation(
                 headshotBannerActive = headshotBannerTimer > 0f,
                 targetFps = targetFps,
                 graphicsTier = graphicsTier,
+                bagTier = equippedBackpackTier,
                 bagUsedSlots = currentBagUsedSlots(),
-                bagCapacity = profile.backpack().capacity,
+                bagCapacity = equippedBackpackTier.capacity,
+                bagWeightKg = currentBagWeightKg(),
+                bagMaxWeightKg = maxBagWeightKg(),
                 scrapSession = scrapEarned,
                 gunpowderSession = gunpowderEarned,
                 herbsSession = herbsEarned,
@@ -1886,9 +2415,60 @@ class GameSimulation(
                 energy = vitals.energy,
                 foodRations = vitals.foodRations,
                 waterBottles = vitals.waterBottles,
+                scrapInBag = liveMaterialTotal(LootKind.SCRAP),
+                gunpowderInBag = liveMaterialTotal(LootKind.GUNPOWDER),
+                herbsInBag = liveMaterialTotal(LootKind.HERBS),
+                electronicsInBag = liveMaterialTotal(LootKind.ELECTRONICS),
+                rarePartsInBag = liveMaterialTotal(LootKind.RARE_PARTS),
+                droppedLootCount = lootItems.count { it.isPlayerDropped },
                 activeQuestsCount = activeQuests.size,
-                completedQuestsCount = activeQuests.count { it.completed }
+                completedQuestsCount = activeQuests.count { it.completed },
+                tutMovedDistance = tutMovedDistance,
+                tutCameraTurnedDeg = tutCameraTurnedDeg,
+                tutSprinted = tutSprinted,
+                tutJumped = tutJumped,
+                tutFiredCount = tutFiredCount,
+                tutReloaded = tutReloaded,
+                tutUsedMedkit = tutUsedMedkit
             )
+        }
+    }
+
+    private fun computeTutorialNavTargetLocked(): TutorialWorldTarget? {
+        val want = tutorialTargetKindName
+        if (want.isBlank() || finished) return null
+        return when (want) {
+            TutorialTargetKind.LOOT.name, TutorialTargetKind.WEAPON.name -> {
+                val nearest = lootItems.minByOrNull { Math3D.dist2D(playerX, playerZ, it.x, it.z) }
+                if (nearest != null) {
+                    TutorialWorldTarget(
+                        x = nearest.x,
+                        z = nearest.z,
+                        kind = if (want == TutorialTargetKind.WEAPON.name) TutorialTargetKind.WEAPON else TutorialTargetKind.LOOT,
+                        labelAr = "هدف الموارد",
+                        labelEn = "Loot Crate"
+                    )
+                } else {
+                    TutorialWorldTarget(
+                        x = activeZone.centerX,
+                        z = activeZone.centerZ - 10f,
+                        kind = TutorialTargetKind.OBJECTIVE,
+                        labelAr = "نقطة الهدف",
+                        labelEn = "Objective"
+                    )
+                }
+            }
+            TutorialTargetKind.ZOMBIE.name -> {
+                val z = zombies.minByOrNull { Math3D.dist2D(playerX, playerZ, it.x, it.z) } ?: return null
+                TutorialWorldTarget(
+                    x = z.x,
+                    z = z.z,
+                    kind = TutorialTargetKind.ZOMBIE,
+                    labelAr = "زومبي",
+                    labelEn = "Zombie"
+                )
+            }
+            else -> null
         }
     }
 
@@ -1902,7 +2482,8 @@ class GameSimulation(
                 projectiles = projectiles.map { it.copy() },
                 effects = effects.map { it.copy() },
                 tracers = tracers.map { it.copy() },
-                remotePlayers = remotePlayers.toList()
+                remotePlayers = remotePlayers.toList(),
+                tutorialNavTarget = computeTutorialNavTargetLocked()
             )
         }
     }
@@ -1915,5 +2496,6 @@ data class RenderFrameSnapshot(
     val projectiles: List<SimProjectile>,
     val effects: List<SimEffect>,
     val tracers: List<SimTracer>,
-    val remotePlayers: List<RoomPlayerState>
+    val remotePlayers: List<RoomPlayerState>,
+    val tutorialNavTarget: TutorialWorldTarget? = null
 )

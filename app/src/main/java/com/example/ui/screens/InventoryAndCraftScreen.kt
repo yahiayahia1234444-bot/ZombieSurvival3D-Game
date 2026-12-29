@@ -41,6 +41,7 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,7 +78,12 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import com.example.R
+import com.example.engine.CharacterPreviewSurface
+import com.example.engine.PreviewAnimState
+import com.example.game.inventory.InventoryManager
+import com.example.game.inventory.InventorySortMode
 import com.example.game.model.AppLanguage
+import com.example.game.model.BackpackTier
 import com.example.game.model.CraftRecipeId
 import com.example.game.model.EquipmentCategory
 import com.example.game.model.EquipmentId
@@ -144,23 +150,27 @@ fun InventoryAndCraftScreen(
     onEquipEquipment: (EquipmentId) -> Unit = {},
     onUseFood: () -> Unit = {},
     onUseWater: () -> Unit = {},
-    onUseMedkit: () -> Unit = {}
+    onUseMedkit: () -> Unit = {},
+    onBuyBackpack: (BackpackTier) -> Unit = {},
+    onSortWeapons: (InventorySortMode) -> Unit = {}
 ) {
     val lang = profile.languageEnum()
-    val used = profile.usedBackpackSlots()
-    val cap = profile.effectiveBackpackCapacity().coerceAtLeast(1)
-    val remaining = profile.remainingBackpackSlots()
-    val isOverCapacity = profile.isBackpackOverCapacity()
+    val inv = InventoryManager.snapshot(profile)
+    val used = inv.usedSlots
+    val cap = inv.maxSlots.coerceAtLeast(1)
+    val isOverCapacity = inv.isOverCapacity
     val ratio = (used.toFloat() / cap).coerceIn(0f, 1f)
-    val ownedTreasures = TreasureId.entries.filter { profile.treasureCount(it) > 0 }
-    val slot1 = profile.slotWeapon(1)
-    val slot2 = profile.slotWeapon(2)
-    val orderedWeapons = profile.orderedOwnedWeapons()
-    val ammoByCategory = profile.ammoByCategory()
+    val ownedTreasures = inv.ownedTreasures
+    val slot1 = inv.slot1
+    val slot2 = inv.slot2
+    val orderedWeapons = inv.orderedWeapons
+    val ammoByCategory = inv.ammoByCategory
     val ammoWeapons = WeaponId.entries.filter { profile.ammoFor(it) > 0 || profile.ownsWeapon(it) }
-    val ownedGear = EquipmentId.entries.filter { profile.ownsEquipment(it) }
+    val ownedGear = inv.ownedEquipment
 
     var activeTab by remember { mutableStateOf(BackpackSectionTab.WEAPONS) }
+    var sortMode by remember { mutableStateOf(InventorySortMode.CATEGORY) }
+    var previewTier by remember(profile.backpackTier) { mutableStateOf(profile.backpack()) }
 
     // Touch drag-and-drop state (Free Fire style: long-press weapon & drag to Slot 1 or Slot 2)
     var draggingWeapon by remember { mutableStateOf<WeaponId?>(null) }
@@ -198,12 +208,9 @@ fun InventoryAndCraftScreen(
             ) {
                 BackpackCapacityCard(
                     profile = profile,
+                    inv = inv,
                     lang = lang,
-                    used = used,
-                    cap = cap,
-                    remaining = remaining,
-                    ratio = ratio,
-                    isOverCapacity = isOverCapacity
+                    ratio = ratio
                 )
 
                 if (isOverCapacity) {
@@ -224,9 +231,9 @@ fun InventoryAndCraftScreen(
                             Text(
                                 bagTxt(
                                     lang,
-                                    "الحقيبة ممتلئة ($used/$cap)! لا يُحذف أي عنصر تلقائياً — أسقط عناصر أو رقِّ الحقيبة.",
-                                    "Backpack full ($used/$cap)! Nothing is auto-deleted — drop items or upgrade your bag.",
-                                    "Sac plein ($used/$cap) ! Aucun objet supprimé — jetez des objets ou améliorez le sac."
+                                    "تجاوزت السعة أو الوزن ($used/$cap • ${String.format(Locale.US, "%.1f", inv.usedWeightKg)}/${String.format(Locale.US, "%.0f", inv.maxWeightKg)}kg)! أسقط عناصر أو رقِّ الحقيبة.",
+                                    "Over slots or weight ($used/$cap • ${String.format(Locale.US, "%.1f", inv.usedWeightKg)}/${String.format(Locale.US, "%.0f", inv.maxWeightKg)}kg)! Drop items or upgrade.",
+                                    "Capacité ou poids dépassé ($used/$cap • ${String.format(Locale.US, "%.1f", inv.usedWeightKg)}/${String.format(Locale.US, "%.0f", inv.maxWeightKg)}kg) ! Jetez ou améliorez."
                                 ),
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelSmall
@@ -322,6 +329,36 @@ fun InventoryAndCraftScreen(
                                     onSlot1Bounds = { slot1Bounds = it },
                                     onSlot2Bounds = { slot2Bounds = it }
                                 )
+                            }
+                            item {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        bagTxt(lang, "ترتيب الأسلحة (${orderedWeapons.size})", "Weapons (${orderedWeapons.size})", "Armes (${orderedWeapons.size})"),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = SignalCyan,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            sortMode = sortMode.next()
+                                            onSortWeapons(sortMode)
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                        modifier = Modifier.height(48.dp).testTag("lobby_bag_sort_button")
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = null, tint = HazardAmber, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            bagTxt(lang, "ترتيب: ${sortMode.label(lang)}", "Sort: ${sortMode.label(lang)}", "Tri : ${sortMode.label(lang)}"),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White
+                                        )
+                                    }
+                                }
                             }
                             items(orderedWeapons, key = { it.name }) { w ->
                                 val idx = orderedWeapons.indexOf(w)
@@ -753,7 +790,7 @@ fun InventoryAndCraftScreen(
                 }
             }
 
-            // Right pane: Crafting Bench always accessible alongside the backpack
+            // Right pane: Live 3D Character + Equipped Backpack Preview, 4-Tier Switcher, and Crafting Bench
             LazyColumn(
                 modifier = Modifier
                     .weight(0.82f)
@@ -761,6 +798,149 @@ fun InventoryAndCraftScreen(
                 contentPadding = PaddingValues(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                item {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .border(1.dp, SignalCyan.copy(alpha = 0.4f), RoundedCornerShape(14.dp))
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    bagTxt(lang, "معاينة الحقيبة 3D", "3D Backpack Preview", "Aperçu 3D du Sac"),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = SignalCyan,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    previewTier.title(lang),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = HazardAmber,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(142.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .border(1.dp, EmeraldBio.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                            ) {
+                                CharacterPreviewSurface(
+                                    characterPreset = profile.characterPreset(),
+                                    equippedWeapon = profile.weaponEnum(),
+                                    zombieType = null,
+                                    animState = PreviewAnimState.IDLE,
+                                    backpackTier = previewTier,
+                                    modifier = Modifier.fillMaxSize().testTag("inventory_3d_backpack_preview")
+                                )
+                                Surface(
+                                    color = ObsidianNight.copy(alpha = 0.78f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.align(Alignment.BottomStart).padding(6.dp)
+                                ) {
+                                    Text(
+                                        "T${previewTier.tier} • ${previewTier.capacity} ${bagTxt(lang, "خانة", "slots", "cases")} • ${previewTier.maxWeightKg.toInt()}kg",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            // 6-Tier Backpack visual inspector & direct upgrade grid
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                BackpackTier.entries.chunked(3).forEach { tierRow ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        tierRow.forEach { bp ->
+                                            val isEquipped = profile.backpack() == bp
+                                            val isOwned = profile.backpackTier.toInt() >= bp.tier
+                                            val isSelected = previewTier == bp
+                                            Surface(
+                                                onClick = { previewTier = bp },
+                                                color = when {
+                                                    isSelected -> SignalCyan.copy(alpha = 0.25f)
+                                                    isEquipped -> EmeraldBio.copy(alpha = 0.16f)
+                                                    else -> ObsidianNight.copy(alpha = 0.6f)
+                                                },
+                                                shape = RoundedCornerShape(8.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(48.dp)
+                                                    .border(
+                                                        1.dp,
+                                                        when {
+                                                            isSelected -> SignalCyan
+                                                            isEquipped -> EmeraldBio
+                                                            else -> Color.Gray.copy(alpha = 0.35f)
+                                                        },
+                                                        RoundedCornerShape(8.dp)
+                                                    )
+                                                    .testTag("backpack_tier_chip_${bp.tier}")
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.fillMaxSize().padding(horizontal = 3.dp, vertical = 2.dp),
+                                                    verticalArrangement = Arrangement.Center,
+                                                    horizontalAlignment = Alignment.CenterHorizontally
+                                                ) {
+                                                    Text(
+                                                        "T${bp.tier} • ${bp.capacity}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isOwned) EmeraldBio else Color.White,
+                                                        maxLines = 1
+                                                    )
+                                                    Text(
+                                                        "${bp.maxWeightKg.toInt()}kg",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = HazardAmber,
+                                                        maxLines = 1
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if (previewTier.tier > profile.backpackTier.toInt()) {
+                                val canAfford = profile.cash >= previewTier.price
+                                Button(
+                                    onClick = { onBuyBackpack(previewTier) },
+                                    enabled = canAfford,
+                                    colors = ButtonDefaults.buttonColors(containerColor = HazardAmber, contentColor = ObsidianNight),
+                                    modifier = Modifier.fillMaxWidth().height(48.dp).testTag("inventory_upgrade_backpack_button")
+                                ) {
+                                    Text(
+                                        bagTxt(
+                                            lang,
+                                            "ترقية إلى ${previewTier.nameAr} (${previewTier.price}$)",
+                                            "Upgrade to ${previewTier.nameEn} ($${previewTier.price})",
+                                            "Améliorer vers ${previewTier.nameFr} ($${previewTier.price})"
+                                        ),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Icon(Icons.Default.Hardware, null, tint = SignalCyan)
@@ -857,6 +1037,9 @@ fun InventoryAndCraftScreen(
             var qty by remember(req) { mutableIntStateOf((req.maxQty / 2).coerceAtLeast(1)) }
             AlertDialog(
                 onDismissRequest = { qtyDialog = null },
+                containerColor = com.example.ui.theme.BunkerCardHigh,
+                titleContentColor = Color.White,
+                textContentColor = Color.White,
                 title = { Text(req.title, fontWeight = FontWeight.Bold) },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -55,11 +55,15 @@ class MainActivity : ComponentActivity() {
 
     private fun applyImmersiveFullscreen() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.isAppearanceLightStatusBars = false
-        controller.isAppearanceLightNavigationBars = false
-        controller.systemBarsBehavior =
+        val rootInsets = WindowCompat.getInsetsController(window, window.decorView)
+        rootInsets.isAppearanceLightStatusBars = false
+        rootInsets.isAppearanceLightNavigationBars = false
+        rootInsets.systemBarsBehavior =
             WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
+        val imeVisible = androidx.core.view.ViewCompat.getRootWindowInsets(window.decorView)
+            ?.isVisible(WindowInsetsCompat.Type.ime()) == true
+        if (!imeVisible) {
+            rootInsets.hide(WindowInsetsCompat.Type.systemBars())
+        }
     }
 }

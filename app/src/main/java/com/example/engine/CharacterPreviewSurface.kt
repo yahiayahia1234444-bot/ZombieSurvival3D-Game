@@ -14,6 +14,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.game.inventory.InventoryManager
+import com.example.game.model.BackpackTier
 import com.example.game.model.CharacterPreset
 import com.example.game.model.WeaponId
 import com.example.game.model.ZombieType
@@ -43,13 +45,14 @@ fun CharacterPreviewSurface(
     equippedWeapon: WeaponId,
     zombieType: ZombieType?,
     animState: PreviewAnimState,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    backpackTier: BackpackTier = BackpackTier.STARTER
 ) {
     val lifecycleOwner = LocalLifecycleOwner.current
     val renderer = remember { CharacterPreviewRenderer() }
 
-    LaunchedEffect(characterPreset, equippedWeapon, zombieType, animState) {
-        renderer.setTarget(characterPreset, equippedWeapon, zombieType, animState)
+    LaunchedEffect(characterPreset, equippedWeapon, zombieType, animState, backpackTier) {
+        renderer.setTarget(characterPreset, equippedWeapon, zombieType, animState, backpackTier)
     }
 
     val surfaceHolder = remember { arrayOfNulls<GLSurfaceView>(1) }
@@ -114,6 +117,7 @@ private class CharacterPreviewRenderer : GLSurfaceView.Renderer {
     @Volatile var weapon: WeaponId = WeaponId.RED9
     @Volatile var zombie: ZombieType? = null
     @Volatile var anim: PreviewAnimState = PreviewAnimState.IDLE
+    @Volatile var backpackTier: BackpackTier = BackpackTier.STARTER
     @Volatile var dragging: Boolean = false
     @Volatile private var yawDeg: Float = 22f
 
@@ -138,11 +142,18 @@ private class CharacterPreviewRenderer : GLSurfaceView.Renderer {
     private var lastFrameNs = 0L
     private var animTime = 0f
 
-    fun setTarget(p: CharacterPreset, w: WeaponId, z: ZombieType?, a: PreviewAnimState) {
+    fun setTarget(
+        p: CharacterPreset,
+        w: WeaponId,
+        z: ZombieType?,
+        a: PreviewAnimState,
+        b: BackpackTier = BackpackTier.STARTER
+    ) {
         preset = p
         weapon = w
         zombie = z
         anim = a
+        backpackTier = b
     }
 
     fun rotateBy(deltaDeg: Float) {
@@ -268,13 +279,13 @@ private class CharacterPreviewRenderer : GLSurfaceView.Renderer {
         GLES20.glUniform1f(uEmissive, 0f)
 
         if (zTarget == null) {
-            drawPreviewSurvivor(preset, weapon, anim, yawDeg)
+            drawPreviewSurvivor(preset, weapon, anim, yawDeg, backpackTier)
         } else {
             drawPreviewZombie(zTarget, anim, yawDeg)
         }
     }
 
-    private fun drawPreviewSurvivor(p: CharacterPreset, w: WeaponId, state: PreviewAnimState, yaw: Float) {
+    private fun drawPreviewSurvivor(p: CharacterPreset, w: WeaponId, state: PreviewAnimState, yaw: Float, tier: BackpackTier) {
         val set = CharacterMeshLibrary.character(p, highLod = true)
         val spec = CharacterRigAndWeaponAttachment.detailSpecFor(p)
         val walkRate = when (state) {
@@ -339,18 +350,57 @@ private class CharacterPreviewRenderer : GLSurfaceView.Renderer {
         set.torsoMetal?.let { drawMeshAt(it, 0f, y, 0f, yaw, torsoLean, 0f, 1f, 1f, 1f, 1f) }
         drawMeshAt(set.head, 0f, y + set.headOffsetY, 0f, yaw, torsoLean * 0.8f, 0f, 1f, 1f, 1f, 1f)
 
-        // Character-unique accent visor / crest / backpack indicator on turntable preview
+        // Character-unique visor + multi-part 3D backpack driven by InventoryManager.visualSpecFor(tier)
+        val pack = InventoryManager.visualSpecFor(tier)
         muzzleBoxMesh?.let { unit ->
             if (spec.hasGlowingVisor) {
                 GLES20.glUniform1f(uEmissive, 1f)
                 drawMeshAt(unit, fx * 0.14f, y + set.headOffsetY + 0.14f, fz * 0.14f, yaw, 0f, 0f, 0.72f, spec.accentR, spec.accentG, spec.accentB)
                 GLES20.glUniform1f(uEmissive, 0f)
             }
-            // Distinct rear pack block so each of the 20 characters has a unique silhouette from 360°
-            drawMeshAt(unit, -fx * 0.24f, y + 1.12f, -fz * 0.24f, yaw, 0f, 0f, 1.05f, spec.gearR, spec.gearG, spec.gearB)
-            GLES20.glUniform1f(uEmissive, 1f)
-            drawMeshAt(unit, -fx * 0.36f, y + 1.18f, -fz * 0.36f, yaw, 0f, 0f, 0.34f, spec.accentR, spec.accentG, spec.accentB)
-            GLES20.glUniform1f(uEmissive, 0f)
+            val bx = -fx * pack.offsetBack
+            val by = y + 1.10f + pack.offsetY
+            val bz = -fz * pack.offsetBack
+            // Main scaled pack body
+            drawBoxScaled(unit, bx, by, bz, yaw, pack.width, pack.height, pack.depth, pack.packR, pack.packG, pack.packB)
+            // Accent flap / strap band
+            drawBoxScaled(unit, bx - fx * (pack.depth * 0.52f), by + pack.height * 0.16f, bz - fz * (pack.depth * 0.52f), yaw, pack.width * 0.86f, 0.06f, 0.04f, pack.accentR, pack.accentG, pack.accentB)
+            if (pack.hasSidePouches) {
+                val sideOff = pack.width * 0.62f
+                drawBoxScaled(unit, bx - rx * sideOff, by - 0.03f, bz - rz * sideOff, yaw, 0.09f, pack.height * 0.56f, pack.depth * 0.80f, pack.packR * 0.88f, pack.packG * 0.88f, pack.packB * 0.88f)
+                drawBoxScaled(unit, bx + rx * sideOff, by - 0.03f, bz + rz * sideOff, yaw, 0.09f, pack.height * 0.56f, pack.depth * 0.80f, pack.packR * 0.88f, pack.packG * 0.88f, pack.packB * 0.88f)
+            }
+            if (pack.hasTopBedroll) {
+                drawBoxScaled(unit, bx, by + pack.height * 0.58f, bz, yaw, pack.width * 0.96f, 0.10f, pack.depth * 0.88f, pack.accentR * 0.85f, pack.accentG * 0.85f, pack.accentB * 0.85f)
+            }
+            if (pack.hasRadioAntenna) {
+                val ax = bx + rx * (pack.width * 0.40f)
+                val az = bz + rz * (pack.width * 0.40f)
+                drawBoxScaled(unit, ax, by + pack.height * 0.92f, az, yaw, 0.025f, 0.44f, 0.025f, 0.25f, 0.28f, 0.32f)
+                GLES20.glUniform1f(uEmissive, 1f)
+                drawBoxScaled(unit, ax, by + pack.height * 1.16f + 0.16f, az, yaw, 0.05f, 0.05f, 0.05f, pack.accentR, pack.accentG, pack.accentB)
+                GLES20.glUniform1f(uEmissive, 0f)
+            }
+            if (pack.hasExoFrame) {
+                val frameOff = pack.width * 0.58f
+                drawBoxScaled(unit, bx - rx * frameOff, by + 0.05f, bz - rz * frameOff, yaw, 0.045f, pack.height * 1.18f, 0.06f, 0.72f, 0.76f, 0.80f)
+                drawBoxScaled(unit, bx + rx * frameOff, by + 0.05f, bz + rz * frameOff, yaw, 0.045f, pack.height * 1.18f, 0.06f, 0.72f, 0.76f, 0.80f)
+                drawBoxScaled(unit, bx, by + pack.height * 0.62f, bz, yaw, pack.width * 1.24f, 0.045f, 0.06f, 0.72f, 0.76f, 0.80f)
+            }
+            if (pack.hasSideCanisters) {
+                val canOff = pack.width * 0.72f
+                drawBoxScaled(unit, bx - rx * canOff, by + 0.02f, bz - rz * canOff, yaw, 0.09f, pack.height * 0.76f, 0.09f, 0.22f, 0.26f, 0.30f)
+                drawBoxScaled(unit, bx + rx * canOff, by + 0.02f, bz + rz * canOff, yaw, 0.09f, pack.height * 0.76f, 0.09f, 0.22f, 0.26f, 0.30f)
+                GLES20.glUniform1f(uEmissive, 1f)
+                drawBoxScaled(unit, bx - rx * canOff, by + 0.02f, bz - rz * canOff - fz * 0.04f, yaw, 0.04f, pack.height * 0.44f, 0.04f, pack.accentR, pack.accentG, pack.accentB)
+                drawBoxScaled(unit, bx + rx * canOff, by + 0.02f, bz + rz * canOff - fz * 0.04f, yaw, 0.04f, pack.height * 0.44f, 0.04f, pack.accentR, pack.accentG, pack.accentB)
+                GLES20.glUniform1f(uEmissive, 0f)
+            }
+            if (pack.hasGlowStrip) {
+                GLES20.glUniform1f(uEmissive, 1f)
+                drawBoxScaled(unit, bx - fx * (pack.depth * 0.56f), by - pack.height * 0.14f, bz - fz * (pack.depth * 0.56f), yaw, pack.width * 0.72f, 0.045f, 0.03f, pack.accentR, pack.accentG, pack.accentB)
+                GLES20.glUniform1f(uEmissive, 0f)
+            }
         }
 
         drawPartAt(set.legLeft, -rx * hx, y + hy, -rz * hx, yaw, legSwing, 1f, 1f, 1f, 1f)
@@ -465,6 +515,42 @@ private class CharacterPreviewRenderer : GLSurfaceView.Renderer {
         GLES20.glVertexAttribPointer(aCol, 3, GLES20.GL_FLOAT, false, stride, buf)
 
         GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, mesh.vertexCount)
+    }
+
+    private fun drawBoxScaled(
+        unit: SimpleMesh,
+        x: Float, y: Float, z: Float,
+        yaw: Float,
+        sx: Float, sy: Float, sz: Float,
+        r: Float, g: Float, b: Float
+    ) {
+        if (unit.vertexCount <= 0) return
+        val k = 1f / 0.28f // unit muzzleBoxMesh is 0.28³
+        Matrix.setIdentityM(modelMatrix, 0)
+        Matrix.translateM(modelMatrix, 0, x, y, z)
+        if (yaw != 0f) Matrix.rotateM(modelMatrix, 0, yaw, 0f, 1f, 0f)
+        Matrix.scaleM(modelMatrix, 0, sx * k, sy * k, sz * k)
+
+        Matrix.multiplyMM(mvpMatrix, 0, vpMatrix, 0, modelMatrix, 0)
+        GLES20.glUniformMatrix4fv(uMvp, 1, false, mvpMatrix, 0)
+        GLES20.glUniformMatrix4fv(uModel, 1, false, modelMatrix, 0)
+        GLES20.glUniform3f(uTint, r, g, b)
+
+        val buf = unit.vertexBuffer
+        val stride = SimpleMesh.STRIDE_BYTES
+        buf.position(0)
+        GLES20.glEnableVertexAttribArray(aPos)
+        GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, stride, buf)
+
+        buf.position(3)
+        GLES20.glEnableVertexAttribArray(aNorm)
+        GLES20.glVertexAttribPointer(aNorm, 3, GLES20.GL_FLOAT, false, stride, buf)
+
+        buf.position(8)
+        GLES20.glEnableVertexAttribArray(aCol)
+        GLES20.glVertexAttribPointer(aCol, 3, GLES20.GL_FLOAT, false, stride, buf)
+
+        GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, unit.vertexCount)
     }
 
     private fun createProgram(vsSrc: String, fsSrc: String): Int {

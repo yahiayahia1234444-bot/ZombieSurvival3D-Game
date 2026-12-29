@@ -38,8 +38,18 @@ data class OnlineLobbyState(
     val serverState: ServerConnectionState = ServerConnectionState()
 )
 
+enum class FeedbackSeverity {
+    SUCCESS,
+    INFO,
+    WARNING,
+    ERROR
+}
+
 data class GameFeedbackToast(
     val message: String,
     val isError: Boolean = false,
-    val seq: Long = System.currentTimeMillis()
+    val seq: Long = System.currentTimeMillis(),
+    val title: String = "",
+    val severity: FeedbackSeverity = if (isError) FeedbackSeverity.ERROR else FeedbackSeverity.SUCCESS,
+    val retryAction: (() -> Unit)? = null
 )

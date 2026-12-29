@@ -18,6 +18,21 @@ class SoundEngine {
     private val sampleRate = 16000
     @Volatile
     var enabled: Boolean = true
+    @Volatile
+    var sfxVolume: Float = 0.85f
+        set(value) { field = value.coerceIn(0f, 1f) }
+    @Volatile
+    var ambientVolume: Float = 0.60f
+        set(value) { field = value.coerceIn(0f, 1f) }
+    @Volatile
+    var voiceAiVolume: Float = 0.90f
+        set(value) { field = value.coerceIn(0f, 1f) }
+    @Volatile
+    var isIndoor: Boolean = false
+
+    private fun effectiveSfxGain(base: Float): Float = if (!enabled) 0f else (base * sfxVolume).coerceIn(0f, 1f)
+    private fun effectiveAmbientGain(base: Float): Float =
+        if (!enabled) 0f else (base * ambientVolume * (if (isIndoor) 0.45f else 1.0f)).coerceIn(0f, 1f)
 
     fun playWeaponFire(weapon: WeaponId) {
         if (!enabled) return
@@ -108,7 +123,47 @@ class SoundEngine {
         playBurst(durationMs = 240, startFreq = 220f, endFreq = 95f, noiseMix = 0.76f, amp = 0.44f)
     }
 
+    fun playFootstep(surface: String = "ASPHALT", isSprinting: Boolean = false) {
+        val gain = effectiveSfxGain(if (isSprinting) 0.16f else 0.10f)
+        if (gain <= 0.005f) return
+        val baseFreq = when (surface.uppercase()) {
+            "WOOD" -> 150f
+            "METAL" -> 260f
+            "GRASS", "FOREST" -> 76f
+            "WATER" -> 210f
+            else -> 98f
+        }
+        playBurstRaw(durationMs = 55, startFreq = baseFreq + Random.nextFloat() * 14f, endFreq = baseFreq * 0.55f, noiseMix = 0.70f, amp = gain)
+    }
+
+    fun playDoorToggle() {
+        val gain = effectiveSfxGain(0.24f)
+        if (gain <= 0.005f) return
+        playBurstRaw(durationMs = 135, startFreq = 185f, endFreq = 110f, noiseMix = 0.45f, amp = gain)
+    }
+
+    fun playEnginePulse(speedRatio: Float = 0.5f) {
+        val gain = effectiveSfxGain(0.18f + speedRatio.coerceIn(0f, 1f) * 0.10f)
+        if (gain <= 0.005f) return
+        val f = 58f + speedRatio.coerceIn(0f, 1f) * 95f
+        playBurstRaw(durationMs = 95, startFreq = f, endFreq = f * 0.92f, noiseMix = 0.38f, amp = gain)
+    }
+
+    fun playRainPulse() {
+        val gain = effectiveAmbientGain(0.14f)
+        if (gain <= 0.005f) return
+        playBurstRaw(durationMs = 160, startFreq = 1400f, endFreq = 900f, noiseMix = 0.96f, amp = gain)
+    }
+
+    fun playThunder() {
+        val gain = effectiveAmbientGain(0.46f)
+        if (gain <= 0.005f) return
+        playBurstRaw(durationMs = 520, startFreq = 72f, endFreq = 26f, noiseMix = 0.88f, amp = gain)
+    }
+
     private fun playChime(f1: Float, f2: Float, durationMs: Int) {
+        val gain = effectiveSfxGain(0.35f)
+        if (gain <= 0.005f) return
         executor.execute {
             try {
                 val count = (sampleRate * durationMs) / 1000
@@ -116,7 +171,7 @@ class SoundEngine {
                 for (i in 0 until count) {
                     val t = i.toFloat() / count
                     val freq = if (t < 0.5f) f1 else f2
-                    val env = (1f - t) * 0.35f
+                    val env = (1f - t) * gain
                     val s = sin(2.0 * PI * freq * i / sampleRate).toFloat() * env
                     samples[i] = (s * Short.MAX_VALUE).toInt().coerceIn(-32768, 32767).toShort()
                 }
@@ -127,6 +182,12 @@ class SoundEngine {
     }
 
     private fun playBurst(durationMs: Int, startFreq: Float, endFreq: Float, noiseMix: Float, amp: Float) {
+        val scaled = effectiveSfxGain(amp)
+        if (scaled <= 0.005f) return
+        playBurstRaw(durationMs, startFreq, endFreq, noiseMix, scaled)
+    }
+
+    private fun playBurstRaw(durationMs: Int, startFreq: Float, endFreq: Float, noiseMix: Float, amp: Float) {
         executor.execute {
             try {
                 val count = (sampleRate * durationMs) / 1000

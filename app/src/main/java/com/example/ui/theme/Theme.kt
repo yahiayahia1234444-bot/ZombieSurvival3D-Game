@@ -36,7 +36,12 @@ private val SurvivalDarkColorScheme = darkColorScheme(
     error = AlertCrimson,
     onError = TextPrimary,
     errorContainer = AlertCrimsonContainer,
-    onErrorContainer = AlertCrimson
+    onErrorContainer = AlertCrimson,
+    inverseSurface = BunkerCardHigh,
+    inverseOnSurface = TextPrimary,
+    inversePrimary = EmeraldBio,
+    surfaceTint = EmeraldBio,
+    scrim = ObsidianNight.copy(alpha = 0.78f)
 )
 
 val SurvivalShapes = Shapes(

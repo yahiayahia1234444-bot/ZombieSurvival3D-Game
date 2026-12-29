@@ -105,10 +105,29 @@ fun SettingsAndAchievementsScreen(
     onDrawDistanceChanged: (Float) -> Unit,
     onFxQualityChanged: (Float) -> Unit,
     onLightingQualityChanged: (Int) -> Unit,
+    onCustomGraphicsChanged: (Boolean) -> Unit = {},
+    onRenderScaleChanged: (Float) -> Unit = {},
+    onAoChanged: (Boolean) -> Unit = {},
+    onAntiAliasingChanged: (Boolean) -> Unit = {},
+    onLodScaleChanged: (Float) -> Unit = {},
+    onFogQualityChanged: (Int) -> Unit = {},
+    onResetGraphicsDefaults: () -> Unit = {},
     onToggleSound: (Boolean) -> Unit,
     onToggleVibration: (Boolean) -> Unit,
+    onHomeAnimatedBgChanged: (Boolean) -> Unit = {},
+    onAudioVolumesChanged: (sfx: Float, ambient: Float, voiceAi: Float) -> Unit = { _, _, _ -> },
+    onWeatherSettingsChanged: (weatherPref: String, dayNightEnabled: Boolean) -> Unit = { _, _ -> },
     onLanguageChanged: (AppLanguage) -> Unit,
     onFacebookLinked: (String) -> Unit = {},
+    onAppleLinked: () -> Unit = {},
+    offlineMode: Boolean = false,
+    serverConnected: Boolean = false,
+    activeLinkCode: String = "",
+    linkCodeError: String? = null,
+    onCreateLinkCode: () -> Unit = {},
+    onRedeemLinkCode: (String) -> Unit = {},
+    onMigrateGuest: () -> Unit = {},
+    onReplayTutorial: () -> Unit = {},
     onSignOut: () -> Unit
 ) {
     val lang = profile.languageEnum()
@@ -284,6 +303,48 @@ fun SettingsAndAchievementsScreen(
                             }
                         }
 
+                        // Custom Graphics Mode chip
+                        Surface(
+                            color = if (settings.isCustomGraphics) SignalCyan.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(
+                                    if (settings.isCustomGraphics) 1.8.dp else 1.dp,
+                                    if (settings.isCustomGraphics) SignalCyan else MaterialTheme.colorScheme.outline,
+                                    RoundedCornerShape(12.dp)
+                                )
+                                .clickable { onCustomGraphicsChanged(!settings.isCustomGraphics) }
+                                .padding(horizontal = 12.dp, vertical = 9.dp)
+                                .testTag("graphics_tier_custom")
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        if (isAr) "5. مخصص (Custom)" else "5. Custom Profile",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = if (settings.isCustomGraphics) SignalCyan else Color.White,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        if (isAr) "تحكم كامل بالدقة والظلال والضباب وAO وLOD والمؤثرات"
+                                        else "Full manual control of resolution, shadows, fog, AO, LOD & FX",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (settings.isCustomGraphics) {
+                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = SignalCyan, modifier = Modifier.size(20.dp))
+                                } else {
+                                    Icon(Icons.Default.RadioButtonUnchecked, contentDescription = null, tint = Color.Gray, modifier = Modifier.size(20.dp))
+                                }
+                            }
+                        }
+
                         // Independent FPS Selector (only exposes refresh rates genuinely supported by device display!)
                         Spacer(Modifier.height(2.dp))
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -449,7 +510,7 @@ fun SettingsAndAchievementsScreen(
 
                         // Lighting & Reflections
                         Text(
-                            if (isAr) "الإضاءة والانعكاسات" else "Lighting & Reflections",
+                            if (isAr) "الإضاءة والانعكاسات (Fresnel / GI)" else "Lighting & Reflections (Fresnel / GI)",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -489,6 +550,110 @@ fun SettingsAndAchievementsScreen(
                             onChange = onFxQualityChanged,
                             sliderTag = "fx_quality_slider"
                         )
+
+                        // Render Resolution (Custom)
+                        val renderPct = (settings.effectiveRenderScale() * 100).toInt()
+                        SettingSliderRow(
+                            label = if (isAr) "دقة التصيير الداخلية" else "Render Resolution",
+                            valueText = if (settings.renderScaleOverride < 0f) "${if (isAr) "تلقائي" else "Auto"} ($renderPct%)" else "$renderPct%",
+                            value = if (settings.renderScaleOverride < 0f) settings.graphicsTier.renderScale else settings.renderScaleOverride,
+                            range = 0.60f..1.0f,
+                            onChange = onRenderScaleChanged,
+                            sliderTag = "render_scale_slider"
+                        )
+
+                        // LOD Distance Multiplier
+                        SettingSliderRow(
+                            label = if (isAr) "تفاصيل المجسمات (LOD)" else "Model Detail (LOD)",
+                            valueText = "${(settings.effectiveLodScale() * 100).toInt()}%",
+                            value = settings.lodScale,
+                            range = 0.50f..1.35f,
+                            onChange = onLodScaleChanged,
+                            sliderTag = "lod_scale_slider"
+                        )
+
+                        // Fog Quality
+                        Text(
+                            if (isAr) "جودة الضباب الجوي" else "Atmospheric Fog Quality",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            val fogOptions = listOf(
+                                -1 to (if (isAr) "تلقائي" else "Auto"),
+                                0 to (if (isAr) "خفيف" else "Low"),
+                                1 to (if (isAr) "متوسط" else "Medium"),
+                                2 to (if (isAr) "سينمائي" else "High")
+                            )
+                            fogOptions.forEach { (value, label) ->
+                                FilterChip(
+                                    selected = settings.fogQualityOverride == value,
+                                    onClick = { onFogQualityChanged(value) },
+                                    label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.testTag("fog_quality_$value")
+                                )
+                            }
+                        }
+
+                        // AO & Anti-Aliasing Switches
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    if (isAr) "تظليل الحواف والأرضية (AO)" else "Ambient Occlusion (AO)",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White
+                                )
+                                Text(
+                                    if (isAr) "يعزز واقعية الأرضية ودمج الشخصيات" else "Adds grounded shading under models",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.aoEnabled,
+                                onCheckedChange = onAoChanged,
+                                modifier = Modifier.testTag("ao_enabled_switch")
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    if (isAr) "تنعيم الحواف (AA)" else "Anti-Aliasing Preference",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = Color.White
+                                )
+                                Text(
+                                    if (isAr) "يفضّل الترشيح الناعم على الأجهزة القوية" else "Prefers smoother texture filtering on capable GPUs",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = settings.antiAliasingEnabled,
+                                onCheckedChange = onAntiAliasingChanged,
+                                modifier = Modifier.testTag("aa_enabled_switch")
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = onResetGraphicsDefaults,
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("reset_graphics_defaults_button")
+                        ) {
+                            Icon(Icons.Default.RestartAlt, null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (isAr) "استعادة إعدادات الرسومات الافتراضية" else "Reset Graphics Defaults")
+                        }
                     }
                 }
             }
@@ -566,105 +731,19 @@ fun SettingsAndAchievementsScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .border(1.dp, SignalCyan.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                ) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Icon(Icons.Default.Badge, null, tint = SignalCyan, modifier = Modifier.size(18.dp))
-                            Text(
-                                if (isAr) "هوية اللاعب والحساب المرتبط" else "Player Identity & Linked Account",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Text(
-                            "Player ID: ${profile.playerId.ifBlank { "—" }}",
-                            color = EmeraldBio,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.testTag("settings_player_id")
-                        )
-                        Text(
-                            if (isAr) {
-                                "الحسابات المرتبطة: " + listOfNotNull(
-                                    if (googleLinked) "Google" else null,
-                                    if (fbLinked) "Facebook" else null
-                                ).ifEmpty { listOf("Firebase") }.joinToString(" • ")
-                            } else {
-                                "Linked: " + listOfNotNull(
-                                    if (googleLinked) "Google" else null,
-                                    if (fbLinked) "Facebook" else null
-                                ).ifEmpty { listOf("Firebase") }.joinToString(" • ")
-                            },
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        if (linkError != null) {
-                            Text(
-                                text = linkError ?: "",
-                                color = AlertCrimson,
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                        if (!fbLinked) {
-                            Button(
-                                onClick = {
-                                    linkError = null
-                                    linkingFb = true
-                                    onFacebookSignInClicked(
-                                        context = context,
-                                        scope = scope,
-                                        linkToCurrentUser = true,
-                                        onAuthSuccess = { fbToken ->
-                                            linkingFb = false
-                                            onFacebookLinked(fbToken)
-                                        },
-                                        onAuthError = { msg ->
-                                            linkingFb = false
-                                            linkError = msg
-                                        },
-                                        onAuthCancelled = {
-                                            linkingFb = false
-                                        }
-                                    )
-                                },
-                                enabled = !linkingFb,
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = Color(0xFF1877F2),
-                                    contentColor = Color.White
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("link_facebook_button")
-                            ) {
-                                Icon(Icons.Default.Link, null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    when {
-                                        linkingFb -> if (isAr) "جاري الربط..." else "Linking..."
-                                        isAr -> "ربط حساب Facebook"
-                                        else -> "Link Facebook Account"
-                                    }
-                                )
-                            }
-                        } else {
-                            Text(
-                                if (isAr) "تم ربط حساب Facebook بنفس معرّف اللاعب."
-                                else "Facebook account is linked to this Player ID.",
-                                color = EmeraldBio,
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    }
-                }
+                com.example.ui.components.AccountLinkingCard(
+                    profile = profile,
+                    isAr = isAr,
+                    offlineMode = offlineMode,
+                    serverConnected = serverConnected,
+                    activeLinkCode = activeLinkCode,
+                    linkCodeError = linkCodeError,
+                    onFacebookLinked = onFacebookLinked,
+                    onAppleLinked = onAppleLinked,
+                    onCreateLinkCode = onCreateLinkCode,
+                    onRedeemLinkCode = onRedeemLinkCode,
+                    onMigrateGuest = onMigrateGuest
+                )
             }
             item {
                 Card(
@@ -695,9 +774,107 @@ fun SettingsAndAchievementsScreen(
                             Text(if (isAr) "المؤثرات الصوتية" else "Sound Effects", color = Color.White, style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = profile.soundEnabled, onCheckedChange = onToggleSound)
                         }
+                        if (profile.soundEnabled) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    if (isAr) "قنوات الصوت المستقلة (SFX / البيئة / المرشد الصوتي)" else "Independent Audio Channels (SFX / Ambient / VoiceAI)",
+                                    color = SignalCyan,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                                Text(
+                                    "SFX: ${(settings.sfxVolume * 100).toInt()}%",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                                Slider(
+                                    value = settings.sfxVolume,
+                                    onValueChange = { onAudioVolumesChanged(it, settings.ambientVolume, settings.voiceAiVolume) },
+                                    valueRange = 0f..1f,
+                                    modifier = Modifier.testTag("settings_sfx_volume_slider")
+                                )
+                                Text(
+                                    (if (isAr) "الأجواء والطقس: " else "Ambient: ") + "${(settings.ambientVolume * 100).toInt()}%",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                                Slider(
+                                    value = settings.ambientVolume,
+                                    onValueChange = { onAudioVolumesChanged(settings.sfxVolume, it, settings.voiceAiVolume) },
+                                    valueRange = 0f..1f,
+                                    modifier = Modifier.testTag("settings_ambient_volume_slider")
+                                )
+                                Text(
+                                    "Voice AI: ${(settings.voiceAiVolume * 100).toInt()}%",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                                Slider(
+                                    value = settings.voiceAiVolume,
+                                    onValueChange = { onAudioVolumesChanged(settings.sfxVolume, settings.ambientVolume, it) },
+                                    valueRange = 0f..1f,
+                                    modifier = Modifier.testTag("settings_voice_volume_slider")
+                                )
+                            }
+                        }
+                        Text(
+                            if (isAr) "الطقس ودورة الليل والنهار" else "Weather & Day/Night Cycle",
+                            color = SignalCyan,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf("AUTO", "CLEAR", "RAIN", "FOG", "STORM").forEach { mode ->
+                                FilterChip(
+                                    selected = settings.weatherPreference.equals(mode, ignoreCase = true),
+                                    onClick = { onWeatherSettingsChanged(mode, settings.dayNightEnabled) },
+                                    label = { Text(mode) },
+                                    modifier = Modifier.testTag("settings_weather_${mode.lowercase()}_chip")
+                                )
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (isAr) "دورة الليل والنهار" else "Day/Night Cycle", color = Color.White, style = MaterialTheme.typography.bodyMedium)
+                            Switch(
+                                checked = settings.dayNightEnabled,
+                                onCheckedChange = { onWeatherSettingsChanged(settings.weatherPreference, it) },
+                                modifier = Modifier.testTag("settings_day_night_switch")
+                            )
+                        }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                             Text(if (isAr) "الاهتزاز" else "Vibration", color = Color.White, style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = profile.vibrationEnabled, onCheckedChange = onToggleVibration)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    if (isAr) "خلفية الصفحة الرئيسية المتحركة" else "Animated Home Backdrop",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.bodyMedium
+                                )
+                                Text(
+                                    if (isAr) "تتوقف تلقائياً أثناء اللعب أو على الجودة المنخفضة"
+                                    else "Disabled automatically during gameplay or on Low graphics",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall
+                                )
+                            }
+                            Switch(
+                                checked = settings.homeAnimatedBgEnabled,
+                                onCheckedChange = onHomeAnimatedBgChanged,
+                                modifier = Modifier.testTag("settings_home_animated_bg_switch")
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onReplayTutorial,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().height(48.dp).testTag("replay_tutorial_button")
+                        ) {
+                            Icon(Icons.Default.AutoAwesome, null, tint = SignalCyan, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                if (isAr) "إعادة التدريب التعليمي (بدون مكافأة مكررة)" else "Replay Tutorial (No Extra Reward)",
+                                color = SignalCyan,
+                                style = MaterialTheme.typography.labelLarge
+                            )
                         }
                         Button(
                             onClick = onSignOut,

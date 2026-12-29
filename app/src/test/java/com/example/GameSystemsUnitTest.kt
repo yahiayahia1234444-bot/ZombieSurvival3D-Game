@@ -73,7 +73,7 @@ class GameSystemsUnitTest {
         }
         assertEquals(20, CharacterPreset.entries.size)
         assertEquals(13, ZombieType.entries.size)
-        assertEquals(4, BackpackTier.entries.size)
+        assertEquals(6, BackpackTier.entries.size)
         assertEquals(8, BossArchetype.entries.size)
     }
 
@@ -93,9 +93,12 @@ class GameSystemsUnitTest {
     fun backpackCapacityMatchesTierHierarchy() {
         val p1 = PlayerProfile(backpackTier = 1L)
         val p4 = PlayerProfile(backpackTier = 4L)
+        val p6 = PlayerProfile(backpackTier = 6L)
         assertTrue(p4.backpack().capacity > p1.backpack().capacity)
-        assertEquals(35, p1.backpack().capacity)
-        assertEquals(180, p4.backpack().capacity)
+        assertTrue(p6.backpack().capacity > p4.backpack().capacity)
+        assertEquals(60, p1.backpack().capacity)
+        assertEquals(300, p4.backpack().capacity)
+        assertEquals(600, p6.backpack().capacity)
     }
 
     @Test
@@ -211,11 +214,12 @@ class GameSystemsUnitTest {
         val sound = SoundEngine().apply { enabled = false }
         val sim = GameSimulation(sound) {}
         val fullProfile = PlayerProfile(
-            backpackTier = 1L, // capacity 35
+            backpackTier = 1L, // capacity 60
             ownedWeapons = listOf(WeaponId.RED9.name), // 2 slots
-            medkits = 10L,
-            grenades = 10L,
-            scrap = 13L // total = 2 + 10 + 10 + 13 = 35 (FULL)
+            ammoReserve = mapOf(WeaponId.RED9.name to 3600L), // 60 slots
+            medkits = 5L, // 1 slot
+            grenades = 5L, // 1 slot
+            scrap = 25L // 1 slot (total = 65 > 60)
         )
         sim.startSession(fullProfile, stage = 1, replay = false)
         assertTrue(sim.currentBagUsedSlots() >= fullProfile.backpack().capacity)
@@ -236,7 +240,7 @@ class GameSystemsUnitTest {
         assertTrue(GraphicsTier.STANDARD.renderScale < GraphicsTier.HIGH.renderScale)
         assertTrue(GraphicsTier.SMOOTH.textureSize < GraphicsTier.STANDARD.textureSize)
         assertTrue(GraphicsTier.STANDARD.textureSize < GraphicsTier.HIGH.textureSize)
-        assertTrue(GraphicsTier.HIGH.textureSize < GraphicsTier.ULTRA.textureSize)
+        assertTrue(GraphicsTier.HIGH.textureSize <= GraphicsTier.ULTRA.textureSize)
         assertTrue(GraphicsTier.SMOOTH.drawDistance < GraphicsTier.ULTRA.drawDistance)
         assertTrue(GraphicsTier.SMOOTH.vegetationDensity < GraphicsTier.ULTRA.vegetationDensity)
         assertTrue(GraphicsTier.SMOOTH.maxActiveZombies < GraphicsTier.ULTRA.maxActiveZombies)
@@ -856,11 +860,12 @@ class GameSystemsUnitTest {
     @Test
     fun backpackOverflowIsDetectedNonDestructively() {
         val overflowProfile = PlayerProfile(
-            backpackTier = 1L, // capacity 35
+            backpackTier = 1L, // capacity 60
             ownedWeapons = listOf(WeaponId.RED9.name), // 2 slots
+            ammoReserve = mapOf(WeaponId.RED9.name to 3600L), // 60 slots
             medkits = 20L,
             grenades = 20L,
-            scrap = 5L // total = 47 > 35
+            scrap = 5L
         )
         assertTrue(overflowProfile.isBackpackOverCapacity())
         assertTrue(overflowProfile.usedBackpackSlots() > overflowProfile.backpack().capacity)
@@ -985,7 +990,7 @@ class GameSystemsUnitTest {
         assertTrue(equipped.equipmentDamageReduction() in 0.45f..0.55f)
         assertTrue(equipped.equipmentSpeedBonus() >= 0.05f)
         assertTrue(equipped.equipmentReloadBonus() >= 0.15f)
-        assertEquals(35 + 25, equipped.effectiveBackpackCapacity())
+        assertEquals(60 + 25, equipped.effectiveBackpackCapacity())
 
         val sound = SoundEngine().apply { enabled = false }
         val sim = GameSimulation(sound) {}

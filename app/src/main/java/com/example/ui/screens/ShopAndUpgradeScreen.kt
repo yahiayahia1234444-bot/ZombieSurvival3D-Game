@@ -409,7 +409,7 @@ fun ShopAndUpgradeScreen(
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(bp.title(lang), style = MaterialTheme.typography.labelLarge, color = Color.White, maxLines = 1)
                                             Text(
-                                                if (isAr) "السعة: ${bp.capacity}" else "Cap: ${bp.capacity}",
+                                                if (isAr) "السعة: ${bp.capacity} • ${bp.maxWeightKg.toInt()} كجم" else "Cap: ${bp.capacity} • ${bp.maxWeightKg.toInt()} kg",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )

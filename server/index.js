@@ -30,6 +30,8 @@ const DISCONNECT_GRACE_MS = parseInt(process.env.DISCONNECT_GRACE_MS || "20000",
 const TICK_INTERVAL_MS = parseInt(process.env.TICK_INTERVAL_MS || "250", 10);
 const FACEBOOK_APP_ID = (process.env.FACEBOOK_APP_ID || "").trim();
 const FACEBOOK_APP_SECRET = (process.env.FACEBOOK_APP_SECRET || "").trim();
+const APPLE_CLIENT_ID = (process.env.APPLE_CLIENT_ID || "").trim();
+const LINK_CODE_TTL_MS = Math.max(60_000, parseInt(process.env.LINK_CODE_TTL_MS || "600000", 10));
 const RATE_LIMIT_WINDOW_MS = 1000;
 const RATE_LIMIT_MAX_MSGS = 45;
 const WORLD_MIN_X = -320;
@@ -209,9 +211,11 @@ const EQUIPMENT_PRICES = {
 
 const BACKPACK_PRICES = {
   1: 0,
-  2: 850,
-  3: 2200,
-  4: 4800,
+  2: 750,
+  3: 1800,
+  4: 3600,
+  5: 6200,
+  6: 9500,
 };
 
 const SPECIAL_OFFER_WEAPON = "SHOTGUN";
@@ -378,6 +382,147 @@ async function verifyFacebookAccessToken(accessToken, fetchFn, appId, appSecret)
   }
 }
 
+const APPLE_JWKS_URL = "https://appleid.apple.com/auth/keys";
+const APPLE_ISSUER = "https://appleid.apple.com";
+const APPLE_JWKS_CACHE_MS = 60 * 60 * 1000;
+
+function decodeBase64UrlJson(segment) {
+  if (typeof segment !== "string" || !segment) return null;
+  try {
+    return JSON.parse(Buffer.from(segment, "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verifies a Sign in with Apple RS256 identity token (JWT) strictly server-side using
+ * Apple's public JWKS keys and Node's built-in crypto module (zero external dependencies).
+ * Fails closed whenever APPLE_CLIENT_ID is empty or any claim/signature check fails.
+ */
+function createAppleTokenVerifier(defaultFetchFn) {
+  let cachedKeys = [];
+  let cachedAtMs = 0;
+
+  async function fetchAppleKeys(fetchFn, forceRefresh = false) {
+    const now = Date.now();
+    if (!forceRefresh && cachedKeys.length > 0 && now - cachedAtMs < APPLE_JWKS_CACHE_MS) {
+      return cachedKeys;
+    }
+    const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+    const timeoutId = controller ? setTimeout(() => controller.abort(), 8000) : null;
+    if (timeoutId && typeof timeoutId.unref === "function") timeoutId.unref();
+    try {
+      const res = await fetchFn(APPLE_JWKS_URL, controller ? { signal: controller.signal } : {});
+      if (!res || !res.ok) return null;
+      const body = await res.json();
+      if (!body || !Array.isArray(body.keys)) return null;
+      cachedKeys = body.keys.filter((k) => k && k.kty === "RSA" && k.kid && k.n && k.e);
+      cachedAtMs = Date.now();
+      return cachedKeys;
+    } catch {
+      return null;
+    } finally {
+      if (timeoutId) clearTimeout(timeoutId);
+    }
+  }
+
+  return async function verifyAppleIdentityToken(idToken, appleClientId, overrideFetchFn) {
+    const allowedAudiences = String(appleClientId || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (allowedAudiences.length === 0) {
+      return {
+        ok: false,
+        code: "APPLE_NOT_CONFIGURED",
+        message: "Server APPLE_CLIENT_ID is not configured. Add Apple Developer Service ID credentials to server .env to enable Sign in with Apple.",
+      };
+    }
+    if (typeof idToken !== "string") {
+      return { ok: false, code: "APPLE_INVALID_TOKEN", message: "Invalid Sign in with Apple identity token format." };
+    }
+    const parts = idToken.trim().split(".");
+    if (parts.length !== 3 || !parts[0] || !parts[1] || !parts[2]) {
+      return { ok: false, code: "APPLE_INVALID_TOKEN", message: "Invalid Sign in with Apple identity token format." };
+    }
+    const header = decodeBase64UrlJson(parts[0]);
+    const payload = decodeBase64UrlJson(parts[1]);
+    if (!header || !payload) {
+      return { ok: false, code: "APPLE_INVALID_TOKEN", message: "Malformed Sign in with Apple JWT payload." };
+    }
+    if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid.trim()) {
+      return { ok: false, code: "APPLE_UNSUPPORTED_ALG", message: "Apple identity token must use RS256 with a valid key ID." };
+    }
+    const fetchFn = overrideFetchFn || defaultFetchFn;
+    if (typeof fetchFn !== "function") {
+      return { ok: false, code: "APPLE_FETCH_UNAVAILABLE", message: "HTTP fetch unavailable on server runtime." };
+    }
+
+    let keys = await fetchAppleKeys(fetchFn, false);
+    if (!keys) {
+      return { ok: false, code: "APPLE_JWKS_UNAVAILABLE", message: "Could not fetch Apple public signing keys." };
+    }
+    let jwk = keys.find((k) => k.kid === header.kid);
+    if (!jwk) {
+      keys = await fetchAppleKeys(fetchFn, true);
+      if (!keys) {
+        return { ok: false, code: "APPLE_JWKS_UNAVAILABLE", message: "Could not refresh Apple public signing keys." };
+      }
+      jwk = keys.find((k) => k.kid === header.kid);
+    }
+    if (!jwk) {
+      return { ok: false, code: "APPLE_KEY_NOT_FOUND", message: "Matching Apple signing key not found." };
+    }
+
+    let signatureOk = false;
+    try {
+      const publicKey = crypto.createPublicKey({ key: jwk, format: "jwk" });
+      const signingInput = Buffer.from(`${parts[0]}.${parts[1]}`, "utf8");
+      const signature = Buffer.from(parts[2], "base64url");
+      signatureOk = crypto.verify("RSA-SHA256", signingInput, publicKey, signature);
+    } catch {
+      signatureOk = false;
+    }
+    if (!signatureOk) {
+      return { ok: false, code: "APPLE_SIGNATURE_INVALID", message: "Apple identity token signature verification failed." };
+    }
+
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (payload.iss !== APPLE_ISSUER) {
+      return { ok: false, code: "APPLE_ISS_MISMATCH", message: "Invalid Apple token issuer." };
+    }
+    const aud = typeof payload.aud === "string" ? payload.aud : "";
+    if (!aud || !allowedAudiences.includes(aud)) {
+      return { ok: false, code: "APPLE_AUD_MISMATCH", message: "Apple token audience does not match configured APPLE_CLIENT_ID." };
+    }
+    if (typeof payload.exp !== "number" || !Number.isFinite(payload.exp) || payload.exp + 60 < nowSec) {
+      return { ok: false, code: "APPLE_TOKEN_EXPIRED", message: "Apple identity token has expired. Please sign in again." };
+    }
+    if (typeof payload.iat === "number" && payload.iat > nowSec + 300) {
+      return { ok: false, code: "APPLE_TOKEN_FUTURE", message: "Apple identity token issued-at timestamp is invalid." };
+    }
+    const appleSub = sanitizeText(String(payload.sub || ""), "", 128);
+    if (!appleSub || appleSub.length < 3) {
+      return { ok: false, code: "APPLE_BAD_SUB", message: "Missing Apple user identifier (sub)." };
+    }
+    const email = typeof payload.email === "string" ? sanitizeText(payload.email, "", 120) : "";
+    return {
+      ok: true,
+      appleId: appleSub,
+      email,
+      emailVerified: payload.email_verified === true || payload.email_verified === "true",
+    };
+  };
+}
+
+function makeAppleUid(appleSub) {
+  const hash = crypto.createHash("sha256").update(String(appleSub), "utf8").digest("hex").slice(0, 20);
+  return sanitizeUid(`ap_${hash}`);
+}
+
+const verifyAppleIdentityToken = createAppleTokenVerifier(globalThis.fetch);
+
 function createServerApp(options = {}) {
   const persistEnabled = options.persist !== false;
   const dataDir = path.resolve(options.dataDir || DATA_DIR);
@@ -387,15 +532,131 @@ function createServerApp(options = {}) {
   const fetchFn = options.fetchFn || globalThis.fetch;
   const fbAppId = options.facebookAppId ?? FACEBOOK_APP_ID;
   const fbAppSecret = options.facebookAppSecret ?? FACEBOOK_APP_SECRET;
+  const appleClientId = options.appleClientId ?? APPLE_CLIENT_ID;
+  const linkCodeTtlMs = options.linkCodeTtlMs ?? LINK_CODE_TTL_MS;
 
   const rooms = new Map();
   const inviteIndex = new Map(); // inviteCode -> roomId
   const friendCodeIndex = new Map(); // friendCode -> uid
   const playerIdIndex = new Map(); // playerId -> uid
   const facebookIndex = new Map(); // facebookId -> uid
+  const appleIndex = new Map(); // appleId -> uid
+  const uidAliasIndex = new Map(); // linked secondary uid -> canonical primary uid
+  const verifyAppleToken = createAppleTokenVerifier(fetchFn);
+  const linkCodes = new Map(); // sha256(code) -> { primaryUid, expiresAt }
   const onlineSockets = new Map(); // uid -> ws
   const userCurrentRoom = new Map(); // uid -> roomId
   const pendingInvites = new Map(); // inviteId -> { id, fromUid, toUid, roomId, inviteCode, mode, stage, createdAt }
+
+  function resolveCanonicalUid(rawUid) {
+    let cur = sanitizeUid(rawUid);
+    if (!cur) return null;
+    const seen = new Set();
+    while (uidAliasIndex.has(cur) && !seen.has(cur)) {
+      seen.add(cur);
+      cur = uidAliasIndex.get(cur);
+    }
+    return cur;
+  }
+
+  function hashLinkCode(code) {
+    return crypto.createHash("sha256").update(String(code || "").trim().toUpperCase()).digest("hex");
+  }
+
+  function generateSecureLinkCode() {
+    const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+    const bytes = crypto.randomBytes(8);
+    let out = "";
+    for (let i = 0; i < 8; i++) {
+      out += alphabet[bytes[i] % alphabet.length];
+    }
+    return out;
+  }
+
+  function pruneExpiredLinkCodes() {
+    const now = Date.now();
+    for (const [k, v] of linkCodes.entries()) {
+      if (!v || v.expiresAt <= now) linkCodes.delete(k);
+    }
+  }
+
+  function mergeLedgersForLink(primary, secondary) {
+    if (!secondary || secondary.uid === primary.uid) return primary;
+    for (const w of secondary.ownedWeapons || []) primary.ownedWeapons.add(w);
+    for (const e of secondary.ownedEquipment || []) primary.ownedEquipment.add(e);
+    for (const s of secondary.clearedStages || []) primary.clearedStages.add(s);
+    for (const p of secondary.authProviders || []) primary.authProviders.add(p);
+    for (const f of secondary.friends || []) {
+      if (f !== primary.uid) primary.friends.add(f);
+    }
+    primary.highestStage = Math.max(primary.highestStage || 1, secondary.highestStage || 1);
+    primary.backpackTier = Math.max(primary.backpackTier || 1, secondary.backpackTier || 1);
+    primary.tutorialStep = Math.max(primary.tutorialStep || 0, secondary.tutorialStep || 0);
+    primary.tutorialCompleted = Boolean(primary.tutorialCompleted || secondary.tutorialCompleted);
+    primary.tutorialSkipped = Boolean(primary.tutorialSkipped || secondary.tutorialSkipped);
+    primary.tutorialRewardClaimed = Boolean(primary.tutorialRewardClaimed || secondary.tutorialRewardClaimed);
+    // Keep non-duplicating max balance so repeated account links cannot mint infinite currency
+    primary.cash = Math.max(primary.cash || 0, secondary.cash || 0);
+    primary.gems = Math.max(primary.gems || 0, secondary.gems || 0);
+    primary.medkits = Math.max(primary.medkits || 0, secondary.medkits || 0);
+    primary.grenades = Math.max(primary.grenades || 0, secondary.grenades || 0);
+    primary.foodRations = Math.max(primary.foodRations || 0, secondary.foodRations || 0);
+    primary.waterBottles = Math.max(primary.waterBottles || 0, secondary.waterBottles || 0);
+    primary.scrap = Math.max(primary.scrap || 0, secondary.scrap || 0);
+    primary.gunpowder = Math.max(primary.gunpowder || 0, secondary.gunpowder || 0);
+    primary.herbs = Math.max(primary.herbs || 0, secondary.herbs || 0);
+    primary.electronics = Math.max(primary.electronics || 0, secondary.electronics || 0);
+    primary.rareParts = Math.max(primary.rareParts || 0, secondary.rareParts || 0);
+    if (secondary.upgrades && typeof secondary.upgrades === "object") {
+      for (const [wId, stats] of Object.entries(secondary.upgrades)) {
+        if (!stats || typeof stats !== "object") continue;
+        if (!primary.upgrades[wId]) primary.upgrades[wId] = {};
+        for (const [stat, lvl] of Object.entries(stats)) {
+          primary.upgrades[wId][stat] = Math.max(
+            Number(primary.upgrades[wId][stat]) || 1,
+            Number(lvl) || 1
+          );
+        }
+      }
+    }
+    if (secondary.ammoReserve && typeof secondary.ammoReserve === "object") {
+      for (const [wId, qty] of Object.entries(secondary.ammoReserve)) {
+        primary.ammoReserve[wId] = Math.max(
+          Number(primary.ammoReserve[wId]) || 0,
+          Number(qty) || 0
+        );
+      }
+    }
+    if (secondary.facebookId && !primary.facebookId) {
+      primary.facebookId = secondary.facebookId;
+      facebookIndex.set(secondary.facebookId, primary.uid);
+    } else if (secondary.facebookId && facebookIndex.get(secondary.facebookId) === secondary.uid) {
+      facebookIndex.set(secondary.facebookId, primary.uid);
+    }
+    if (secondary.appleId && !primary.appleId) {
+      primary.appleId = secondary.appleId;
+      appleIndex.set(secondary.appleId, primary.uid);
+    } else if (secondary.appleId && appleIndex.get(secondary.appleId) === secondary.uid) {
+      appleIndex.set(secondary.appleId, primary.uid);
+    }
+    for (const txId of secondary.processedTxIds || []) {
+      if (!primary.processedTxIds.includes(txId)) {
+        primary.processedTxIds.push(txId);
+      }
+    }
+    if (primary.processedTxIds.length > MAX_PROCESSED_TX_IDS) {
+      primary.processedTxIds = primary.processedTxIds.slice(-MAX_PROCESSED_TX_IDS);
+    }
+    for (const w of primary.ownedWeapons) {
+      if (!primary.weaponBagOrder.includes(w)) primary.weaponBagOrder.push(w);
+    }
+    primary.inventoryVersion = (primary.inventoryVersion || 1) + 1;
+    primary.updatedAt = Date.now();
+    primary.lastSeen = Date.now();
+    uidAliasIndex.set(secondary.uid, primary.uid);
+    if (secondary.playerId) playerIdIndex.set(secondary.playerId, primary.uid);
+    return primary;
+  }
   const matchmakeQueues = {
     COOP: [], // [{ uid, ws, stage, weaponId, name }]
     PVP: [],
@@ -453,6 +714,7 @@ function createServerApp(options = {}) {
         displayName: "Survivor",
         photoUrl: "",
         facebookId: "",
+        appleId: "",
         authProviders: new Set(),
         friendCode: fc,
         friends: new Set(),
@@ -487,12 +749,19 @@ function createServerApp(options = {}) {
         electronics: 3,
         rareParts: 0,
         treasures: {},
+        dailyStreak: 0,
+        lastDailyClaimDay: 0,
+        tutorialStep: 0,
+        tutorialCompleted: false,
+        tutorialSkipped: false,
+        tutorialRewardClaimed: false,
         ageGroup: "",
         profileCompleted: false,
         saveVersion: CURRENT_SAVE_VERSION,
         operationLog: [],
         processedTxIds: [],
         inventoryVersion: 1,
+        lastSeen: Date.now(),
         updatedAt: Date.now(),
       });
     }
@@ -509,6 +778,12 @@ function createServerApp(options = {}) {
     if (!Number.isFinite(l.saveVersion)) l.saveVersion = CURRENT_SAVE_VERSION;
     if (!Number.isFinite(l.inventoryVersion)) l.inventoryVersion = 1;
     if (!Number.isFinite(l.backpackTier)) l.backpackTier = 1;
+    if (!Number.isFinite(l.dailyStreak)) l.dailyStreak = 0;
+    if (!Number.isFinite(l.lastDailyClaimDay)) l.lastDailyClaimDay = 0;
+    if (!Number.isFinite(l.tutorialStep)) l.tutorialStep = 0;
+    if (typeof l.tutorialCompleted !== "boolean") l.tutorialCompleted = false;
+    if (typeof l.tutorialSkipped !== "boolean") l.tutorialSkipped = false;
+    if (typeof l.tutorialRewardClaimed !== "boolean") l.tutorialRewardClaimed = false;
     if (!Number.isFinite(l.medkits)) l.medkits = 3;
     if (!Number.isFinite(l.grenades)) l.grenades = 2;
     if (!Number.isFinite(l.foodRations)) l.foodRations = 3;
@@ -563,7 +838,7 @@ function createServerApp(options = {}) {
         : Array.from(ledger.ownedWeapons),
       loadoutModifiedAt: Number(ledger.loadoutModifiedAt) || 0,
       upgrades: ledger.upgrades,
-      backpackTier: clamp(ledger.backpackTier || 1, 1, 4),
+      backpackTier: clamp(ledger.backpackTier || 1, 1, 6),
       medkits: Math.max(0, Number(ledger.medkits) || 0),
       grenades: Math.max(0, Number(ledger.grenades) || 0),
       foodRations: Math.max(0, Number(ledger.foodRations ?? 3) || 0),
@@ -575,6 +850,12 @@ function createServerApp(options = {}) {
       electronics: Math.max(0, Number(ledger.electronics) || 0),
       rareParts: Math.max(0, Number(ledger.rareParts) || 0),
       treasures: ledger.treasures || {},
+      dailyStreak: Math.max(0, Number(ledger.dailyStreak) || 0),
+      lastDailyClaimDay: Math.max(0, Number(ledger.lastDailyClaimDay) || 0),
+      tutorialStep: Math.max(0, Number(ledger.tutorialStep) || 0),
+      tutorialCompleted: Boolean(ledger.tutorialCompleted),
+      tutorialSkipped: Boolean(ledger.tutorialSkipped),
+      tutorialRewardClaimed: Boolean(ledger.tutorialRewardClaimed),
     };
   }
 
@@ -616,11 +897,13 @@ function createServerApp(options = {}) {
       .map((fUid) => {
         const fl = ledgers.get(fUid);
         if (!fl) return null;
+        const st = presenceStatusFor(fl.uid);
         return {
           uid: fl.uid,
           playerId: fl.playerId,
           displayName: fl.displayName,
-          status: presenceStatusFor(fl.uid),
+          status: st,
+          lastSeen: st === "OFFLINE" ? (Number(fl.lastSeen) || Number(fl.updatedAt) || 0) : null,
         };
       })
       .filter(Boolean);
@@ -661,6 +944,15 @@ function createServerApp(options = {}) {
       try {
         if (!isPathInside(dataDir, filePath) || !fs.existsSync(filePath)) continue;
         const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+        if (raw.uidAliases && typeof raw.uidAliases === "object") {
+          for (const [aliasUid, targetUid] of Object.entries(raw.uidAliases)) {
+            const cAlias = sanitizeUid(aliasUid);
+            const cTarget = sanitizeUid(targetUid);
+            if (cAlias && cTarget && cAlias !== cTarget) {
+              uidAliasIndex.set(cAlias, cTarget);
+            }
+          }
+        }
         for (const [uid, data] of Object.entries(raw.ledgers || {})) {
           const cleanUid = sanitizeUid(uid);
           if (!cleanUid) continue;
@@ -668,6 +960,8 @@ function createServerApp(options = {}) {
           friendCodeIndex.set(fc, cleanUid);
           const fbId = sanitizeText(data.facebookId || "", "", 64);
           if (fbId) facebookIndex.set(fbId, cleanUid);
+          const apId = sanitizeText(data.appleId || "", "", 128);
+          if (apId) appleIndex.set(apId, cleanUid);
           const pid = sanitizeText(data.playerId, generateStablePlayerId(cleanUid), 24);
           playerIdIndex.set(pid, cleanUid);
           ledgers.set(cleanUid, {
@@ -676,6 +970,7 @@ function createServerApp(options = {}) {
             displayName: sanitizeText(data.displayName, "Survivor", 40),
             photoUrl: sanitizePhotoUrl(data.photoUrl),
             facebookId: fbId,
+            appleId: apId,
             authProviders: new Set(Array.isArray(data.authProviders) ? data.authProviders.slice(0, 6) : []),
             friendCode: fc,
             friends: new Set(Array.isArray(data.friends) ? data.friends : []),
@@ -708,7 +1003,7 @@ function createServerApp(options = {}) {
             loadoutModifiedAt: Math.max(0, Number(data.loadoutModifiedAt) || 0),
             upgrades: data.upgrades && typeof data.upgrades === "object" ? data.upgrades : { RED9: { DAMAGE: 1, FIRE_RATE: 1, MAG_SIZE: 1, RELOAD_SPEED: 1 } },
             clearedStages: new Set(Array.isArray(data.clearedStages) ? data.clearedStages : []),
-            backpackTier: clamp(data.backpackTier || 1, 1, 4),
+            backpackTier: clamp(data.backpackTier || 1, 1, 6),
             medkits: Math.max(0, Number(data.medkits ?? 3) || 0),
             grenades: Math.max(0, Number(data.grenades ?? 2) || 0),
             foodRations: Math.max(0, Number(data.foodRations ?? 3) || 0),
@@ -720,12 +1015,19 @@ function createServerApp(options = {}) {
             electronics: Math.max(0, Number(data.electronics ?? 3) || 0),
             rareParts: Math.max(0, Number(data.rareParts ?? 0) || 0),
             treasures: data.treasures && typeof data.treasures === "object" ? data.treasures : {},
+            dailyStreak: Math.max(0, Number(data.dailyStreak) || 0),
+            lastDailyClaimDay: Math.max(0, Number(data.lastDailyClaimDay) || 0),
+            tutorialStep: clamp(Number(data.tutorialStep) || 0, 0, 20),
+            tutorialCompleted: Boolean(data.tutorialCompleted),
+            tutorialSkipped: Boolean(data.tutorialSkipped),
+            tutorialRewardClaimed: Boolean(data.tutorialRewardClaimed),
             ageGroup: VALID_AGE_GROUPS.has(data.ageGroup) ? data.ageGroup : "",
             profileCompleted: Boolean(data.profileCompleted),
             saveVersion: Math.max(CURRENT_SAVE_VERSION, Number(data.saveVersion) || CURRENT_SAVE_VERSION),
             operationLog: Array.isArray(data.operationLog) ? data.operationLog.slice(-MAX_OPERATION_LOG) : [],
             processedTxIds: Array.isArray(data.processedTxIds) ? data.processedTxIds.slice(-MAX_PROCESSED_TX_IDS) : [],
             inventoryVersion: Math.max(1, Number(data.inventoryVersion) || 1),
+            lastSeen: Number(data.lastSeen) || Number(data.updatedAt) || Date.now(),
             updatedAt: Number(data.updatedAt) || Date.now(),
           });
         }
@@ -746,13 +1048,18 @@ function createServerApp(options = {}) {
     try {
       if (!isPathInside(dataDir, stateFile)) return;
       fs.mkdirSync(dataDir, { recursive: true });
-      const out = { saveSchemaVersion: CURRENT_SAVE_VERSION, ledgers: {} };
+      const out = {
+        saveSchemaVersion: CURRENT_SAVE_VERSION,
+        uidAliases: Object.fromEntries(uidAliasIndex.entries()),
+        ledgers: {},
+      };
       for (const [uid, l] of ledgers.entries()) {
         out.ledgers[uid] = {
           playerId: l.playerId,
           displayName: l.displayName,
           photoUrl: l.photoUrl,
           facebookId: l.facebookId,
+          appleId: l.appleId || "",
           authProviders: Array.from(l.authProviders),
           friendCode: l.friendCode,
           friends: Array.from(l.friends),
@@ -775,7 +1082,7 @@ function createServerApp(options = {}) {
           loadoutModifiedAt: Math.max(0, Number(l.loadoutModifiedAt) || 0),
           upgrades: l.upgrades,
           clearedStages: Array.from(l.clearedStages),
-          backpackTier: clamp(l.backpackTier || 1, 1, 4),
+          backpackTier: clamp(l.backpackTier || 1, 1, 6),
           medkits: Math.max(0, Number(l.medkits) || 0),
           grenades: Math.max(0, Number(l.grenades) || 0),
           foodRations: Math.max(0, Number(l.foodRations ?? 3) || 0),
@@ -787,12 +1094,19 @@ function createServerApp(options = {}) {
           electronics: Math.max(0, Number(l.electronics) || 0),
           rareParts: Math.max(0, Number(l.rareParts) || 0),
           treasures: l.treasures || {},
+          dailyStreak: Math.max(0, Number(l.dailyStreak) || 0),
+          lastDailyClaimDay: Math.max(0, Number(l.lastDailyClaimDay) || 0),
+          tutorialStep: clamp(Number(l.tutorialStep) || 0, 0, 20),
+          tutorialCompleted: Boolean(l.tutorialCompleted),
+          tutorialSkipped: Boolean(l.tutorialSkipped),
+          tutorialRewardClaimed: Boolean(l.tutorialRewardClaimed),
           ageGroup: VALID_AGE_GROUPS.has(l.ageGroup) ? l.ageGroup : "",
           profileCompleted: Boolean(l.profileCompleted),
           saveVersion: Math.max(CURRENT_SAVE_VERSION, Number(l.saveVersion) || CURRENT_SAVE_VERSION),
           operationLog: Array.isArray(l.operationLog) ? l.operationLog.slice(-MAX_OPERATION_LOG) : [],
           processedTxIds: Array.isArray(l.processedTxIds) ? l.processedTxIds.slice(-MAX_PROCESSED_TX_IDS) : [],
           inventoryVersion: Math.max(1, Number(l.inventoryVersion) || 1),
+          lastSeen: Number(l.lastSeen) || Number(l.updatedAt) || Date.now(),
           updatedAt: Number(l.updatedAt) || Date.now(),
         };
       }
@@ -836,17 +1150,63 @@ function createServerApp(options = {}) {
     }
   }
 
+  function hashRoomPin(pin) {
+    const clean = String(pin || "").trim();
+    if (!clean) return "";
+    return crypto.createHash("sha256").update(`zs3d_pin:${clean}`).digest("hex");
+  }
+
+  function verifyRoomPin(room, rawPin) {
+    if (!room.accessCodeHash) return true;
+    const candidate = hashRoomPin(rawPin);
+    if (!candidate) return false;
+    const a = Buffer.from(candidate);
+    const b = Buffer.from(room.accessCodeHash);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  function assignBalancedTeam(room) {
+    if (!isTeamPvpFormat(room.pvpFormat)) return "A";
+    let countA = 0;
+    let countB = 0;
+    for (const p of room.players.values()) {
+      if (p.team === "B") countB++;
+      else countA++;
+    }
+    return countB < countA ? "B" : "A";
+  }
+
+  function broadcastRoomsList() {
+    const allPublic = Array.from(rooms.values())
+      .filter((r) => r.isPublic !== false)
+      .map(roomSummary);
+    const payload = JSON.stringify({ type: "rooms_list_updated", rooms: allPublic });
+    for (const sock of onlineSockets.values()) {
+      if (sock && sock.readyState === 1) sock.send(payload);
+    }
+  }
+
   function roomSummary(room) {
+    const maxP = room.maxPlayers || maxPlayersForRoom(room.mode, room.pvpFormat);
+    const hostLedger = ledgers.get(room.hostUid);
     return {
       roomId: room.id,
+      roomName: room.roomName || (room.mode === "PVP" ? `PVP ${room.pvpFormat}` : `Co-op Stage ${room.stage}`),
+      hostUid: room.hostUid,
+      hostName: (hostLedger && hostLedger.displayName) || room.hostName || "Survivor",
       inviteCode: room.inviteCode,
       region: room.region,
       mode: room.mode,
       pvpFormat: room.pvpFormat,
       stage: room.stage,
       status: room.status,
+      isPublic: room.isPublic !== false,
+      joinPolicy: room.joinPolicy === "INVITE_ONLY" ? "INVITE_ONLY" : "OPEN",
+      hasPassword: Boolean(room.accessCodeHash),
+      minPlayersToStart: room.minPlayersToStart || (room.mode === "PVP" ? 2 : 1),
       playerCount: room.players.size,
-      maxPlayers: room.maxPlayers || maxPlayersForRoom(room.mode, room.pvpFormat),
+      maxPlayers: maxP,
+      availableSlots: Math.max(0, maxP - room.players.size),
     };
   }
 
@@ -854,7 +1214,6 @@ function createServerApp(options = {}) {
     return {
       type: "room_snapshot",
       ...roomSummary(room),
-      hostUid: room.hostUid,
       players: Array.from(room.players.values()).map(({ ws: _ws, lastMoveAt: _m, ...p }) => p),
       zombies: room.zombies,
     };
@@ -894,28 +1253,58 @@ function createServerApp(options = {}) {
     if (room.players.size === 0) {
       inviteIndex.delete(room.inviteCode);
       rooms.delete(room.id);
+      broadcastRoomsList();
       return;
     }
     if (room.hostUid === uid) {
       room.hostUid = room.players.keys().next().value;
     }
     broadcast(room, { type: "player_left", uid, hostUid: room.hostUid });
+    broadcastRoomsList();
   }
 
-  function createRoom({ roomId, region, mode, pvpFormat, stage, hostUid }) {
+  function createRoom({
+    roomId,
+    roomName,
+    region,
+    mode,
+    pvpFormat,
+    stage,
+    hostUid,
+    isPublic = true,
+    joinPolicy = "OPEN",
+    password = "",
+    minPlayersToStart,
+  }) {
     const id = sanitizeText(roomId || `room_${crypto.randomBytes(4).toString("hex")}`, "room_default", 64);
     let inviteCode = makeCode(6);
     while (inviteIndex.has(inviteCode)) inviteCode = makeCode(6);
     const reg = REGIONS.includes(region) ? region : REGIONS[0];
     const normalizedMode = mode === "PVP" ? "PVP" : "COOP";
     const normalizedFormat = normalizedMode === "PVP" ? normalizePvpFormat(pvpFormat) : "SOLO";
+    const maxP = maxPlayersForRoom(normalizedMode, normalizedFormat);
+    const defaultMin = normalizedMode === "PVP" ? 2 : 1;
+    const minP = clamp(minPlayersToStart ?? defaultMin, 1, maxP);
+    const hostLedger = ledgers.get(hostUid);
+    const cleanName = sanitizeText(
+      roomName,
+      normalizedMode === "PVP" ? `PVP ${normalizedFormat}` : `Co-op Stage ${clamp(parseInt(stage || "1", 10), 1, MAX_STAGE)}`,
+      36
+    );
     const room = {
       id,
+      roomName: cleanName,
+      hostName: (hostLedger && hostLedger.displayName) || "Survivor",
       inviteCode,
       region: reg,
       mode: normalizedMode,
       pvpFormat: normalizedFormat,
-      maxPlayers: maxPlayersForRoom(normalizedMode, normalizedFormat),
+      maxPlayers: maxP,
+      minPlayersToStart: minP,
+      isPublic: Boolean(isPublic),
+      joinPolicy: joinPolicy === "INVITE_ONLY" ? "INVITE_ONLY" : "OPEN",
+      accessCodeHash: password ? hashRoomPin(sanitizeText(password, "", 16)) : "",
+      invitedUids: new Set(),
       stage: clamp(parseInt(stage || "1", 10), 1, MAX_STAGE),
       status: "WAITING",
       hostUid,
@@ -925,6 +1314,7 @@ function createServerApp(options = {}) {
     };
     rooms.set(id, room);
     inviteIndex.set(inviteCode, id);
+    broadcastRoomsList();
     return room;
   }
 
@@ -948,9 +1338,102 @@ function createServerApp(options = {}) {
       return;
     }
     if (urlPath === "/api/rooms") {
-      const list = Array.from(rooms.values()).map(roomSummary);
+      const qs = new URL(req.url || "/", "http://localhost").searchParams;
+      const modeFilter = (qs.get("mode") || "").toUpperCase();
+      const fmtFilter = (qs.get("format") || "").toUpperCase();
+      const searchQ = (qs.get("q") || "").trim().toLowerCase();
+      const list = Array.from(rooms.values())
+        .filter((r) => r.isPublic !== false)
+        .filter((r) => !modeFilter || modeFilter === "ALL" || r.mode === modeFilter)
+        .filter((r) => !fmtFilter || fmtFilter === "ALL" || r.pvpFormat === fmtFilter)
+        .filter((r) => !searchQ || String(r.roomName || "").toLowerCase().includes(searchQ) || String(r.hostName || "").toLowerCase().includes(searchQ))
+        .map(roomSummary);
       res.writeHead(200);
       res.end(JSON.stringify({ rooms: list }));
+      return;
+    }
+    if (urlPath === "/api/ai-voice" && req.method === "POST") {
+      const geminiKey = (process.env.GEMINI_API_KEY || "").trim();
+      const openaiKey = (process.env.OPENAI_API_KEY || "").trim();
+      if (!geminiKey && !openaiKey) {
+        res.writeHead(503);
+        res.end(JSON.stringify({
+          ok: false,
+          code: "AI_VOICE_NOT_CONFIGURED",
+          message: "Set GEMINI_API_KEY or OPENAI_API_KEY in server environment variables. Client should fall back to offline AI Guide.",
+        }));
+        return;
+      }
+      let rawBody = "";
+      req.on("data", (chunk) => {
+        if (rawBody.length < 16384) rawBody += chunk.toString("utf8");
+      });
+      req.on("end", async () => {
+        try {
+          const parsed = JSON.parse(rawBody || "{}");
+          const prompt = sanitizeText(parsed.query || "", "", 500);
+          const lang = ["AR", "FR", "EN"].includes(String(parsed.lang || "").toUpperCase()) ? String(parsed.lang).toUpperCase() : "AR";
+          if (!prompt) {
+            res.writeHead(400);
+            res.end(JSON.stringify({ ok: false, code: "EMPTY_QUERY" }));
+            return;
+          }
+          const sys = lang === "AR"
+            ? "أنت المرشد الذكي للعبة Zombie Survival 3D. أجب بإيجاز ووضوح باللغة العربية فقط."
+            : (lang === "FR"
+              ? "Tu es le guide vocal IA de Zombie Survival 3D. Réponds de manière brève et claire en français."
+              : "You are the tactical voice AI guide for Zombie Survival 3D. Reply briefly and clearly in English.");
+          let reply = "";
+          let apiRes = null;
+          if (geminiKey) {
+            apiRes = await fetchFn(
+              `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  contents: [{ role: "user", parts: [{ text: `${sys}\n\nContext: ${JSON.stringify(parsed.context || {})}\nPlayer: ${prompt}` }] }],
+                }),
+              }
+            );
+            if (!apiRes || !apiRes.ok) {
+              res.writeHead(502);
+              res.end(JSON.stringify({ ok: false, code: "AI_UPSTREAM_ERROR" }));
+              return;
+            }
+            const json = await apiRes.json();
+            reply = json?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+          } else {
+            apiRes = await fetchFn("https://api.openai.com/v1/chat/completions", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                Authorization: `Bearer ${openaiKey}`,
+              },
+              body: JSON.stringify({
+                model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+                messages: [
+                  { role: "system", content: sys },
+                  { role: "user", content: `Context: ${JSON.stringify(parsed.context || {})}\nPlayer: ${prompt}` },
+                ],
+                max_tokens: 220,
+              }),
+            });
+            if (!apiRes || !apiRes.ok) {
+              res.writeHead(502);
+              res.end(JSON.stringify({ ok: false, code: "AI_UPSTREAM_ERROR" }));
+              return;
+            }
+            const json = await apiRes.json();
+            reply = json?.choices?.[0]?.message?.content || "";
+          }
+          res.writeHead(200);
+          res.end(JSON.stringify({ ok: true, lang, reply: sanitizeText(reply, "", 600), source: "ONLINE_AI" }));
+        } catch {
+          res.writeHead(500);
+          res.end(JSON.stringify({ ok: false, code: "AI_PROXY_FAILED" }));
+        }
+      });
       return;
     }
     if (urlPath === "/auth/facebook/status") {
@@ -965,6 +1448,22 @@ function createServerApp(options = {}) {
         firebaseOAuthRedirectUri: "https://gen-lang-client-0983327498.firebaseapp.com/__/auth/handler",
         privacyPolicyUrl: "/privacy-policy",
         dataDeletionUrl: "/data-deletion",
+      }));
+      return;
+    }
+    if (urlPath === "/auth/apple/status") {
+      const configured = Boolean(String(appleClientId || "").trim());
+      res.writeHead(200);
+      res.end(JSON.stringify({
+        ok: true,
+        configured,
+        errorCode: configured ? null : "APPLE_NOT_CONFIGURED",
+        requiredEnvVars: ["APPLE_CLIENT_ID"],
+        requiresPaidDeveloperAccount: true,
+        androidPackage: "com.aistudio.zombiesurvival3d.kqzmpw",
+        firebaseProjectId: "gen-lang-client-0983327498",
+        firebaseOAuthRedirectUri: "https://gen-lang-client-0983327498.firebaseapp.com/__/auth/handler",
+        freeAlternative: "Google Sign-In, Email/Password, Guest Mode, and 8-char Link Code",
       }));
       return;
     }
@@ -1072,6 +1571,7 @@ function createServerApp(options = {}) {
         displayName: ledger.displayName,
         photoUrl: ledger.photoUrl,
         facebookId: ledger.facebookId,
+        appleLinked: Boolean(ledger.appleId),
         authProviders: Array.from(ledger.authProviders),
         sessionToken: token,
         friendCode: ledger.friendCode,
@@ -1115,13 +1615,14 @@ function createServerApp(options = {}) {
       }
 
       if (msg.type === "auth") {
-        let uid = null;
+        let rawUid = null;
         if (msg.sessionToken) {
-          uid = verifySessionToken(msg.sessionToken);
+          rawUid = verifySessionToken(msg.sessionToken);
         }
-        if (!uid) {
-          uid = sanitizeUid(msg.uid);
+        if (!rawUid) {
+          rawUid = sanitizeUid(msg.uid);
         }
+        const uid = resolveCanonicalUid(rawUid);
         if (!uid) {
           send(ws, { type: "error", message: "Invalid uid or sessionToken" });
           return;
@@ -1155,7 +1656,7 @@ function createServerApp(options = {}) {
           return;
         }
         const existingUid = facebookIndex.get(verified.facebookId);
-        const uid = existingUid || sanitizeUid(`fb_${verified.facebookId}`);
+        const uid = resolveCanonicalUid(existingUid || sanitizeUid(`fb_${verified.facebookId}`));
         const isNewAccount = !existingUid && !ledgers.has(uid);
         sessionUid = uid;
         const ledger = ensureLedger(uid);
@@ -1167,6 +1668,31 @@ function createServerApp(options = {}) {
         }
         if (verified.photoUrl) {
           ledger.photoUrl = verified.photoUrl;
+        }
+        if (VALID_CHARACTERS.has(msg.selectedCharacter)) {
+          ledger.selectedCharacter = msg.selectedCharacter;
+        }
+        scheduleSave();
+        sendAuthOk(ws, ledger, { isNewAccount });
+        return;
+      }
+
+      if (msg.type === "auth_apple") {
+        const verified = await verifyAppleToken(msg.idToken, appleClientId, fetchFn);
+        if (!verified.ok) {
+          send(ws, { type: "auth_error", code: verified.code, message: verified.message });
+          return;
+        }
+        const existingUid = appleIndex.get(verified.appleId);
+        const uid = resolveCanonicalUid(existingUid || makeAppleUid(verified.appleId));
+        const isNewAccount = !existingUid && !ledgers.has(uid);
+        sessionUid = uid;
+        const ledger = ensureLedger(uid);
+        ledger.appleId = verified.appleId;
+        appleIndex.set(verified.appleId, uid);
+        ledger.authProviders.add("apple.com");
+        if (isNewAccount && typeof msg.displayName === "string" && msg.displayName.trim()) {
+          ledger.displayName = sanitizeText(msg.displayName, ledger.displayName, 40);
         }
         if (VALID_CHARACTERS.has(msg.selectedCharacter)) {
           ledger.selectedCharacter = msg.selectedCharacter;
@@ -1188,12 +1714,21 @@ function createServerApp(options = {}) {
           send(ws, { type: "tx_rejected", code: verified.code, reason: verified.message });
           return;
         }
-        const boundUid = facebookIndex.get(verified.facebookId);
+        const rawBound = facebookIndex.get(verified.facebookId);
+        const boundUid = rawBound ? resolveCanonicalUid(rawBound) : null;
         if (boundUid && boundUid !== sessionUid) {
           send(ws, {
             type: "tx_rejected",
             code: "FB_ALREADY_LINKED",
             reason: "This Facebook account is already linked to another player.",
+          });
+          return;
+        }
+        if (ledger.facebookId && ledger.facebookId !== verified.facebookId) {
+          send(ws, {
+            type: "tx_rejected",
+            code: "DIFFERENT_FACEBOOK_ALREADY_BOUND",
+            reason: "Your player account is already linked to a different Facebook profile.",
           });
           return;
         }
@@ -1208,16 +1743,143 @@ function createServerApp(options = {}) {
           provider: "facebook.com",
           playerId: ledger.playerId,
           facebookId: ledger.facebookId,
+          appleLinked: Boolean(ledger.appleId),
           photoUrl: ledger.photoUrl,
           authProviders: Array.from(ledger.authProviders),
         });
         return;
       }
 
+      if (msg.type === "link_apple") {
+        const verified = await verifyAppleToken(msg.idToken, appleClientId, fetchFn);
+        if (!verified.ok) {
+          send(ws, { type: "tx_rejected", code: verified.code, reason: verified.message });
+          return;
+        }
+        const rawBound = appleIndex.get(verified.appleId);
+        const boundUid = rawBound ? resolveCanonicalUid(rawBound) : null;
+        if (boundUid && boundUid !== sessionUid) {
+          send(ws, {
+            type: "tx_rejected",
+            code: "APPLE_ALREADY_LINKED",
+            reason: "This Apple account is already linked to another player.",
+          });
+          return;
+        }
+        if (ledger.appleId && ledger.appleId !== verified.appleId) {
+          send(ws, {
+            type: "tx_rejected",
+            code: "DIFFERENT_APPLE_ALREADY_BOUND",
+            reason: "Your player account is already linked to a different Apple ID.",
+          });
+          return;
+        }
+        ledger.appleId = verified.appleId;
+        appleIndex.set(verified.appleId, sessionUid);
+        ledger.authProviders.add("apple.com");
+        scheduleSave();
+        send(ws, {
+          type: "account_linked",
+          provider: "apple.com",
+          playerId: ledger.playerId,
+          facebookId: ledger.facebookId,
+          appleLinked: true,
+          photoUrl: ledger.photoUrl,
+          authProviders: Array.from(ledger.authProviders),
+        });
+        return;
+      }
+
+      if (msg.type === "create_link_code") {
+        pruneExpiredLinkCodes();
+        // Invalidate any prior code generated by this player
+        for (const [k, v] of linkCodes.entries()) {
+          if (v.primaryUid === sessionUid) linkCodes.delete(k);
+        }
+        let code = generateSecureLinkCode();
+        let hash = hashLinkCode(code);
+        while (linkCodes.has(hash)) {
+          code = generateSecureLinkCode();
+          hash = hashLinkCode(code);
+        }
+        const expiresAt = Date.now() + linkCodeTtlMs;
+        linkCodes.set(hash, { primaryUid: sessionUid, expiresAt });
+        send(ws, {
+          type: "link_code_created",
+          code,
+          expiresAt,
+          playerId: ledger.playerId,
+        });
+        return;
+      }
+
+      if (msg.type === "redeem_link_code") {
+        pruneExpiredLinkCodes();
+        const rawCode = typeof msg.code === "string" ? msg.code.trim().toUpperCase().replace(/[^A-Z0-9]/g, "") : "";
+        if (rawCode.length !== 8) {
+          send(ws, {
+            type: "link_code_error",
+            code: "INVALID_LINK_CODE",
+            message: "Link code must be 8 characters.",
+          });
+          return;
+        }
+        const candidateHashBuf = Buffer.from(hashLinkCode(rawCode), "hex");
+        let matchedKey = null;
+        let matchedEntry = null;
+        for (const [storedHex, entry] of linkCodes.entries()) {
+          const storedBuf = Buffer.from(storedHex, "hex");
+          if (storedBuf.length === candidateHashBuf.length && crypto.timingSafeEqual(storedBuf, candidateHashBuf)) {
+            matchedKey = storedHex;
+            matchedEntry = entry;
+            break;
+          }
+        }
+        if (!matchedKey || !matchedEntry || matchedEntry.expiresAt <= Date.now()) {
+          send(ws, {
+            type: "link_code_error",
+            code: "LINK_CODE_EXPIRED_OR_NOT_FOUND",
+            message: "Link code is invalid, already used, or expired.",
+          });
+          return;
+        }
+        const primaryUid = resolveCanonicalUid(matchedEntry.primaryUid);
+        if (!primaryUid || primaryUid === sessionUid) {
+          send(ws, {
+            type: "link_code_error",
+            code: "LINK_SELF_NOT_ALLOWED",
+            message: "Cannot link an account to itself.",
+          });
+          return;
+        }
+        // Consume immediately (single-use atomic guard)
+        linkCodes.delete(matchedKey);
+        const primary = ensureLedger(primaryUid);
+        const secondary = ensureLedger(sessionUid);
+        mergeLedgersForLink(primary, secondary);
+        sessionUid = primary.uid;
+        scheduleSave();
+        sendAuthOk(ws, primary, { linkedFromCode: true });
+        send(ws, {
+          type: "account_link_success",
+          playerId: primary.playerId,
+          authProviders: Array.from(primary.authProviders),
+          ...inventoryPayload(primary),
+        });
+        return;
+      }
+
       if (msg.type === "list_rooms") {
         const regionFilter = REGIONS.includes(msg.region) ? msg.region : null;
+        const modeFilter = typeof msg.mode === "string" && msg.mode.toUpperCase() !== "ALL" ? msg.mode.toUpperCase() : null;
+        const fmtFilter = typeof msg.pvpFormat === "string" && msg.pvpFormat.toUpperCase() !== "ALL" ? normalizePvpFormat(msg.pvpFormat) : null;
+        const searchQ = sanitizeText(msg.query || "", "", 32).toLowerCase();
         const list = Array.from(rooms.values())
+          .filter((r) => r.isPublic !== false || r.hostUid === sessionUid || r.players.has(sessionUid) || (r.invitedUids && r.invitedUids.has(sessionUid)))
           .filter((r) => !regionFilter || r.region === regionFilter)
+          .filter((r) => !modeFilter || r.mode === modeFilter)
+          .filter((r) => !fmtFilter || (r.mode === "PVP" && r.pvpFormat === fmtFilter))
+          .filter((r) => !searchQ || String(r.roomName || "").toLowerCase().includes(searchQ) || String(r.hostName || "").toLowerCase().includes(searchQ))
           .map(roomSummary);
         send(ws, { type: "rooms_list", rooms: list });
         return;
@@ -1243,11 +1905,70 @@ function createServerApp(options = {}) {
         return;
       }
 
+      if (msg.type === "search_players") {
+        const rawQuery = sanitizeText(msg.query || "", "", 32).trim();
+        const qLower = rawQuery.toLowerCase();
+        const qUpper = rawQuery.toUpperCase();
+        if (qLower.length < 2) {
+          send(ws, { type: "search_players_result", query: rawQuery, results: [] });
+          return;
+        }
+        const results = [];
+        for (const [candidateUid, cl] of ledgers.entries()) {
+          if (candidateUid === sessionUid) continue;
+          const pidUpper = String(cl.playerId || "").toUpperCase();
+          const nameLower = String(cl.displayName || "").toLowerCase();
+          const matchesId = pidUpper === qUpper || pidUpper.includes(qUpper);
+          const matchesName = nameLower.includes(qLower);
+          if (!matchesId && !matchesName) continue;
+          const st = presenceStatusFor(candidateUid);
+          // Privacy rule: strictly exclude ageGroup and auth credentials from public search results
+          results.push({
+            uid: cl.uid,
+            playerId: cl.playerId,
+            displayName: cl.displayName,
+            status: st,
+            lastSeen: st === "OFFLINE" ? (Number(cl.lastSeen) || Number(cl.updatedAt) || 0) : null,
+            selectedCharacter: cl.selectedCharacter || "FARES_TACTICAL",
+            level: Math.max(1, Math.min(400, Number(cl.highestStage) || 1)),
+            isFriend: ledger.friends.has(candidateUid),
+            requestSent: ledger.outgoingRequests.has(candidateUid),
+            requestReceived: ledger.incomingRequests.has(candidateUid),
+          });
+          if (results.length >= 12) break;
+        }
+        results.sort((a, b) => {
+          const aExact = a.playerId.toUpperCase() === qUpper || a.displayName.toLowerCase() === qLower ? 0 : 1;
+          const bExact = b.playerId.toUpperCase() === qUpper || b.displayName.toLowerCase() === qLower ? 0 : 1;
+          if (aExact !== bExact) return aExact - bExact;
+          if ((a.status === "ONLINE") !== (b.status === "ONLINE")) return a.status === "ONLINE" ? -1 : 1;
+          return a.displayName.localeCompare(b.displayName);
+        });
+        send(ws, { type: "search_players_result", query: rawQuery, results });
+        return;
+      }
+
       if (msg.type === "send_friend_request") {
-        const pid = sanitizeText(msg.targetPlayerId || msg.playerId, "", 24).toUpperCase();
-        const targetUid = playerIdIndex.get(pid) || friendCodeIndex.get(pid);
+        const rawInput = sanitizeText(msg.targetPlayerId || msg.playerId || msg.displayName || "", "", 32).trim();
+        const pid = rawInput.toUpperCase();
+        let targetUid = playerIdIndex.get(pid) || friendCodeIndex.get(pid);
+        if (!targetUid && rawInput.length >= 2) {
+          const lower = rawInput.toLowerCase();
+          const nameMatches = [];
+          for (const [cUid, cl] of ledgers.entries()) {
+            if (cUid !== sessionUid && String(cl.displayName || "").toLowerCase() === lower) {
+              nameMatches.push(cUid);
+            }
+          }
+          if (nameMatches.length === 1) {
+            targetUid = nameMatches[0];
+          } else if (nameMatches.length > 1) {
+            send(ws, { type: "tx_rejected", code: "AMBIGUOUS_NAME", reason: "Multiple players share this name; use Player ID or Search" });
+            return;
+          }
+        }
         if (!targetUid) {
-          send(ws, { type: "tx_rejected", code: "PLAYER_NOT_FOUND", reason: "No player found with that Player ID" });
+          send(ws, { type: "tx_rejected", code: "PLAYER_NOT_FOUND", reason: "No player found with that Player ID or name" });
           return;
         }
         if (targetUid === sessionUid) {
@@ -1329,6 +2050,7 @@ function createServerApp(options = {}) {
           send(ws, { type: "tx_rejected", code: "FRIEND_OFFLINE", reason: "Friend is currently offline" });
           return;
         }
+        if (room.invitedUids) room.invitedUids.add(targetUid);
         const inviteId = `inv_${crypto.randomBytes(4).toString("hex")}`;
         const invite = {
           inviteId,
@@ -1337,8 +2059,10 @@ function createServerApp(options = {}) {
           fromName: ledger.displayName,
           toUid: targetUid,
           roomId: room.id,
+          roomName: room.roomName || room.id,
           inviteCode: room.inviteCode,
           mode: room.mode,
+          pvpFormat: room.pvpFormat,
           stage: room.stage,
           createdAt: now,
         };
@@ -1385,11 +2109,13 @@ function createServerApp(options = {}) {
           level: Math.max(1, Number(ledger.highestStage || 1)),
           ready: false,
           weaponId,
+          secondaryWeaponSlot: ledger.secondaryWeaponSlot || "",
           teamIndex: idx,
-          team: isTeamPvpFormat(room.pvpFormat) && idx % 2 === 1 ? "B" : "A",
-          x: 0, y: 0, z: 0, yaw: 0, hp: 100, score: 0, connected: true, lastMoveAt: now, ws,
+          team: assignBalancedTeam(room),
+          x: 0, y: 0, z: 0, yaw: 0, hp: 100, score: 0, animState: "IDLE", connected: true, lastMoveAt: now, ws,
         });
         broadcast(room, roomSnapshot(room));
+        broadcastRoomsList();
         return;
       }
 
@@ -1540,7 +2266,17 @@ function createServerApp(options = {}) {
           ledger.highestStage = Math.max(ledger.highestStage, clamp(parseInt(msg.highestStage, 10), 1, MAX_STAGE));
         }
         if (Number.isFinite(Number(msg.backpackTier))) {
-          ledger.backpackTier = Math.max(ledger.backpackTier, clamp(parseInt(msg.backpackTier, 10), 1, 4));
+          ledger.backpackTier = Math.max(ledger.backpackTier, clamp(parseInt(msg.backpackTier, 10), 1, 6));
+        }
+        if (Number.isFinite(Number(msg.lastDailyClaimDay))) {
+          const incomingDay = Math.max(0, parseInt(msg.lastDailyClaimDay, 10));
+          const serverToday = Math.floor(Date.now() / 86_400_000);
+          if (incomingDay <= serverToday && incomingDay > ledger.lastDailyClaimDay) {
+            ledger.lastDailyClaimDay = incomingDay;
+            if (Number.isFinite(Number(msg.dailyStreak))) {
+              ledger.dailyStreak = Math.max(ledger.dailyStreak, clamp(parseInt(msg.dailyStreak, 10), 0, 3650));
+            }
+          }
         }
         const incomingLoadoutTs = Math.max(0, Number(msg.loadoutModifiedAt) || 0);
         const allowLoadoutUpdate = incomingLoadoutTs >= (Number(ledger.loadoutModifiedAt) || 0);
@@ -1653,6 +2389,13 @@ function createServerApp(options = {}) {
         }
         ledger.cash -= price;
         ledger.ownedWeapons.add(msg.weaponId);
+        if (!Array.isArray(ledger.weaponBagOrder)) ledger.weaponBagOrder = [];
+        if (!ledger.weaponBagOrder.includes(msg.weaponId)) ledger.weaponBagOrder.push(msg.weaponId);
+        if (!ledger.primaryWeaponSlot) ledger.primaryWeaponSlot = msg.weaponId;
+        else if (!ledger.secondaryWeaponSlot && ledger.primaryWeaponSlot !== msg.weaponId) {
+          ledger.secondaryWeaponSlot = msg.weaponId;
+          ledger.activeSlot = 2;
+        }
         ledger.equippedWeapon = msg.weaponId;
         if (!ledger.upgrades[msg.weaponId]) {
           ledger.upgrades[msg.weaponId] = { DAMAGE: 1, FIRE_RATE: 1, MAG_SIZE: 1, RELOAD_SPEED: 1 };
@@ -1915,6 +2658,98 @@ function createServerApp(options = {}) {
         return;
       }
 
+      if (msg.type === "claim_daily_reward") {
+        const txId = sanitizeTxId(msg.txId);
+        if (hasProcessedTx(ledger, txId)) {
+          send(ws, { type: "tx_ok", txId, duplicate: true, action: "claim_daily_reward", ...inventoryPayload(ledger) });
+          return;
+        }
+        const today = Math.floor(Date.now() / 86_400_000);
+        if (today <= (Number(ledger.lastDailyClaimDay) || 0)) {
+          send(ws, {
+            type: "tx_rejected",
+            txId,
+            code: "ALREADY_CLAIMED",
+            reason: "Daily reward already claimed today",
+          });
+          return;
+        }
+        const prevDay = Number(ledger.lastDailyClaimDay) || 0;
+        const streak = today === prevDay + 1 ? (Number(ledger.dailyStreak) || 0) + 1 : 1;
+        const cashBonus = 150 + Math.min(streak, 7) * 40;
+        const gemBonus = streak % 3 === 0 ? 3 : 1;
+        ledger.cash = (Number(ledger.cash) || 0) + cashBonus;
+        ledger.gems = (Number(ledger.gems) || 0) + gemBonus;
+        ledger.scrap = (Number(ledger.scrap) || 0) + 2;
+        ledger.dailyStreak = streak;
+        ledger.lastDailyClaimDay = today;
+        recordTxId(ledger, txId);
+        saveNow();
+        send(ws, {
+          type: "tx_ok",
+          txId,
+          duplicate: false,
+          action: "claim_daily_reward",
+          streak,
+          cashBonus,
+          gemBonus,
+          ...inventoryPayload(ledger),
+        });
+        return;
+      }
+
+      if (msg.type === "update_tutorial_progress") {
+        const incomingStep = clamp(parseInt(msg.step, 10) || 0, 0, 20);
+        if (incomingStep > (Number(ledger.tutorialStep) || 0)) {
+          ledger.tutorialStep = incomingStep;
+        }
+        if (msg.completed === true) ledger.tutorialCompleted = true;
+        if (msg.skipped === true) ledger.tutorialSkipped = true;
+        ledger.updatedAt = Date.now();
+        saveNow();
+        send(ws, { type: "tutorial_progress_ok", ...inventoryPayload(ledger) });
+        return;
+      }
+
+      if (msg.type === "claim_tutorial_reward") {
+        const txId = sanitizeTxId(msg.txId);
+        if (hasProcessedTx(ledger, txId)) {
+          send(ws, { type: "tx_ok", txId, duplicate: true, action: "claim_tutorial_reward", ...inventoryPayload(ledger) });
+          return;
+        }
+        if (ledger.tutorialRewardClaimed) {
+          send(ws, {
+            type: "tx_rejected",
+            txId,
+            code: "TUTORIAL_REWARD_ALREADY_CLAIMED",
+            reason: "Tutorial reward can only be claimed once",
+          });
+          return;
+        }
+        const TUTORIAL_REWARD_CASH = 500;
+        const TUTORIAL_REWARD_GEMS = 10;
+        ledger.cash = (Number(ledger.cash) || 0) + TUTORIAL_REWARD_CASH;
+        ledger.gems = (Number(ledger.gems) || 0) + TUTORIAL_REWARD_GEMS;
+        ledger.tutorialCompleted = true;
+        ledger.tutorialRewardClaimed = true;
+        ledger.tutorialStep = Math.max(Number(ledger.tutorialStep) || 0, 10);
+        appendOpLog(ledger, "TUT:DONE");
+        appendOpLog(ledger, "TUT:REWARD_CLAIMED");
+        recordTxId(ledger, txId);
+        ledger.updatedAt = Date.now();
+        saveNow();
+        send(ws, {
+          type: "tx_ok",
+          txId,
+          duplicate: false,
+          action: "claim_tutorial_reward",
+          cashBonus: TUTORIAL_REWARD_CASH,
+          gemBonus: TUTORIAL_REWARD_GEMS,
+          ...inventoryPayload(ledger),
+        });
+        return;
+      }
+
       if (msg.type === "craft") {
         const txId = sanitizeTxId(msg.txId);
         if (hasProcessedTx(ledger, txId)) {
@@ -1964,19 +2799,24 @@ function createServerApp(options = {}) {
 
       if (msg.type === "create_room" || msg.type === "join_room") {
         const prevRoom = getActiveRoom();
-        if (prevRoom) {
-          removePlayerFromRoom(prevRoom, sessionUid);
-          currentRoomId = null;
-        }
         let room = null;
         if (msg.type === "create_room") {
+          if (prevRoom) {
+            removePlayerFromRoom(prevRoom, sessionUid);
+            currentRoomId = null;
+          }
           room = createRoom({
             roomId: msg.roomId,
+            roomName: msg.roomName,
             region: msg.region,
             mode: msg.mode,
             pvpFormat: msg.pvpFormat,
             stage: msg.stage,
             hostUid: sessionUid,
+            isPublic: msg.isPublic !== false,
+            joinPolicy: msg.joinPolicy === "INVITE_ONLY" ? "INVITE_ONLY" : "OPEN",
+            password: msg.password || "",
+            minPlayersToStart: msg.minPlayersToStart,
           });
         } else {
           const code = sanitizeText(msg.inviteCode, "", 10).toUpperCase();
@@ -1986,15 +2826,38 @@ function createServerApp(options = {}) {
           } else if (msg.roomId && !code) {
             room = createRoom({
               roomId: msg.roomId,
+              roomName: msg.roomName,
               region: msg.region,
               mode: msg.mode,
               pvpFormat: msg.pvpFormat,
               stage: msg.stage,
               hostUid: sessionUid,
+              isPublic: msg.isPublic !== false,
+              joinPolicy: msg.joinPolicy === "INVITE_ONLY" ? "INVITE_ONLY" : "OPEN",
+              password: msg.password || "",
+              minPlayersToStart: msg.minPlayersToStart,
             });
           } else {
             send(ws, { type: "error", message: "Room or invite code not found" });
             return;
+          }
+          // Enforce private room authorization & optional PIN
+          const isInvited = Boolean(room.invitedUids && room.invitedUids.has(sessionUid));
+          const usedCode = Boolean(code && code === room.inviteCode);
+          if (!room.players.has(sessionUid) && room.hostUid !== sessionUid) {
+            if (room.joinPolicy === "INVITE_ONLY" && !isInvited && !usedCode) {
+              send(ws, { type: "error", code: "INVITE_ONLY", message: "This room is invite-only" });
+              return;
+            }
+            if (room.accessCodeHash && !isInvited && !verifyRoomPin(room, msg.password || "")) {
+              send(ws, { type: "error", code: "WRONG_PASSWORD", message: "Invalid room access code" });
+              return;
+            }
+          }
+          // Only leave previous room if joining a DIFFERENT room (never wipe state on reconnect!)
+          if (prevRoom && prevRoom.id !== room.id) {
+            removePlayerFromRoom(prevRoom, sessionUid);
+            currentRoomId = null;
           }
         }
         const roomCap = room.maxPlayers || maxPlayersForRoom(room.mode, room.pvpFormat);
@@ -2011,7 +2874,12 @@ function createServerApp(options = {}) {
         currentRoomId = room.id;
         userCurrentRoom.set(sessionUid, room.id);
         const existing = room.players.get(sessionUid);
-        const weaponId = ledger.ownedWeapons.has(msg.weaponId) ? msg.weaponId : "RED9";
+        const weaponId = ledger.ownedWeapons.has(msg.weaponId)
+          ? msg.weaponId
+          : (existing?.weaponId || ledger.equippedWeapon || "RED9");
+        const secWeapon = (typeof msg.secondaryWeaponSlot === "string" && (msg.secondaryWeaponSlot === "" || ledger.ownedWeapons.has(msg.secondaryWeaponSlot)))
+          ? msg.secondaryWeaponSlot
+          : (existing ? (existing.secondaryWeaponSlot || "") : (ledger.secondaryWeaponSlot || ""));
         const idx = existing ? existing.teamIndex : room.players.size;
         room.players.set(sessionUid, {
           uid: sessionUid,
@@ -2022,18 +2890,41 @@ function createServerApp(options = {}) {
           level: Math.max(1, Number(ledger.highestStage || 1)),
           ready: existing?.ready ?? (room.hostUid === sessionUid),
           weaponId,
+          secondaryWeaponSlot: secWeapon,
           teamIndex: idx,
-          team: isTeamPvpFormat(room.pvpFormat) && idx % 2 === 1 ? "B" : "A",
+          team: existing ? existing.team : assignBalancedTeam(room),
           x: existing?.x ?? 0,
           y: existing?.y ?? 0,
           z: existing?.z ?? 0,
           yaw: existing?.yaw ?? 0,
           hp: existing?.hp ?? 100,
           score: existing?.score ?? 0,
+          animState: existing?.animState ?? "IDLE",
           connected: true,
           lastMoveAt: now,
           ws,
         });
+        broadcast(room, roomSnapshot(room));
+        broadcastRoomsList();
+        return;
+      }
+
+      if (msg.type === "switch_team") {
+        const room = getActiveRoom();
+        if (!room || room.mode !== "PVP" || room.status === "PLAYING") return;
+        const player = room.players.get(sessionUid);
+        if (!player) return;
+        const targetTeam = msg.team === "B" ? "B" : "A";
+        const maxPerTeam = Math.max(1, Math.floor((room.maxPlayers || 2) / 2));
+        let countTarget = 0;
+        for (const p of room.players.values()) {
+          if (p.uid !== sessionUid && p.team === targetTeam) countTarget++;
+        }
+        if (countTarget >= maxPerTeam) {
+          send(ws, { type: "error", code: "TEAM_FULL", message: "Target team is full" });
+          return;
+        }
+        player.team = targetTeam;
         broadcast(room, roomSnapshot(room));
         return;
       }
@@ -2093,6 +2984,31 @@ function createServerApp(options = {}) {
           send(ws, { type: "error", message: "Only host can start" });
           return;
         }
+        const minNeeded = Math.max(1, Number(room.minPlayersToStart || (room.mode === "PVP" ? 2 : 1)));
+        if (room.players.size < minNeeded) {
+          send(ws, {
+            type: "error",
+            code: "MIN_PLAYERS_NOT_MET",
+            message: `Need at least ${minNeeded} player(s) to start this match`,
+          });
+          return;
+        }
+        // Start with actual joined players only (no fake bots); preserve manual team choices unless one side is empty
+        if (room.mode === "PVP" && isTeamPvpFormat(room.pvpFormat) && room.players.size >= 2) {
+          let countA = 0;
+          let countB = 0;
+          for (const p of room.players.values()) {
+            if (p.team === "B") countB++;
+            else countA++;
+          }
+          if (countA === 0 || countB === 0) {
+            let i = 0;
+            for (const p of room.players.values()) {
+              p.team = i % 2 === 0 ? "A" : "B";
+              i++;
+            }
+          }
+        }
         room.status = "PLAYING";
         if (room.mode === "PVP") {
           room.zombies = [];
@@ -2100,6 +3016,7 @@ function createServerApp(options = {}) {
           for (let i = 0; i < 4; i++) spawnRoomZombie(room, false);
         }
         broadcast(room, roomSnapshot(room));
+        broadcastRoomsList();
         return;
       }
 
@@ -2130,6 +3047,11 @@ function createServerApp(options = {}) {
         player.yaw = Number.isFinite(Number(msg.yaw)) ? Number(msg.yaw) % 360 : player.yaw;
         player.hp = Math.round(clamp(msg.hp, 0, 100));
         player.weaponId = ledger.ownedWeapons.has(msg.weaponId) ? msg.weaponId : player.weaponId;
+        if (typeof msg.secondaryWeaponSlot === "string") {
+          player.secondaryWeaponSlot = ledger.ownedWeapons.has(msg.secondaryWeaponSlot) ? msg.secondaryWeaponSlot : "";
+        }
+        const allowedAnims = ["IDLE", "WALK", "RUN", "JUMP", "CROUCH", "AIM", "RELOAD"];
+        player.animState = allowedAnims.includes(String(msg.animState || "").toUpperCase()) ? String(msg.animState).toUpperCase() : "IDLE";
         player.lastMoveAt = now;
         broadcast(room, {
           type: "player_moved",
@@ -2140,6 +3062,9 @@ function createServerApp(options = {}) {
           yaw: player.yaw,
           hp: player.hp,
           weaponId: player.weaponId,
+          secondaryWeaponSlot: player.secondaryWeaponSlot || "",
+          characterId: ledger.selectedCharacter,
+          animState: player.animState,
         }, ws);
         return;
       }
@@ -2217,6 +3142,11 @@ function createServerApp(options = {}) {
     ws.on("close", () => {
       if (sessionUid && onlineSockets.get(sessionUid) === ws) {
         onlineSockets.delete(sessionUid);
+        const l = ledgers.get(sessionUid);
+        if (l) {
+          l.lastSeen = Date.now();
+          scheduleSave();
+        }
         notifyFriendsPresence(sessionUid);
       }
       for (const q of Object.values(matchmakeQueues)) {
@@ -2271,6 +3201,7 @@ if (require.main === module) {
 module.exports = {
   createServerApp,
   verifyFacebookAccessToken,
+  verifyAppleIdentityToken,
   generateStablePlayerId,
   WEAPON_PRICES,
   EQUIPMENT_PRICES,

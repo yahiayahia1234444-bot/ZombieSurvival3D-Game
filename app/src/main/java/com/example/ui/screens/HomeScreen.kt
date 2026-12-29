@@ -63,11 +63,13 @@ import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.data.WorldMetaStore
 import com.example.game.model.AppLanguage
+import com.example.game.model.GraphicsTier
 import com.example.game.model.PlayerProfile
 import com.example.game.model.ShelterRoom
 import com.example.game.model.SurvivorGender
 import com.example.game.model.WorldMetaCatalog
 import com.example.game.model.ZoneId
+import com.example.ui.components.HomeAnimatedBackdrop
 import com.example.ui.theme.CashGold
 import com.example.ui.theme.EmeraldBio
 import com.example.ui.theme.GemPurple
@@ -81,8 +83,11 @@ fun HomeScreen(
     profile: PlayerProfile,
     canClaimDaily: Boolean,
     offlineMode: Boolean = false,
+    animatedBgEnabled: Boolean = true,
+    graphicsTier: GraphicsTier = GraphicsTier.STANDARD,
     onClaimDaily: () -> Unit,
     onPlayCurrentStage: () -> Unit,
+    onCheckUpdates: () -> Unit = {},
     onNavigateTab: (MainTab) -> Unit
 ) {
     val lang = profile.languageEnum()
@@ -142,20 +147,10 @@ fun HomeScreen(
                     .clip(RoundedCornerShape(20.dp))
                     .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(20.dp))
             ) {
-                Image(
-                    painter = painterResource(id = R.drawable.img_hero_survival_1797803489731),
-                    contentDescription = "Survival Banner",
-                    modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color(0x220A0F0E), Color(0xAA0A0F0E), Color(0xEE0A0F0E))
-                            )
-                        )
+                HomeAnimatedBackdrop(
+                    enabled = animatedBgEnabled,
+                    graphicsTier = graphicsTier,
+                    modifier = Modifier.fillMaxSize()
                 )
                 Column(
                     modifier = Modifier.align(Alignment.BottomStart).padding(16.dp).fillMaxWidth()
@@ -175,18 +170,37 @@ fun HomeScreen(
                         color = HazardAmber
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Button(
-                        onClick = onPlayCurrentStage,
-                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldBio, contentColor = ObsidianNight),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("play_stage_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isAr) "ابدأ المرحلة $currentStage (3D)" else "Play Stage $currentStage (3D)",
-                            style = MaterialTheme.typography.labelLarge
-                        )
+                        Button(
+                            onClick = onPlayCurrentStage,
+                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldBio, contentColor = ObsidianNight),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1.4f).height(50.dp).testTag("play_stage_button")
+                        ) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null)
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isAr) "العب المرحلة $currentStage" else "Play Stage $currentStage",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onCheckUpdates,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(0.75f).height(50.dp).testTag("home_check_updates_button")
+                        ) {
+                            Text(
+                                text = if (isAr) "التحديثات" else "Updates",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = SignalCyan,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -337,7 +351,7 @@ fun HomeScreen(
             Row(modifier = Modifier.fillMaxWidth().weight(1f), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 QuickTile(
                     title = if (isAr) "المتجر والتطوير" else "Shop & Upgrades",
-                    subtitle = if (isAr) "10 أسلحة" else "10 Weapons",
+                    subtitle = if (isAr) "${com.example.game.model.WeaponId.entries.size} سلاحاً" else "${com.example.game.model.WeaponId.entries.size} Weapons",
                     icon = Icons.Default.Storefront,
                     accent = HazardAmber,
                     modifier = Modifier.weight(1f).testTag("home_shop_tile")

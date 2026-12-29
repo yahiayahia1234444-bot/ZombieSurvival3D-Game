@@ -1,0 +1,22 @@
+{
+  "versionCode": 10,
+  "versionName": "3.0.0",
+  "minSupportedVersionCode": 9,
+  "updateType": "NONE",
+  "mandatory": false,
+  "releaseDate": "2026-12-29",
+  "description": "Template manifest for GET https://zombie-survival-3d-server.onrender.com/update.json",
+  "changelog": [
+    "Real 0-100% startup loading pipeline with smart caching",
+    "Incremental OTA content updates with SHA-256 verification and rollback",
+    "Fixed Arabic/English text editing, cursor, backspace, and keyboard clearance",
+    "Fixed shop cash refund race condition with monotonic save revisions",
+    "Removed THE LAST DAWN mode cleanly while keeping all 8 chapters / 400 stages"
+  ],
+  "totalSizeBytes": 0,
+  "apkUrl": "https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/latest",
+  "apkSha256": "",
+  "minAndroidSdk": 24,
+  "compatibilityNotes": "Native Android API 24+ (com.aistudio.zombiesurvival3d.kqzmpw)",
+  "files": []
+}

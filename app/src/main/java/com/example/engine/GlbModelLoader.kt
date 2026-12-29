@@ -464,17 +464,44 @@ object GlbModelLoader {
     }
 
     private fun uploadTextureBytes(imageBytes: ByteArray): Int {
-        val bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size) ?: return 0
-        val ids = IntArray(1)
-        GLES20.glGenTextures(1, ids, 0)
-        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR_MIPMAP_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
-        GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
-        GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
-        GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
-        bmp.recycle()
-        return ids[0]
+        if (imageBytes.isEmpty()) return 0
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, bounds) }
+        val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+        var sample = 1
+        while (maxDim / sample > 1024) sample *= 2
+
+        var bmp: android.graphics.Bitmap? = null
+        while (sample <= 8 && bmp == null) {
+            try {
+                val opts = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888
+                }
+                bmp = BitmapFactory.decodeByteArray(imageBytes, 0, imageBytes.size, opts)
+            } catch (_: OutOfMemoryError) {
+                sample *= 2
+            } catch (_: Exception) {
+                return 0
+            }
+        }
+        val decoded = bmp ?: return 0
+        return try {
+            val ids = IntArray(1)
+            GLES20.glGenTextures(1, ids, 0)
+            if (ids[0] == 0) return 0
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, ids[0])
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR_MIPMAP_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_REPEAT)
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_REPEAT)
+            GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, decoded, 0)
+            GLES20.glGenerateMipmap(GLES20.GL_TEXTURE_2D)
+            ids[0]
+        } catch (_: Exception) {
+            0
+        } finally {
+            if (!decoded.isRecycled) decoded.recycle()
+        }
     }
 }
