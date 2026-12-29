@@ -78,9 +78,13 @@ import com.example.viewmodel.GameViewModel
 import com.example.viewmodel.MainTab
 import com.example.viewmodel.UiState
 import com.example.BuildConfig
+import com.example.data.ApkDownloadResult
+import com.example.data.NetworkMonitor
 import com.example.data.OtaApplyResult
 import com.example.data.OtaUpdateManager
 import com.example.data.UpdateCheckResult
+import com.example.data.UpdateConfig
+import com.example.data.UpdateDialogPhase
 import com.example.data.UpdateProgress
 import com.example.data.UpdateType
 import com.example.game.loading.StartupLoader
@@ -97,7 +101,11 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 
 @Composable
 fun AppNavigation() {
@@ -115,20 +123,29 @@ fun AppNavigation() {
     }
     var startupState by remember { mutableStateOf(StartupProgressState()) }
     var startupAttempt by remember { mutableStateOf(0) }
-    var pendingUpdateResult by remember { mutableStateOf<UpdateCheckResult?>(null) }
+    var pendingUpdateResult by remember { mutableStateOf<UpdateCheckResult.Available?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
-    var isApplyingUpdate by remember { mutableStateOf(false) }
+    var updatePhase by remember { mutableStateOf(UpdateDialogPhase.IDLE) }
     var updateProgress by remember { mutableStateOf(UpdateProgress()) }
     var updateError by remember { mutableStateOf<String?>(null) }
-    var updateAppliedSuccess by remember { mutableStateOf(false) }
+    var verifiedApkFile by remember { mutableStateOf<File?>(null) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
+    var activeUiIsAr by remember { mutableStateOf(true) }
 
-    val triggerManualUpdateCheck: () -> Unit = {
-        scope.launch {
-            updateError = null
-            updateAppliedSuccess = false
-            val res = otaManager.checkForUpdates()
-            pendingUpdateResult = res
-            showUpdateDialog = true
+    val runAutoUpdateCheck: (Long) -> Unit = { minIntervalMs ->
+        if (downloadJob == null && otaManager.shouldRunAutoCheck(minIntervalMs = minIntervalMs)) {
+            scope.launch {
+                val res = otaManager.checkForUpdates(includePrereleases = false)
+                if (res is UpdateCheckResult.Available && otaManager.shouldPromptForUpdate(res)) {
+                    pendingUpdateResult = res
+                    updatePhase = UpdateDialogPhase.IDLE
+                    updateError = null
+                    updateProgress = UpdateProgress()
+                    verifiedApkFile = null
+                    showUpdateDialog = true
+                }
+                // Silent when UpToDate, offline, or already dismissed for this optional version
+            }
         }
     }
 
@@ -154,9 +171,13 @@ fun AppNavigation() {
                 "load_zombies" to { ZombieVariantCatalog.all.size == ZombieVariantCatalog.TOTAL_VARIANTS },
                 "load_characters" to { CharacterPreset.entries.isNotEmpty() },
                 "check_updates" to {
-                    val res = otaManager.checkForUpdates()
-                    if (res is UpdateCheckResult.Available) {
+                    val res = otaManager.checkForUpdates(includePrereleases = false)
+                    if (res is UpdateCheckResult.Available && otaManager.shouldPromptForUpdate(res)) {
                         pendingUpdateResult = res
+                        updatePhase = UpdateDialogPhase.IDLE
+                        updateError = null
+                        updateProgress = UpdateProgress()
+                        verifiedApkFile = null
                         showUpdateDialog = true
                     }
                     true
@@ -169,6 +190,23 @@ fun AppNavigation() {
             cacheAlreadyValid = cacheValid,
             onState = { st -> startupState = st }
         )
+    }
+
+    // Periodic background-friendly foreground check (every 30 min, respects GitHub API rate limit)
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(UpdateConfig.AUTO_CHECK_INTERVAL_MS)
+            runAutoUpdateCheck(UpdateConfig.AUTO_CHECK_INTERVAL_MS)
+        }
+    }
+
+    // Automatically retry update check when internet connectivity returns after being offline
+    DisposableEffect(context) {
+        val monitor = NetworkMonitor(context) {
+            runAutoUpdateCheck(UpdateConfig.MIN_AUTO_CHECK_COOLDOWN_MS)
+        }
+        monitor.start()
+        onDispose { monitor.stop() }
     }
 
     DisposableEffect(Unit) {
@@ -193,7 +231,7 @@ fun AppNavigation() {
     }
 
     val user = currentUser
-    val activeMandatoryUpdate = (pendingUpdateResult as? UpdateCheckResult.Available)?.isMandatoryEffective == true
+    val activeMandatoryUpdate = pendingUpdateResult?.isMandatoryEffective == true
 
     if (user == null && !offlineSession) {
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -214,7 +252,7 @@ fun AppNavigation() {
                 initialProviders = listOf("offline"),
                 initialFacebookId = "",
                 offlineMode = true,
-                onCheckUpdates = triggerManualUpdateCheck,
+                onLanguageActive = { isAr -> activeUiIsAr = isAr },
                 onSignedOut = { offlineSession = false }
             )
         }
@@ -227,58 +265,119 @@ fun AppNavigation() {
                 initialProviders = currentProviderIds(user),
                 initialFacebookId = currentFacebookId(user),
                 offlineMode = false,
-                onCheckUpdates = triggerManualUpdateCheck,
                 onSignedOut = {
                     offlineSession = false
                     currentUser = null
-                }
+                },
+                onLanguageActive = { isAr -> activeUiIsAr = isAr }
             )
         }
     }
 
     if (showUpdateDialog && pendingUpdateResult != null) {
-        val activeRes = pendingUpdateResult!!
-        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+        val avail = pendingUpdateResult!!
+        val layoutDir = if (activeUiIsAr) LayoutDirection.Rtl else LayoutDirection.Ltr
+        CompositionLocalProvider(LocalLayoutDirection provides layoutDir) {
             UpdateModalDialog(
-                result = activeRes,
+                result = avail,
                 currentVersionName = BuildConfig.VERSION_NAME,
-                isAr = true,
-                isApplying = isApplyingUpdate,
+                isAr = activeUiIsAr,
+                phase = updatePhase,
                 progress = updateProgress,
                 errorMessage = updateError,
-                appliedSuccess = updateAppliedSuccess,
                 onStartUpdate = {
-                    val avail = activeRes as? UpdateCheckResult.Available ?: return@UpdateModalDialog
-                    if (avail.manifest.updateType == UpdateType.APK) {
-                        val launched = OtaUpdateManager.launchOfficialApkUpdate(context, avail.manifest.apkUrl)
-                        if (!launched) {
-                            updateError = "تعذر فتح رابط تحديث التطبيق الرسمي."
-                        }
-                    } else {
-                        scope.launch {
-                            isApplyingUpdate = true
-                            updateError = null
-                            when (val applyRes = otaManager.downloadAndApplyOta(avail.manifest) { p -> updateProgress = p }) {
-                                is OtaApplyResult.Success -> {
-                                    updateAppliedSuccess = true
-                                    updateProgress = UpdateProgress(
-                                        downloadedBytes = applyRes.totalBytes,
-                                        totalBytes = applyRes.totalBytes,
-                                        phaseAr = "تم تطبيق التحديث بنجاح",
-                                        phaseEn = "Update applied"
-                                    )
+                    if (downloadJob != null) return@UpdateModalDialog
+                    downloadJob = scope.launch {
+                        updatePhase = UpdateDialogPhase.DOWNLOADING
+                        updateError = null
+                        updateProgress = UpdateProgress(
+                            downloadedBytes = 0L,
+                            totalBytes = avail.pendingBytes,
+                            phase = UpdateDialogPhase.DOWNLOADING,
+                            phaseAr = "جارٍ الاتصال وبدء التنزيل...",
+                            phaseEn = "Connecting and starting download..."
+                        )
+                        try {
+                            if (avail.manifest.updateType == UpdateType.APK) {
+                                when (val dl = otaManager.downloadApkForInstall(avail.manifest) { p ->
+                                    updateProgress = p
+                                    updatePhase = p.phase
+                                }) {
+                                    is ApkDownloadResult.Success -> {
+                                        verifiedApkFile = dl.apkFile
+                                        updateProgress = UpdateProgress(
+                                            downloadedBytes = dl.totalBytes,
+                                            totalBytes = dl.totalBytes,
+                                            phase = UpdateDialogPhase.READY_TO_INSTALL,
+                                            phaseAr = "التحديث جاهز للتثبيت!",
+                                            phaseEn = "Update ready to install!"
+                                        )
+                                        updatePhase = UpdateDialogPhase.READY_TO_INSTALL
+                                    }
+                                    is ApkDownloadResult.Failure -> {
+                                        updateError = if (activeUiIsAr) dl.messageAr else dl.messageEn
+                                        updatePhase = UpdateDialogPhase.ERROR
+                                    }
                                 }
-                                is OtaApplyResult.Failure -> {
-                                    updateError = applyRes.messageAr
+                            } else {
+                                when (val applyRes = otaManager.downloadAndApplyOta(avail.manifest) { p ->
+                                    updateProgress = p
+                                    updatePhase = p.phase
+                                }) {
+                                    is OtaApplyResult.Success -> {
+                                        updateProgress = UpdateProgress(
+                                            downloadedBytes = applyRes.totalBytes,
+                                            totalBytes = applyRes.totalBytes,
+                                            phase = UpdateDialogPhase.APPLIED,
+                                            phaseAr = "تم تطبيق التحديث بنجاح!",
+                                            phaseEn = "Update applied successfully!"
+                                        )
+                                        updatePhase = UpdateDialogPhase.APPLIED
+                                    }
+                                    is OtaApplyResult.Failure -> {
+                                        updateError = if (activeUiIsAr) applyRes.messageAr else applyRes.messageEn
+                                        updatePhase = UpdateDialogPhase.ERROR
+                                    }
                                 }
                             }
-                            isApplyingUpdate = false
+                        } catch (_: CancellationException) {
+                            updateProgress = UpdateProgress()
+                            updateError = null
+                            updatePhase = UpdateDialogPhase.IDLE
+                        } finally {
+                            downloadJob = null
                         }
                     }
                 },
-                onRetryCheck = triggerManualUpdateCheck,
+                onCancelDownload = {
+                    downloadJob?.cancel()
+                    downloadJob = null
+                    updateProgress = UpdateProgress()
+                    updateError = null
+                    updatePhase = UpdateDialogPhase.IDLE
+                },
+                onInstallReadyApk = {
+                    val file = verifiedApkFile
+                    if (file != null && file.exists()) {
+                        val launched = OtaUpdateManager.launchOfficialApkInstaller(context, file)
+                        if (!launched) {
+                            updateError = if (activeUiIsAr) {
+                                "تعذر فتح مثبت Android الرسمي — تأكد من السماح بتثبيت التطبيقات ثم اضغط تثبيت التحديث."
+                            } else {
+                                "Could not launch Android installer — check install permissions and tap Install Update again."
+                            }
+                            updatePhase = UpdateDialogPhase.ERROR
+                        }
+                    } else {
+                        updatePhase = UpdateDialogPhase.IDLE
+                    }
+                },
                 onDismiss = {
-                    if (!activeMandatoryUpdate && !isApplyingUpdate) {
+                    val busy = updatePhase == UpdateDialogPhase.DOWNLOADING || updatePhase == UpdateDialogPhase.VERIFYING
+                    if (!activeMandatoryUpdate && !busy) {
+                        if (updatePhase == UpdateDialogPhase.IDLE || updatePhase == UpdateDialogPhase.ERROR) {
+                            otaManager.recordDismissedVersion(avail.manifest.versionName)
+                        }
                         showUpdateDialog = false
                     }
                 }
@@ -295,7 +394,7 @@ private fun AuthenticatedGameShell(
     initialProviders: List<String>,
     initialFacebookId: String,
     offlineMode: Boolean,
-    onCheckUpdates: () -> Unit = {},
+    onLanguageActive: (Boolean) -> Unit = {},
     onSignedOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -365,6 +464,7 @@ private fun AuthenticatedGameShell(
     val loadedProfile = (profileState as? UiState.Success)?.data
     val lang = loadedProfile?.languageEnum() ?: AppLanguage.AR
     val isAr = lang == AppLanguage.AR
+    LaunchedEffect(isAr) { onLanguageActive(isAr) }
     val layoutDir = if (isAr) LayoutDirection.Rtl else LayoutDirection.Ltr
     val liveAiContext = remember(loadedProfile, hudState, activeMatch, offlineMode, tutorialState.currentStepIndex, tutorialState.active) {
         AiGuideLiveContext.fromGameState(
@@ -508,7 +608,6 @@ private fun AuthenticatedGameShell(
                                     graphicsTier = controlSettings.graphicsTier,
                                     onClaimDaily = vm::claimDailyReward,
                                     onPlayCurrentStage = { vm.launchStage(p.highestStage.toInt()) },
-                                    onCheckUpdates = onCheckUpdates,
                                     onNavigateTab = { currentTab = it }
                                 )
                                 MainTab.STAGES -> CharacterAndStagesScreen(

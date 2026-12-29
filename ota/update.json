@@ -1,22 +1,24 @@
 {
-  "versionCode": 10,
-  "versionName": "3.0.0",
-  "minSupportedVersionCode": 9,
-  "updateType": "NONE",
+  "versionCode": 11,
+  "versionName": "3.1.0",
+  "minSupportedVersionCode": 10,
+  "updateType": "APK",
   "mandatory": false,
   "releaseDate": "2026-12-29",
-  "description": "Template manifest for GET https://zombie-survival-3d-server.onrender.com/update.json",
+  "description": "Zombie Survival 3D – Official Version 3.1.0 (Automatic GitHub Releases OTA)",
   "changelog": [
-    "Real 0-100% startup loading pipeline with smart caching",
-    "Incremental OTA content updates with SHA-256 verification and rollback",
-    "Fixed Arabic/English text editing, cursor, backspace, and keyboard clearance",
-    "Fixed shop cash refund race condition with monotonic save revisions",
-    "Removed THE LAST DAWN mode cleanly while keeping all 8 chapters / 400 stages"
+    "Fully automatic OTA checking on startup, periodically (30 min), and on reconnect",
+    "Removed all manual update check buttons from Home and Settings",
+    "New survival-themed metallic landscape update dialog with real progress, speed, cancel, and install controls",
+    "Strict stable-release selection with duplicate-prompt suppression and trusted SHA-256 verification",
+    "Preserved incremental OTA resource updates (update.json) with atomic swap and rollback"
   ],
-  "totalSizeBytes": 0,
-  "apkUrl": "https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/latest",
-  "apkSha256": "",
+  "totalSizeBytes": 36560983,
+  "apkAssetName": "ZombieSurvival3D.apk",
+  "apkUrl": "https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/download/3.1.0/ZombieSurvival3D.apk",
+  "apkSha256": "bd8ee21b6951c64a83eaad5542a42a0a322edb61337717f2aafe6501c63bfd95",
+  "releasePageUrl": "https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/tag/3.1.0",
   "minAndroidSdk": 24,
-  "compatibilityNotes": "Native Android API 24+ (com.aistudio.zombiesurvival3d.kqzmpw)",
+  "compatibilityNotes": "Native Android API 24+ (com.aistudio.zombiesurvival3d.kqzmpw). Signed with the exact same certificate SHA-256 e443e9fee41913120c349571ac623856be2faf71c0bb54ecade91f67c6a6c5a6.",
   "files": []
 }

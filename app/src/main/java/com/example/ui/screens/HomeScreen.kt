@@ -87,7 +87,6 @@ fun HomeScreen(
     graphicsTier: GraphicsTier = GraphicsTier.STANDARD,
     onClaimDaily: () -> Unit,
     onPlayCurrentStage: () -> Unit,
-    onCheckUpdates: () -> Unit = {},
     onNavigateTab: (MainTab) -> Unit
 ) {
     val lang = profile.languageEnum()
@@ -170,37 +169,20 @@ fun HomeScreen(
                         color = HazardAmber
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    Button(
+                        onClick = onPlayCurrentStage,
+                        colors = ButtonDefaults.buttonColors(containerColor = EmeraldBio, contentColor = ObsidianNight),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth().height(50.dp).testTag("play_stage_button")
                     ) {
-                        Button(
-                            onClick = onPlayCurrentStage,
-                            colors = ButtonDefaults.buttonColors(containerColor = EmeraldBio, contentColor = ObsidianNight),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(1.4f).height(50.dp).testTag("play_stage_button")
-                        ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = if (isAr) "العب المرحلة $currentStage" else "Play Stage $currentStage",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        }
-                        OutlinedButton(
-                            onClick = onCheckUpdates,
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.weight(0.75f).height(50.dp).testTag("home_check_updates_button")
-                        ) {
-                            Text(
-                                text = if (isAr) "التحديثات" else "Updates",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = SignalCyan,
-                                maxLines = 1
-                            )
-                        }
+                        Icon(Icons.Default.PlayArrow, contentDescription = null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (isAr) "العب المرحلة $currentStage" else "Play Stage $currentStage",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
                     }
                 }
             }

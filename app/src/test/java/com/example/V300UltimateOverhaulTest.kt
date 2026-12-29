@@ -195,8 +195,8 @@ class V300UltimateOverhaulTest {
         assertNotNull("ota/update.json template must exist", manifestFile)
         val parsed = UpdateManifest.parse(manifestFile!!.readText())
         assertNotNull(parsed)
-        assertEquals(10, parsed!!.versionCode)
-        assertEquals("3.0.0", parsed.versionName)
+        assertEquals(11, parsed!!.versionCode)
+        assertEquals("3.1.0", parsed.versionName)
     }
 
     @Test

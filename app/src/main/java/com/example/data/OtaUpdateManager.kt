@@ -5,42 +5,59 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.core.content.FileProvider
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
- * Real dual update engine supporting:
- * 1) Incremental In-Game OTA content updates (HTTPS manifest -> diff -> staging download ->
- *    size + SHA-256 verification -> atomic apply with automatic rollback on failure).
- * 2) Official APK Update detection and user-approved handoff to the Android installer
- *    (zero silent installs, zero dynamic .dex/.jar/.so execution — Google Play policy compliant).
+ * Automatic OTA & APK update engine connected to GitHub Releases:
+ * 1) Strictly treats stable published releases (`/releases/latest`) as official updates by default
+ *    (never auto-promotes drafts or pre-releases unless explicitly opted in).
+ * 2) Prevents duplicate prompts for the same optional version via persisted state.
+ * 3) Respects GitHub API rate limits and battery via automatic check cooldowns.
+ * 4) Supports full incremental OTA content updates (`update.json` -> SHA-256 -> atomic swap -> rollback).
+ * 5) Supports real cancellable APK downloads with trusted-host check, exact size check,
+ *    mandatory trusted SHA-256 verification, ZIP/APK header check, and official Android
+ *    Package Installer handoff (zero silent installs, zero dynamic .dex/.jar/.so execution).
  */
 class OtaUpdateManager(
     private val baseDir: File,
-    private val manifestUrl: String = UpdateConfig.UPDATE_MANIFEST_URL,
+    private val apkCacheDir: File = File(baseDir, "apk_updates"),
+    private val manifestUrl: String? = null,
+    private val githubLatestApiUrl: String = UpdateConfig.GITHUB_LATEST_RELEASE_API_URL,
+    private val githubReleasesListApiUrl: String = UpdateConfig.GITHUB_RELEASES_LIST_API_URL,
     private val currentVersionCode: Int,
     private val currentVersionName: String,
     private val androidSdkInt: Int = Build.VERSION.SDK_INT,
     private val allowInsecureForTests: Boolean = false,
+    private val requireTrustedSha256: Boolean = true,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(25, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 ) {
     private val contentDir = File(baseDir, "content")
     private val stagingDir = File(baseDir, "staging")
     private val backupDir = File(baseDir, "backup")
     private val stateFile = File(baseDir, "installed_ota_state.json")
+    private val lastCheckFile = File(baseDir, "last_release_check.json")
+    private val prefsFile = File(baseDir, "ota_prompt_state.json")
 
     constructor(context: Context, versionCode: Int, versionName: String) : this(
         baseDir = File(context.applicationContext.filesDir, "ota"),
+        apkCacheDir = File(context.applicationContext.cacheDir, "updates"),
         currentVersionCode = versionCode,
         currentVersionName = versionName
     )
@@ -51,11 +68,20 @@ class OtaUpdateManager(
         return allowInsecureForTests && trimmed.startsWith("http://127.0.0.1")
     }
 
-    /** Rejects absolute paths, parent traversal (`..`), and symlinks escaping [rootDir]. */
+    private fun isTrustedApkUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (allowInsecureForTests && trimmed.lowercase().startsWith("http://127.0.0.1")) return true
+        if (!trimmed.lowercase().startsWith("https://")) return false
+        val host = runCatching { java.net.URI(trimmed).host?.lowercase() }.getOrNull() ?: return false
+        return UpdateConfig.TRUSTED_GITHUB_HOSTS.any { trusted ->
+            host == trusted || host.endsWith(".$trusted")
+        }
+    }
+
+    /** Rejects absolute paths, parent traversal (`..`), and executable extensions escaping [rootDir]. */
     internal fun safeResolve(rootDir: File, relativeName: String): File? {
         if (relativeName.isBlank() || relativeName.startsWith("/") || relativeName.startsWith("\\")) return null
         if (relativeName.contains("..")) return null
-        // Disallow executable code extensions (Google Play Dynamic Code Loading policy)
         val lower = relativeName.lowercase()
         if (lower.endsWith(".dex") || lower.endsWith(".jar") || lower.endsWith(".so") || lower.endsWith(".apk")) {
             return null
@@ -74,6 +100,66 @@ class OtaUpdateManager(
                 hashes.keys().forEach { k -> put(k, hashes.optString(k, "").lowercase()) }
             }
         }.getOrDefault(emptyMap())
+    }
+
+    fun loadLastCheckTimestamp(): Long {
+        if (!lastCheckFile.exists()) return 0L
+        return runCatching {
+            JSONObject(lastCheckFile.readText()).optLong("checkedAt", 0L)
+        }.getOrDefault(0L)
+    }
+
+    fun shouldRunAutoCheck(
+        nowMs: Long = System.currentTimeMillis(),
+        minIntervalMs: Long = UpdateConfig.AUTO_CHECK_INTERVAL_MS
+    ): Boolean {
+        val last = loadLastCheckTimestamp()
+        if (last <= 0L) return true
+        return (nowMs - last) >= minIntervalMs
+    }
+
+    fun getDismissedVersionTag(): String {
+        if (!prefsFile.exists()) return ""
+        return runCatching {
+            JSONObject(prefsFile.readText()).optString("dismissedVersion", "").trim()
+        }.getOrDefault("")
+    }
+
+    fun recordDismissedVersion(versionName: String) {
+        val cleaned = versionName.trim()
+        if (cleaned.isBlank()) return
+        runCatching {
+            baseDir.mkdirs()
+            val obj = JSONObject().apply {
+                put("dismissedVersion", cleaned)
+                put("dismissedAt", System.currentTimeMillis())
+            }
+            val tmp = File(baseDir, "ota_prompt_state.json.tmp")
+            tmp.writeText(obj.toString())
+            tmp.renameTo(prefsFile)
+        }
+    }
+
+    /** Prevents nagging the user repeatedly for the same optional version. */
+    fun shouldPromptForUpdate(available: UpdateCheckResult.Available): Boolean {
+        if (available.isMandatoryEffective) return true
+        val dismissed = getDismissedVersionTag()
+        if (dismissed.isBlank()) return true
+        return !dismissed.equals(available.manifest.versionName.trim(), ignoreCase = true)
+    }
+
+    private fun saveLastCheckMeta(tagName: String, source: ReleaseSource) {
+        runCatching {
+            baseDir.mkdirs()
+            val obj = JSONObject().apply {
+                put("checkedAt", System.currentTimeMillis())
+                put("latestTag", tagName)
+                put("source", source.name)
+            }
+            val tmp = File(baseDir, "last_release_check.json.tmp")
+            tmp.writeText(obj.toString())
+            tmp.renameTo(lastCheckFile)
+        }
     }
 
     private fun saveInstalledHashes(versionCode: Int, versionName: String, hashes: Map<String, String>) {
@@ -103,11 +189,30 @@ class OtaUpdateManager(
         }
     }
 
+    private fun isRemoteNewer(manifest: UpdateManifest): Boolean {
+        if (manifest.versionCode > currentVersionCode) return true
+        if (manifest.source == ReleaseSource.GITHUB_RELEASES && manifest.versionCode == currentVersionCode) {
+            val remoteVer = ReleaseVersion.parse(manifest.versionName)
+            val localVer = ReleaseVersion.parse(currentVersionName)
+            if (remoteVer != null && localVer != null) {
+                return remoteVer > localVer
+            }
+        }
+        return false
+    }
+
     fun evaluateManifest(manifest: UpdateManifest): UpdateCheckResult {
         val mandatoryByMin = currentVersionCode < manifest.minSupportedVersionCode
         val effectiveMandatory = manifest.mandatory || mandatoryByMin
-        if (manifest.updateType == UpdateType.NONE || manifest.versionCode <= currentVersionCode) {
-            return UpdateCheckResult.UpToDate(currentVersionName)
+        val releasePage = manifest.releasePageUrl.ifBlank { UpdateConfig.GITHUB_RELEASES_PAGE_URL }
+
+        if (manifest.updateType == UpdateType.NONE || !isRemoteNewer(manifest)) {
+            return UpdateCheckResult.UpToDate(
+                currentVersionName = currentVersionName,
+                latestReleaseTag = manifest.versionName,
+                releasePageUrl = releasePage,
+                source = manifest.source
+            )
         }
         if (manifest.updateType == UpdateType.APK) {
             if (androidSdkInt < manifest.minAndroidSdk) {
@@ -116,8 +221,19 @@ class OtaUpdateManager(
                     detail = "Incompatible Android SDK (requires API ${manifest.minAndroidSdk}+)"
                 )
             }
-            if (!isAllowedUrl(manifest.apkUrl)) {
-                return UpdateCheckResult.NetworkError("Invalid or non-HTTPS APK update URL")
+            val urlAllowed = if (manifest.source == ReleaseSource.GITHUB_RELEASES) {
+                isTrustedApkUrl(manifest.apkUrl)
+            } else {
+                isAllowedUrl(manifest.apkUrl)
+            }
+            if (!urlAllowed) {
+                return UpdateCheckResult.NetworkError("Invalid or untrusted HTTPS APK update URL")
+            }
+            if (requireTrustedSha256 && manifest.apkSha256.length != 64) {
+                return UpdateCheckResult.ServerUnavailable(
+                    httpCode = 422,
+                    detail = "Missing trusted SHA-256 digest in release metadata"
+                )
             }
             return UpdateCheckResult.Available(
                 manifest = manifest,
@@ -130,7 +246,12 @@ class OtaUpdateManager(
         val installed = loadInstalledHashes()
         val pending = computePendingFiles(manifest, installed)
         if (pending.isEmpty()) {
-            return UpdateCheckResult.UpToDate(currentVersionName)
+            return UpdateCheckResult.UpToDate(
+                currentVersionName = currentVersionName,
+                latestReleaseTag = manifest.versionName,
+                releasePageUrl = releasePage,
+                source = manifest.source
+            )
         }
         return UpdateCheckResult.Available(
             manifest = manifest,
@@ -140,49 +261,363 @@ class OtaUpdateManager(
         )
     }
 
-    suspend fun checkForUpdates(): UpdateCheckResult = withContext(Dispatchers.IO) {
-        if (!isAllowedUrl(manifestUrl)) {
-            return@withContext UpdateCheckResult.NetworkError("Insecure manifest URL blocked")
+    /**
+     * Checks for updates automatically via direct manifest URL (when configured) or
+     * GitHub Releases API. Strictly checks **stable** releases (`/releases/latest`)
+     * unless [includePrereleases] is explicitly enabled.
+     */
+    suspend fun checkForUpdates(includePrereleases: Boolean = false): UpdateCheckResult = withContext(Dispatchers.IO) {
+        if (!manifestUrl.isNullOrBlank()) {
+            return@withContext checkDirectManifestUrl(manifestUrl, ReleaseSource.SERVER_MANIFEST)
         }
-        try {
+        checkGitHubReleases(includePrereleases)
+    }
+
+    private fun checkDirectManifestUrl(
+        url: String,
+        source: ReleaseSource,
+        releasePageUrlFallback: String = ""
+    ): UpdateCheckResult {
+        if (!isAllowedUrl(url)) {
+            return UpdateCheckResult.NetworkError("Insecure manifest URL blocked")
+        }
+        return try {
             val req = Request.Builder()
-                .url(manifestUrl)
+                .url(url)
                 .header("Accept", "application/json")
+                .header("User-Agent", "ZombieSurvival3D/$currentVersionName (Android)")
                 .header("X-Client-Version-Code", currentVersionCode.toString())
                 .build()
             httpClient.newCall(req).execute().use { res ->
                 if (res.code == 404 || res.code == 503 || res.code == 502 || res.code == 500) {
-                    return@withContext UpdateCheckResult.ServerUnavailable(
+                    return UpdateCheckResult.ServerUnavailable(
                         httpCode = res.code,
                         detail = if (res.code == 404) {
-                            "Manifest endpoint not deployed on server yet (HTTP 404)"
+                            "Manifest endpoint not deployed yet (HTTP 404)"
                         } else {
                             "Update server temporarily unavailable (HTTP ${res.code})"
                         }
                     )
                 }
                 if (!res.isSuccessful) {
-                    return@withContext UpdateCheckResult.ServerUnavailable(
+                    return UpdateCheckResult.ServerUnavailable(
                         httpCode = res.code,
                         detail = "HTTP ${res.code}"
                     )
                 }
                 val body = res.body?.string().orEmpty()
-                val manifest = UpdateManifest.parse(body)
-                    ?: return@withContext UpdateCheckResult.ServerUnavailable(
+                val manifest = UpdateManifest.parse(body, defaultSource = source, releasePageUrlFallback = releasePageUrlFallback)
+                    ?: return UpdateCheckResult.ServerUnavailable(
                         httpCode = res.code,
                         detail = "Malformed update manifest JSON"
                     )
+                saveLastCheckMeta(manifest.versionName, source)
                 evaluateManifest(manifest)
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             UpdateCheckResult.NetworkError(e.localizedMessage ?: "Connection failed")
         }
     }
 
+    private fun fetchGitHubReleaseFromApi(includePrereleases: Boolean): Pair<ParsedGitHubRelease?, UpdateCheckResult?> {
+        if (!isAllowedUrl(githubLatestApiUrl) || !isAllowedUrl(githubReleasesListApiUrl)) {
+            return null to UpdateCheckResult.NetworkError("Insecure GitHub API URL blocked")
+        }
+        return try {
+            val latestReq = Request.Builder()
+                .url(githubLatestApiUrl)
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28")
+                .header("User-Agent", "ZombieSurvival3D/$currentVersionName (Android)")
+                .build()
+            httpClient.newCall(latestReq).execute().use { res ->
+                when {
+                    res.isSuccessful -> {
+                        val raw = res.body?.string().orEmpty()
+                        val parsed = runCatching {
+                            UpdateManifest.parseGitHubReleaseObject(JSONObject(raw))
+                        }.getOrNull()
+                        if (parsed == null || parsed.isDraft || (!includePrereleases && parsed.isPrerelease)) {
+                            saveLastCheckMeta(currentVersionName, ReleaseSource.GITHUB_RELEASES)
+                            null to UpdateCheckResult.UpToDate(
+                                currentVersionName = currentVersionName,
+                                source = ReleaseSource.GITHUB_RELEASES
+                            )
+                        } else {
+                            parsed to null
+                        }
+                    }
+                    res.code == 404 && !includePrereleases -> {
+                        // No stable release published yet (only pre-releases exist) -> silent UpToDate
+                        saveLastCheckMeta(currentVersionName, ReleaseSource.GITHUB_RELEASES)
+                        null to UpdateCheckResult.UpToDate(
+                            currentVersionName = currentVersionName,
+                            releasePageUrl = UpdateConfig.GITHUB_RELEASES_PAGE_URL,
+                            source = ReleaseSource.GITHUB_RELEASES
+                        )
+                    }
+                    res.code == 404 && includePrereleases -> {
+                        val listReq = Request.Builder()
+                            .url(githubReleasesListApiUrl)
+                            .header("Accept", "application/vnd.github+json")
+                            .header("X-GitHub-Api-Version", "2022-11-28")
+                            .header("User-Agent", "ZombieSurvival3D/$currentVersionName (Android)")
+                            .build()
+                        httpClient.newCall(listReq).execute().use { listRes ->
+                            when {
+                                listRes.isSuccessful -> {
+                                    val arrBody = listRes.body?.string().orEmpty()
+                                    val selected = UpdateManifest.selectLatestGitHubReleaseFromArray(
+                                        rawArrayJson = arrBody,
+                                        includePrereleases = true
+                                    )
+                                    if (selected == null) {
+                                        null to UpdateCheckResult.UpToDate(
+                                            currentVersionName = currentVersionName,
+                                            source = ReleaseSource.GITHUB_RELEASES
+                                        )
+                                    } else {
+                                        selected to null
+                                    }
+                                }
+                                listRes.code == 403 || listRes.code == 429 -> {
+                                    null to UpdateCheckResult.ServerUnavailable(
+                                        httpCode = listRes.code,
+                                        detail = "GitHub API rate limit reached (HTTP ${listRes.code})"
+                                    )
+                                }
+                                else -> {
+                                    null to UpdateCheckResult.ServerUnavailable(
+                                        httpCode = listRes.code,
+                                        detail = "GitHub Releases unavailable (HTTP ${listRes.code})"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    res.code == 403 || res.code == 429 -> {
+                        null to UpdateCheckResult.ServerUnavailable(
+                            httpCode = res.code,
+                            detail = "GitHub API rate limit reached (HTTP ${res.code})"
+                        )
+                    }
+                    else -> {
+                        null to UpdateCheckResult.ServerUnavailable(
+                            httpCode = res.code,
+                            detail = "GitHub Releases unavailable (HTTP ${res.code})"
+                        )
+                    }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null to UpdateCheckResult.NetworkError(e.localizedMessage ?: "GitHub connection failed")
+        }
+    }
+
+    private fun checkGitHubReleases(includePrereleases: Boolean): UpdateCheckResult {
+        val (release, earlyResult) = fetchGitHubReleaseFromApi(includePrereleases)
+        if (earlyResult != null || release == null) {
+            return earlyResult ?: UpdateCheckResult.UpToDate(currentVersionName)
+        }
+
+        // If the GitHub release attaches `update.json`, prefer it for incremental OTA metadata
+        if (release.manifestAssetUrl.isNotBlank() && isAllowedUrl(release.manifestAssetUrl)) {
+            val otaResult = checkDirectManifestUrl(
+                url = release.manifestAssetUrl,
+                source = ReleaseSource.GITHUB_OTA_MANIFEST,
+                releasePageUrlFallback = release.htmlUrl
+            )
+            if (otaResult is UpdateCheckResult.Available || otaResult is UpdateCheckResult.UpToDate) {
+                return otaResult
+            }
+        }
+
+        val manifest = UpdateManifest.fromGitHubRelease(release, currentVersionCode)
+        saveLastCheckMeta(release.tagName, ReleaseSource.GITHUB_RELEASES)
+        return evaluateManifest(manifest)
+    }
+
+    /**
+     * Downloads an official APK update (`ZombieSurvival3D.apk`) from GitHub Releases into cache,
+     * supporting instant cooperative cancellation, exact byte size validation, trusted SHA-256
+     * verification, and APK/ZIP structure validation.
+     */
+    suspend fun downloadApkForInstall(
+        manifest: UpdateManifest,
+        onProgress: (UpdateProgress) -> Unit = {}
+    ): ApkDownloadResult = withContext(Dispatchers.IO) {
+        val url = manifest.apkUrl.trim()
+        if (!isTrustedApkUrl(url)) {
+            return@withContext ApkDownloadResult.Failure(
+                reasonCode = "UNTRUSTED_APK_URL",
+                messageAr = "تم رفض رابط APK لأنه ليس من مصدر GitHub Releases الموثوق عبر HTTPS.",
+                messageEn = "APK download blocked: URL is not a trusted HTTPS GitHub Releases link."
+            )
+        }
+        if (requireTrustedSha256 && manifest.apkSha256.length != 64) {
+            return@withContext ApkDownloadResult.Failure(
+                reasonCode = "MISSING_SHA256",
+                messageAr = "لا توجد بصمة SHA-256 موثوقة منشورة في بيانات الإصدار — تم إيقاف التنزيل لحمايتك.",
+                messageEn = "Missing trusted SHA-256 digest in release metadata — download blocked safely."
+            )
+        }
+
+        val rawName = manifest.apkAssetName.trim().ifBlank { UpdateConfig.TARGET_APK_ASSET_NAME }
+        val safeFileName = rawName.substringAfterLast('/').substringAfterLast('\\')
+            .takeIf { it.lowercase().endsWith(".apk") && !it.contains("..") }
+            ?: UpdateConfig.TARGET_APK_ASSET_NAME
+
+        apkCacheDir.mkdirs()
+        val finalFile = File(apkCacheDir, safeFileName)
+        val partFile = File(apkCacheDir, "$safeFileName.part")
+        if (partFile.exists()) partFile.delete()
+
+        // Reuse already-verified cached APK if size, SHA-256, and ZIP header match exactly
+        if (finalFile.exists() && manifest.apkSha256.length == 64 &&
+            (manifest.totalSizeBytes <= 0L || finalFile.length() == manifest.totalSizeBytes) &&
+            computeSha256(finalFile).equals(manifest.apkSha256, ignoreCase = true) &&
+            hasZipMagicBytes(finalFile)
+        ) {
+            onProgress(
+                UpdateProgress(
+                    downloadedBytes = finalFile.length(),
+                    totalBytes = finalFile.length(),
+                    currentFileName = safeFileName,
+                    phase = UpdateDialogPhase.READY_TO_INSTALL,
+                    phaseAr = "التحديث جاهز للتثبيت!",
+                    phaseEn = "Update ready to install!"
+                )
+            )
+            return@withContext ApkDownloadResult.Success(finalFile, manifest.apkSha256, finalFile.length())
+        }
+
+        val startedMs = System.currentTimeMillis()
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/octet-stream")
+            .header("User-Agent", "ZombieSurvival3D/$currentVersionName (Android)")
+            .build()
+        val call = httpClient.newCall(req)
+
+        try {
+            call.execute().use { res ->
+                if (!res.isSuccessful) {
+                    return@withContext ApkDownloadResult.Failure(
+                        reasonCode = "HTTP_${res.code}",
+                        messageAr = "فشل تنزيل ملف التحديث APK (HTTP ${res.code}).",
+                        messageEn = "Failed downloading APK update (HTTP ${res.code})."
+                    )
+                }
+                val contentLength = res.body?.contentLength()?.takeIf { it > 0L } ?: 0L
+                val totalExpected = if (manifest.totalSizeBytes > 0L) manifest.totalSizeBytes else contentLength
+                val stream = res.body?.byteStream() ?: throw IllegalStateException("Empty APK response body")
+
+                var downloaded = 0L
+                FileOutputStream(partFile).use { out ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val read = stream.read(buf)
+                        if (read <= 0) break
+                        out.write(buf, 0, read)
+                        downloaded += read
+                        val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000.0).coerceAtLeast(0.05)
+                        val speed = (downloaded / elapsedSec).toLong()
+                        val remaining = (totalExpected - downloaded).coerceAtLeast(0L)
+                        val eta = if (speed > 0 && totalExpected > 0L) remaining / speed else null
+                        onProgress(
+                            UpdateProgress(
+                                downloadedBytes = downloaded,
+                                totalBytes = if (totalExpected > 0L) totalExpected else downloaded,
+                                speedBytesPerSec = speed,
+                                etaSeconds = eta,
+                                currentFileName = safeFileName,
+                                phase = UpdateDialogPhase.DOWNLOADING,
+                                phaseAr = "جارٍ تنزيل التحديث...",
+                                phaseEn = "Downloading update..."
+                            )
+                        )
+                    }
+                }
+
+                if (manifest.totalSizeBytes > 0L && downloaded != manifest.totalSizeBytes) {
+                    partFile.delete()
+                    return@withContext ApkDownloadResult.Failure(
+                        reasonCode = "SIZE_MISMATCH",
+                        messageAr = "حجم ملف APK غير مطابق (${formatBytes(downloaded)} / ${formatBytes(manifest.totalSizeBytes)}) — تم إلغاء التحديث لحمايتك.",
+                        messageEn = "APK size mismatch (${formatBytes(downloaded)} / ${formatBytes(manifest.totalSizeBytes)}) — aborted safely."
+                    )
+                }
+
+                onProgress(
+                    UpdateProgress(
+                        downloadedBytes = downloaded,
+                        totalBytes = downloaded,
+                        currentFileName = safeFileName,
+                        phase = UpdateDialogPhase.VERIFYING,
+                        phaseAr = "جارٍ التحقق من سلامة الملف (SHA-256)...",
+                        phaseEn = "Verifying file integrity (SHA-256)..."
+                    )
+                )
+
+                if (!hasZipMagicBytes(partFile)) {
+                    partFile.delete()
+                    return@withContext ApkDownloadResult.Failure(
+                        reasonCode = "INVALID_APK_HEADER",
+                        messageAr = "الملف الذي تم تنزيله ليس حزمة Android APK صالحة.",
+                        messageEn = "Downloaded file is not a valid Android APK archive."
+                    )
+                }
+
+                val actualSha = computeSha256(partFile)
+                if (manifest.apkSha256.length == 64 && !actualSha.equals(manifest.apkSha256, ignoreCase = true)) {
+                    partFile.delete()
+                    return@withContext ApkDownloadResult.Failure(
+                        reasonCode = "SHA256_MISMATCH",
+                        messageAr = "بصمة SHA-256 لملف APK غير مطابقة — تم رفض الملف التالف أو المعدل.",
+                        messageEn = "APK SHA-256 mismatch — corrupted or tampered file rejected."
+                    )
+                }
+
+                if (finalFile.exists()) finalFile.delete()
+                if (!partFile.renameTo(finalFile)) {
+                    partFile.copyTo(finalFile, overwrite = true)
+                    partFile.delete()
+                }
+                onProgress(
+                    UpdateProgress(
+                        downloadedBytes = downloaded,
+                        totalBytes = downloaded,
+                        currentFileName = safeFileName,
+                        phase = UpdateDialogPhase.READY_TO_INSTALL,
+                        phaseAr = "التحديث جاهز للتثبيت!",
+                        phaseEn = "Update ready to install!"
+                    )
+                )
+                ApkDownloadResult.Success(finalFile, actualSha, downloaded)
+            }
+        } catch (ce: CancellationException) {
+            call.cancel()
+            partFile.delete()
+            throw ce
+        } catch (e: Exception) {
+            partFile.delete()
+            ApkDownloadResult.Failure(
+                reasonCode = "DOWNLOAD_INTERRUPTED",
+                messageAr = "انقطع تنزيل ملف APK: ${e.localizedMessage ?: "خطأ شبكة"}",
+                messageEn = "APK download interrupted: ${e.localizedMessage ?: "Network error"}"
+            )
+        }
+    }
+
     /**
      * Downloads only pending OTA files into staging, verifies exact size + SHA-256,
-     * backs up overwritten files, applies atomically, and rolls back automatically on any failure.
+     * supports cooperative cancellation, backs up overwritten files, applies atomically,
+     * and rolls back automatically on any I/O failure.
      */
     suspend fun downloadAndApplyOta(
         manifest: UpdateManifest,
@@ -197,7 +632,6 @@ class OtaUpdateManager(
         var totalDownloaded = 0L
         val startedMs = System.currentTimeMillis()
 
-        // Validate all entries BEFORE touching disk
         for (entry in pending) {
             if (!isAllowedUrl(entry.url)) {
                 return@withContext OtaApplyResult.Failure(
@@ -221,13 +655,16 @@ class OtaUpdateManager(
         stagingDir.mkdirs()
         contentDir.mkdirs()
 
-        // 1) Download each pending file into staging & report real byte progress
         try {
             for (entry in pending) {
+                currentCoroutineContext().ensureActive()
                 val stagedFile = safeResolve(stagingDir, entry.name)!!
                 stagedFile.parentFile?.mkdirs()
 
-                val req = Request.Builder().url(entry.url).build()
+                val req = Request.Builder()
+                    .url(entry.url)
+                    .header("User-Agent", "ZombieSurvival3D/$currentVersionName (Android)")
+                    .build()
                 httpClient.newCall(req).execute().use { res ->
                     if (!res.isSuccessful) {
                         stagingDir.deleteRecursively()
@@ -244,6 +681,7 @@ class OtaUpdateManager(
                         val buf = ByteArray(16 * 1024)
                         var fileBytes = 0L
                         while (true) {
+                            currentCoroutineContext().ensureActive()
                             val read = stream.read(buf)
                             if (read <= 0) break
                             out.write(buf, 0, read)
@@ -260,6 +698,7 @@ class OtaUpdateManager(
                                     speedBytesPerSec = speed,
                                     etaSeconds = eta,
                                     currentFileName = entry.name,
+                                    phase = UpdateDialogPhase.DOWNLOADING,
                                     phaseAr = "جارٍ تنزيل ${entry.name}...",
                                     phaseEn = "Downloading ${entry.name}..."
                                 )
@@ -277,12 +716,12 @@ class OtaUpdateManager(
                     }
                 }
 
-                // 2) Verify SHA-256 integrity immediately
                 onProgress(
                     UpdateProgress(
                         downloadedBytes = totalDownloaded,
                         totalBytes = totalBytes,
                         currentFileName = entry.name,
+                        phase = UpdateDialogPhase.VERIFYING,
                         phaseAr = "جارٍ التحقق من سلامة ${entry.name} (SHA-256)...",
                         phaseEn = "Verifying ${entry.name} (SHA-256)..."
                     )
@@ -298,6 +737,9 @@ class OtaUpdateManager(
                     )
                 }
             }
+        } catch (ce: CancellationException) {
+            stagingDir.deleteRecursively()
+            throw ce
         } catch (e: Exception) {
             stagingDir.deleteRecursively()
             return@withContext OtaApplyResult.Failure(
@@ -308,7 +750,7 @@ class OtaUpdateManager(
             )
         }
 
-        // 3) Atomic apply with backup + full rollback on any I/O failure
+        // Atomic apply with backup + full rollback on any I/O failure
         backupDir.deleteRecursively()
         backupDir.mkdirs()
         val appliedEntries = mutableListOf<OtaFileEntry>()
@@ -320,6 +762,7 @@ class OtaUpdateManager(
                         downloadedBytes = totalBytes,
                         totalBytes = totalBytes,
                         currentFileName = entry.name,
+                        phase = UpdateDialogPhase.VERIFYING,
                         phaseAr = "جارٍ تطبيق التحديث بأمان...",
                         phaseEn = "Applying update safely..."
                     )
@@ -342,7 +785,6 @@ class OtaUpdateManager(
             backupDir.deleteRecursively()
             OtaApplyResult.Success(appliedCount = appliedEntries.size, totalBytes = totalBytes)
         } catch (e: Exception) {
-            // Rollback every file touched before the error
             var rolledBack = true
             for (entry in appliedEntries) {
                 runCatching {
@@ -366,7 +808,6 @@ class OtaUpdateManager(
         }
     }
 
-    /** Returns true if a local OTA content file exists and matches its recorded hash. */
     fun resolveContentFile(relativeName: String): File? {
         val f = safeResolve(contentDir, relativeName) ?: return null
         return f.takeIf { it.exists() }
@@ -386,16 +827,24 @@ class OtaUpdateManager(
             return md.digest().joinToString("") { "%02x".format(it) }
         }
 
+        internal fun hasZipMagicBytes(file: File): Boolean {
+            if (!file.exists() || file.length() < 4L) return false
+            val header = ByteArray(4)
+            return runCatching {
+                FileInputStream(file).use { it.read(header) == 4 } &&
+                    header[0] == 0x50.toByte() &&
+                    header[1] == 0x4B.toByte() &&
+                    header[2] == 0x03.toByte() &&
+                    header[3] == 0x04.toByte()
+            }.getOrDefault(false)
+        }
+
         fun formatBytes(bytes: Long): String = when {
             bytes < 1024L -> "$bytes B"
             bytes < 1024L * 1024L -> "%.1f KB".format(bytes / 1024.0)
             else -> "%.2f MB".format(bytes / (1024.0 * 1024.0))
         }
 
-        /**
-         * Opens the official HTTPS APK link or hands a downloaded APK to the official Android
-         * Package Installer with explicit user consent (never attempts silent install).
-         */
         fun launchOfficialApkUpdate(context: Context, apkUrl: String): Boolean {
             if (!apkUrl.trim().lowercase().startsWith("https://")) return false
             return runCatching {
@@ -407,6 +856,10 @@ class OtaUpdateManager(
             }.getOrDefault(false)
         }
 
+        /**
+         * Hands a verified downloaded APK to the official Android Package Installer with explicit
+         * user approval (never attempts silent install).
+         */
         fun launchOfficialApkInstaller(context: Context, localApkFile: File): Boolean {
             if (!localApkFile.exists() || !localApkFile.name.lowercase().endsWith(".apk")) return false
             return runCatching {
