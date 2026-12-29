@@ -41,6 +41,8 @@ class OtaUpdateManager(
     private val androidSdkInt: Int = Build.VERSION.SDK_INT,
     private val allowInsecureForTests: Boolean = false,
     private val requireTrustedSha256: Boolean = true,
+    private val expectedPackageName: String = "",
+    private val apkArchiveVerifier: ApkArchiveVerifier? = null,
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(45, TimeUnit.SECONDS)
@@ -54,12 +56,16 @@ class OtaUpdateManager(
     private val stateFile = File(baseDir, "installed_ota_state.json")
     private val lastCheckFile = File(baseDir, "last_release_check.json")
     private val prefsFile = File(baseDir, "ota_prompt_state.json")
+    @Volatile
+    private var lastCheckFailedOffline: Boolean = false
 
     constructor(context: Context, versionCode: Int, versionName: String) : this(
         baseDir = File(context.applicationContext.filesDir, "ota"),
         apkCacheDir = File(context.applicationContext.cacheDir, "updates"),
         currentVersionCode = versionCode,
-        currentVersionName = versionName
+        currentVersionName = versionName,
+        expectedPackageName = context.applicationContext.packageName,
+        apkArchiveVerifier = AndroidApkArchiveVerifier(context.applicationContext)
     )
 
     private fun isAllowedUrl(url: String): Boolean {
@@ -113,10 +119,13 @@ class OtaUpdateManager(
         nowMs: Long = System.currentTimeMillis(),
         minIntervalMs: Long = UpdateConfig.AUTO_CHECK_INTERVAL_MS
     ): Boolean {
+        if (lastCheckFailedOffline) return true
         val last = loadLastCheckTimestamp()
         if (last <= 0L) return true
         return (nowMs - last) >= minIntervalMs
     }
+
+    fun wasLastCheckOffline(): Boolean = lastCheckFailedOffline
 
     fun getDismissedVersionTag(): String {
         if (!prefsFile.exists()) return ""
@@ -267,10 +276,13 @@ class OtaUpdateManager(
      * unless [includePrereleases] is explicitly enabled.
      */
     suspend fun checkForUpdates(includePrereleases: Boolean = false): UpdateCheckResult = withContext(Dispatchers.IO) {
-        if (!manifestUrl.isNullOrBlank()) {
-            return@withContext checkDirectManifestUrl(manifestUrl, ReleaseSource.SERVER_MANIFEST)
+        val result = if (!manifestUrl.isNullOrBlank()) {
+            checkDirectManifestUrl(manifestUrl, ReleaseSource.SERVER_MANIFEST)
+        } else {
+            checkGitHubReleases(includePrereleases)
         }
-        checkGitHubReleases(includePrereleases)
+        lastCheckFailedOffline = result is UpdateCheckResult.NetworkError
+        result
     }
 
     private fun checkDirectManifestUrl(
@@ -442,9 +454,12 @@ class OtaUpdateManager(
     }
 
     /**
-     * Downloads an official APK update (`ZombieSurvival3D.apk`) from GitHub Releases into cache,
-     * supporting instant cooperative cancellation, exact byte size validation, trusted SHA-256
-     * verification, and APK/ZIP structure validation.
+     * Downloads an official APK update (`ZombieSurvival3D.apk`) from GitHub Releases into cache.
+     * Supports:
+     * - HTTP `Range` resume when retrying after a network interruption (`.part` preserved on disconnect)
+     * - Instant cooperative cancellation (`.part` deleted on user cancel)
+     * - Exact byte size validation, ZIP/APK header check, mandatory trusted SHA-256 verification
+     * - Full Android archive verification: `applicationId`, newer `versionCode`, matching signing cert
      */
     suspend fun downloadApkForInstall(
         manifest: UpdateManifest,
@@ -474,14 +489,28 @@ class OtaUpdateManager(
         apkCacheDir.mkdirs()
         val finalFile = File(apkCacheDir, safeFileName)
         val partFile = File(apkCacheDir, "$safeFileName.part")
-        if (partFile.exists()) partFile.delete()
 
-        // Reuse already-verified cached APK if size, SHA-256, and ZIP header match exactly
+        // Reuse already-verified cached APK only if size, SHA-256, header, AND archive/signer all pass
         if (finalFile.exists() && manifest.apkSha256.length == 64 &&
             (manifest.totalSizeBytes <= 0L || finalFile.length() == manifest.totalSizeBytes) &&
             computeSha256(finalFile).equals(manifest.apkSha256, ignoreCase = true) &&
             hasZipMagicBytes(finalFile)
         ) {
+            val archiveCheck = apkArchiveVerifier?.verify(
+                apkFile = finalFile,
+                expectedPackageName = expectedPackageName,
+                currentVersionCode = currentVersionCode.toLong(),
+                currentVersionName = currentVersionName,
+                remoteVersionName = manifest.versionName
+            )
+            if (archiveCheck is ApkArchiveVerificationResult.Invalid) {
+                finalFile.delete()
+                return@withContext ApkDownloadResult.Failure(
+                    reasonCode = archiveCheck.reasonCode,
+                    messageAr = archiveCheck.messageAr,
+                    messageEn = archiveCheck.messageEn
+                )
+            }
             onProgress(
                 UpdateProgress(
                     downloadedBytes = finalFile.length(),
@@ -495,123 +524,206 @@ class OtaUpdateManager(
             return@withContext ApkDownloadResult.Success(finalFile, manifest.apkSha256, finalFile.length())
         }
 
-        val startedMs = System.currentTimeMillis()
-        val req = Request.Builder()
-            .url(url)
-            .header("Accept", "application/octet-stream")
-            .header("User-Agent", "ZombieSurvival3D/$currentVersionName (Android)")
-            .build()
-        val call = httpClient.newCall(req)
+        // Check existing partial download for safe HTTP Range resume
+        if (partFile.exists() && manifest.totalSizeBytes > 0L && partFile.length() > manifest.totalSizeBytes) {
+            partFile.delete()
+        }
+        var existingBytes = if (partFile.exists()) partFile.length().coerceAtLeast(0L) else 0L
+        var retriedFreshAfter416 = false
 
-        try {
-            call.execute().use { res ->
-                if (!res.isSuccessful) {
-                    return@withContext ApkDownloadResult.Failure(
-                        reasonCode = "HTTP_${res.code}",
-                        messageAr = "فشل تنزيل ملف التحديث APK (HTTP ${res.code}).",
-                        messageEn = "Failed downloading APK update (HTTP ${res.code})."
-                    )
-                }
-                val contentLength = res.body?.contentLength()?.takeIf { it > 0L } ?: 0L
-                val totalExpected = if (manifest.totalSizeBytes > 0L) manifest.totalSizeBytes else contentLength
-                val stream = res.body?.byteStream() ?: throw IllegalStateException("Empty APK response body")
+        for (attempt in 0..1) {
+            currentCoroutineContext().ensureActive()
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .header("Accept", "application/octet-stream")
+                .header("User-Agent", "ZombieSurvival3D/$currentVersionName (Android)")
+            if (existingBytes > 0L && (manifest.totalSizeBytes <= 0L || existingBytes < manifest.totalSizeBytes)) {
+                reqBuilder.header("Range", "bytes=$existingBytes-")
+            }
+            val call = httpClient.newCall(reqBuilder.build())
+            val sessionStartedMs = System.currentTimeMillis()
+            var sessionBytes = 0L
 
-                var downloaded = 0L
-                FileOutputStream(partFile).use { out ->
-                    val buf = ByteArray(32 * 1024)
-                    while (true) {
-                        currentCoroutineContext().ensureActive()
-                        val read = stream.read(buf)
-                        if (read <= 0) break
-                        out.write(buf, 0, read)
-                        downloaded += read
-                        val elapsedSec = ((System.currentTimeMillis() - startedMs) / 1000.0).coerceAtLeast(0.05)
-                        val speed = (downloaded / elapsedSec).toLong()
-                        val remaining = (totalExpected - downloaded).coerceAtLeast(0L)
-                        val eta = if (speed > 0 && totalExpected > 0L) remaining / speed else null
+            try {
+                call.execute().use { res ->
+                    if (res.code == 416 && !retriedFreshAfter416) {
+                        retriedFreshAfter416 = true
+                        partFile.delete()
+                        existingBytes = 0L
+                        return@use
+                    }
+                    if (!res.isSuccessful) {
+                        // Keep .part only on transient 5xx errors; remove on hard 4xx errors
+                        if (res.code in 400..499 && res.code != 408 && res.code != 429) {
+                            partFile.delete()
+                        }
+                        return@withContext ApkDownloadResult.Failure(
+                            reasonCode = "HTTP_${res.code}",
+                            messageAr = "فشل تنزيل ملف التحديث APK (HTTP ${res.code}).",
+                            messageEn = "Failed downloading APK update (HTTP ${res.code})."
+                        )
+                    }
+
+                    val resumed = res.code == 206 && existingBytes > 0L
+                    if (!resumed && existingBytes > 0L) {
+                        // Server ignored Range and returned full content -> restart cleanly from 0
+                        partFile.delete()
+                        existingBytes = 0L
+                    }
+
+                    val contentLength = res.body?.contentLength()?.takeIf { it > 0L } ?: 0L
+                    val totalExpected = when {
+                        manifest.totalSizeBytes > 0L -> manifest.totalSizeBytes
+                        resumed && contentLength > 0L -> existingBytes + contentLength
+                        contentLength > 0L -> contentLength
+                        else -> 0L
+                    }
+                    val stream = res.body?.byteStream() ?: throw IllegalStateException("Empty APK response body")
+
+                    var downloaded = existingBytes
+                    if (downloaded > 0L && resumed) {
                         onProgress(
                             UpdateProgress(
                                 downloadedBytes = downloaded,
                                 totalBytes = if (totalExpected > 0L) totalExpected else downloaded,
-                                speedBytesPerSec = speed,
-                                etaSeconds = eta,
                                 currentFileName = safeFileName,
                                 phase = UpdateDialogPhase.DOWNLOADING,
-                                phaseAr = "جارٍ تنزيل التحديث...",
-                                phaseEn = "Downloading update..."
+                                phaseAr = "جارٍ استئناف التنزيل من ${formatBytes(downloaded)}...",
+                                phaseEn = "Resuming download from ${formatBytes(downloaded)}..."
                             )
                         )
                     }
-                }
 
-                if (manifest.totalSizeBytes > 0L && downloaded != manifest.totalSizeBytes) {
-                    partFile.delete()
-                    return@withContext ApkDownloadResult.Failure(
-                        reasonCode = "SIZE_MISMATCH",
-                        messageAr = "حجم ملف APK غير مطابق (${formatBytes(downloaded)} / ${formatBytes(manifest.totalSizeBytes)}) — تم إلغاء التحديث لحمايتك.",
-                        messageEn = "APK size mismatch (${formatBytes(downloaded)} / ${formatBytes(manifest.totalSizeBytes)}) — aborted safely."
-                    )
-                }
+                    FileOutputStream(partFile, resumed).use { out ->
+                        val buf = ByteArray(32 * 1024)
+                        while (true) {
+                            currentCoroutineContext().ensureActive()
+                            val read = stream.read(buf)
+                            if (read <= 0) break
+                            out.write(buf, 0, read)
+                            downloaded += read
+                            sessionBytes += read
+                            val elapsedSec = ((System.currentTimeMillis() - sessionStartedMs) / 1000.0).coerceAtLeast(0.05)
+                            val speed = (sessionBytes / elapsedSec).toLong()
+                            val remaining = (totalExpected - downloaded).coerceAtLeast(0L)
+                            val eta = if (speed > 0 && totalExpected > 0L) remaining / speed else null
+                            onProgress(
+                                UpdateProgress(
+                                    downloadedBytes = downloaded,
+                                    totalBytes = if (totalExpected > 0L) totalExpected else downloaded,
+                                    speedBytesPerSec = speed,
+                                    etaSeconds = eta,
+                                    currentFileName = safeFileName,
+                                    phase = UpdateDialogPhase.DOWNLOADING,
+                                    phaseAr = if (resumed) "جارٍ استئناف التنزيل..." else "جارٍ تنزيل التحديث...",
+                                    phaseEn = if (resumed) "Resuming download..." else "Downloading update..."
+                                )
+                            )
+                        }
+                    }
 
-                onProgress(
-                    UpdateProgress(
-                        downloadedBytes = downloaded,
-                        totalBytes = downloaded,
-                        currentFileName = safeFileName,
-                        phase = UpdateDialogPhase.VERIFYING,
-                        phaseAr = "جارٍ التحقق من سلامة الملف (SHA-256)...",
-                        phaseEn = "Verifying file integrity (SHA-256)..."
+                    if (manifest.totalSizeBytes > 0L && downloaded != manifest.totalSizeBytes) {
+                        // Preserve .part if truncated mid-stream so user can resume seamlessly
+                        val truncatedMidStream = downloaded < manifest.totalSizeBytes
+                        if (!truncatedMidStream) {
+                            partFile.delete()
+                        }
+                        return@withContext ApkDownloadResult.Failure(
+                            reasonCode = "SIZE_MISMATCH",
+                            messageAr = if (truncatedMidStream) {
+                                "انقطع التنزيل عند ${formatBytes(downloaded)} من ${formatBytes(manifest.totalSizeBytes)} — اضغط إعادة المحاولة لاستئناف التنزيل."
+                            } else {
+                                "حجم ملف APK غير مطابق (${formatBytes(downloaded)} / ${formatBytes(manifest.totalSizeBytes)}) — تم إلغاء التحديث لحمايتك."
+                            },
+                            messageEn = if (truncatedMidStream) {
+                                "Download stopped at ${formatBytes(downloaded)} / ${formatBytes(manifest.totalSizeBytes)} — tap Retry to resume."
+                            } else {
+                                "APK size mismatch (${formatBytes(downloaded)} / ${formatBytes(manifest.totalSizeBytes)}) — aborted safely."
+                            }
+                        )
+                    }
+
+                    onProgress(
+                        UpdateProgress(
+                            downloadedBytes = downloaded,
+                            totalBytes = downloaded,
+                            currentFileName = safeFileName,
+                            phase = UpdateDialogPhase.VERIFYING,
+                            phaseAr = "جارٍ التحقق من SHA-256 والحزمة والشهادة...",
+                            phaseEn = "Verifying SHA-256, package ID & signature..."
+                        )
                     )
+
+                    if (!hasZipMagicBytes(partFile)) {
+                        partFile.delete()
+                        return@withContext ApkDownloadResult.Failure(
+                            reasonCode = "INVALID_APK_HEADER",
+                            messageAr = "الملف الذي تم تنزيله ليس حزمة Android APK صالحة.",
+                            messageEn = "Downloaded file is not a valid Android APK archive."
+                        )
+                    }
+
+                    val actualSha = computeSha256(partFile)
+                    if (manifest.apkSha256.length == 64 && !actualSha.equals(manifest.apkSha256, ignoreCase = true)) {
+                        partFile.delete()
+                        return@withContext ApkDownloadResult.Failure(
+                            reasonCode = "SHA256_MISMATCH",
+                            messageAr = "بصمة SHA-256 لملف APK غير مطابقة — تم رفض الملف التالف أو المعدل.",
+                            messageEn = "APK SHA-256 mismatch — corrupted or tampered file rejected."
+                        )
+                    }
+
+                    val archiveCheck = apkArchiveVerifier?.verify(
+                        apkFile = partFile,
+                        expectedPackageName = expectedPackageName,
+                        currentVersionCode = currentVersionCode.toLong(),
+                        currentVersionName = currentVersionName,
+                        remoteVersionName = manifest.versionName
+                    )
+                    if (archiveCheck is ApkArchiveVerificationResult.Invalid) {
+                        partFile.delete()
+                        return@withContext ApkDownloadResult.Failure(
+                            reasonCode = archiveCheck.reasonCode,
+                            messageAr = archiveCheck.messageAr,
+                            messageEn = archiveCheck.messageEn
+                        )
+                    }
+
+                    if (finalFile.exists()) finalFile.delete()
+                    if (!partFile.renameTo(finalFile)) {
+                        partFile.copyTo(finalFile, overwrite = true)
+                        partFile.delete()
+                    }
+                    onProgress(
+                        UpdateProgress(
+                            downloadedBytes = downloaded,
+                            totalBytes = downloaded,
+                            currentFileName = safeFileName,
+                            phase = UpdateDialogPhase.READY_TO_INSTALL,
+                            phaseAr = "التحديث جاهز للتثبيت!",
+                            phaseEn = "Update ready to install!"
+                        )
+                    )
+                    return@withContext ApkDownloadResult.Success(finalFile, actualSha, downloaded)
+                }
+            } catch (ce: CancellationException) {
+                call.cancel()
+                partFile.delete()
+                throw ce
+            } catch (e: Exception) {
+                // Keep .part on network drop so Retry resumes via HTTP Range!
+                return@withContext ApkDownloadResult.Failure(
+                    reasonCode = "DOWNLOAD_INTERRUPTED",
+                    messageAr = "انقطع الاتصال أثناء التنزيل — تم حفظ الجزء المنزّل ويمكنك الاستئناف بالضغط على إعادة المحاولة.",
+                    messageEn = "Download interrupted — partial progress kept. Tap Retry to resume."
                 )
-
-                if (!hasZipMagicBytes(partFile)) {
-                    partFile.delete()
-                    return@withContext ApkDownloadResult.Failure(
-                        reasonCode = "INVALID_APK_HEADER",
-                        messageAr = "الملف الذي تم تنزيله ليس حزمة Android APK صالحة.",
-                        messageEn = "Downloaded file is not a valid Android APK archive."
-                    )
-                }
-
-                val actualSha = computeSha256(partFile)
-                if (manifest.apkSha256.length == 64 && !actualSha.equals(manifest.apkSha256, ignoreCase = true)) {
-                    partFile.delete()
-                    return@withContext ApkDownloadResult.Failure(
-                        reasonCode = "SHA256_MISMATCH",
-                        messageAr = "بصمة SHA-256 لملف APK غير مطابقة — تم رفض الملف التالف أو المعدل.",
-                        messageEn = "APK SHA-256 mismatch — corrupted or tampered file rejected."
-                    )
-                }
-
-                if (finalFile.exists()) finalFile.delete()
-                if (!partFile.renameTo(finalFile)) {
-                    partFile.copyTo(finalFile, overwrite = true)
-                    partFile.delete()
-                }
-                onProgress(
-                    UpdateProgress(
-                        downloadedBytes = downloaded,
-                        totalBytes = downloaded,
-                        currentFileName = safeFileName,
-                        phase = UpdateDialogPhase.READY_TO_INSTALL,
-                        phaseAr = "التحديث جاهز للتثبيت!",
-                        phaseEn = "Update ready to install!"
-                    )
-                )
-                ApkDownloadResult.Success(finalFile, actualSha, downloaded)
             }
-        } catch (ce: CancellationException) {
-            call.cancel()
-            partFile.delete()
-            throw ce
-        } catch (e: Exception) {
-            partFile.delete()
-            ApkDownloadResult.Failure(
-                reasonCode = "DOWNLOAD_INTERRUPTED",
-                messageAr = "انقطع تنزيل ملف APK: ${e.localizedMessage ?: "خطأ شبكة"}",
-                messageEn = "APK download interrupted: ${e.localizedMessage ?: "Network error"}"
-            )
         }
+        ApkDownloadResult.Failure(
+            reasonCode = "RANGE_RETRY_EXHAUSTED",
+            messageAr = "تعذر استئناف تنزيل ملف APK — اضغط إعادة المحاولة لبدء التنزيل من جديد.",
+            messageEn = "Could not resume APK download — tap Retry to start fresh."
+        )
     }
 
     /**
@@ -843,6 +955,23 @@ class OtaUpdateManager(
             bytes < 1024L -> "$bytes B"
             bytes < 1024L * 1024L -> "%.1f KB".format(bytes / 1024.0)
             else -> "%.2f MB".format(bytes / (1024.0 * 1024.0))
+        }
+
+        fun formatEta(seconds: Long?, isAr: Boolean): String {
+            if (seconds == null || seconds < 0L) return ""
+            return when {
+                seconds < 60L -> if (isAr) "متبقي ${seconds} ث" else "${seconds}s left"
+                seconds < 3600L -> {
+                    val m = seconds / 60L
+                    val s = seconds % 60L
+                    if (isAr) "متبقي %d:%02d د".format(m, s) else "%d:%02d left".format(m, s)
+                }
+                else -> {
+                    val h = seconds / 3600L
+                    val m = (seconds % 3600L) / 60L
+                    if (isAr) "متبقي ${h}س ${m}د" else "${h}h ${m}m left"
+                }
+            }
         }
 
         fun launchOfficialApkUpdate(context: Context, apkUrl: String): Boolean {

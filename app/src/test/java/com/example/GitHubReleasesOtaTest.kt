@@ -1,6 +1,13 @@
 package com.example
 
+import android.content.Context
+import android.content.Intent
+import androidx.test.core.app.ApplicationProvider
+import com.example.data.ApkArchiveVerificationResult
+import com.example.data.ApkArchiveVerifier
 import com.example.data.ApkDownloadResult
+import com.example.data.OtaInstallHelpers
+import com.example.data.OtaPackageReplacedReceiver
 import com.example.data.OtaUpdateManager
 import com.example.data.ReleaseSource
 import com.example.data.ReleaseVersion
@@ -54,8 +61,30 @@ class GitHubReleasesOtaTest {
         assertTrue(dialog.contains("حجم الملف"))
         assertTrue(dialog.contains("سرعة التنزيل"))
         assertTrue(dialog.contains("update_download_button"))
+        assertTrue(dialog.contains("تحديث الآن"))
+        assertTrue(dialog.contains("update_later_button"))
+        assertTrue(dialog.contains("لاحقاً"))
+        assertTrue(dialog.contains("update_release_date"))
+        assertTrue(dialog.contains("update_permission_button"))
         assertTrue(dialog.contains("update_cancel_button"))
         assertTrue(dialog.contains("update_install_button"))
+        assertTrue(dialog.contains("NEEDS_INSTALL_PERMISSION"))
+        assertTrue(dialog.contains("INSTALLING"))
+    }
+
+    @Test
+    fun manifestAndNavigationSupportRequestInstallPackagesReceiverAndNonBlockingStartup() {
+        val manifest = listOf(File("src/main/AndroidManifest.xml"), File("app/src/main/AndroidManifest.xml")).first { it.exists() }.readText()
+        val nav = listOf(File("src/main/java/com/example/ui/AppNavigation.kt"), File("app/src/main/java/com/example/ui/AppNavigation.kt")).first { it.exists() }.readText()
+
+        assertTrue(manifest.contains("android.permission.REQUEST_INSTALL_PACKAGES"))
+        assertTrue(manifest.contains("android.intent.action.MY_PACKAGE_REPLACED"))
+        assertTrue(manifest.contains("OtaPackageReplacedReceiver"))
+        assertTrue(manifest.contains("android.settings.MANAGE_UNKNOWN_APP_SOURCES"))
+        assertTrue(nav.contains("startupUpdateJob"))
+        assertTrue(nav.contains("canInstallUnknownApps"))
+        assertTrue(nav.contains("openUnknownAppSourcesSettings"))
+        assertTrue(nav.contains("consumeJustUpdatedFlag"))
     }
 
     @Test
@@ -377,5 +406,233 @@ class GitHubReleasesOtaTest {
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun rangeResumePreservesPartOnInterruptAndCompletesSeamlessly() = runTest {
+        val tmpDir = Files.createTempDirectory("zs_ota_resume_test").toFile()
+        try {
+            val payload = byteArrayOf(0x50, 0x4B, 0x03, 0x04) + ByteArray(64) { (it + 1).toByte() }
+            val fullSha = sha256Of(payload)
+            val splitAt = 24
+            var attempt = 0
+            var sawRangeHeader = ""
+
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            val port = server.address.port
+            server.createContext("/assets/ZombieSurvival3D.apk") { ex ->
+                attempt++
+                val range = ex.requestHeaders.getFirst("Range").orEmpty()
+                if (attempt == 1) {
+                    // Simulate mid-stream cut after splitAt bytes while declaring full size
+                    ex.sendResponseHeaders(200, payload.size.toLong())
+                    ex.responseBody.use { out ->
+                        out.write(payload, 0, splitAt)
+                        out.flush()
+                    }
+                } else {
+                    sawRangeHeader = range
+                    val start = range.removePrefix("bytes=").substringBefore("-").toIntOrNull() ?: 0
+                    val slice = payload.copyOfRange(start, payload.size)
+                    ex.responseHeaders.add("Content-Range", "bytes $start-${payload.size - 1}/${payload.size}")
+                    ex.sendResponseHeaders(206, slice.size.toLong())
+                    ex.responseBody.use { it.write(slice) }
+                }
+            }
+            server.start()
+
+            try {
+                val mgr = OtaUpdateManager(
+                    baseDir = tmpDir,
+                    apkCacheDir = tmpDir.resolve("cache_updates"),
+                    currentVersionCode = 12,
+                    currentVersionName = "3.2.0",
+                    allowInsecureForTests = true,
+                    requireTrustedSha256 = true
+                )
+                val manifest = UpdateManifest(
+                    versionCode = 13,
+                    versionName = "3.3.0",
+                    minSupportedVersionCode = 10,
+                    updateType = UpdateType.APK,
+                    mandatory = false,
+                    releaseDate = "2026-12-30",
+                    description = "Resume test",
+                    changelog = listOf("Resume support"),
+                    totalSizeBytes = payload.size.toLong(),
+                    apkUrl = "http://127.0.0.1:$port/assets/ZombieSurvival3D.apk",
+                    apkSha256 = fullSha,
+                    apkAssetName = "ZombieSurvival3D.apk",
+                    source = ReleaseSource.GITHUB_RELEASES
+                )
+
+                val first = mgr.downloadApkForInstall(manifest)
+                assertTrue(first is ApkDownloadResult.Failure)
+                assertEquals("DOWNLOAD_INTERRUPTED", (first as ApkDownloadResult.Failure).reasonCode)
+                val partFile = tmpDir.resolve("cache_updates/ZombieSurvival3D.apk.part")
+                assertTrue("Partial file must be kept on interruption", partFile.exists())
+                assertEquals(splitAt.toLong(), partFile.length())
+
+                val second = mgr.downloadApkForInstall(manifest)
+                assertTrue(second is ApkDownloadResult.Success)
+                assertEquals("bytes=$splitAt-", sawRangeHeader)
+                assertEquals(fullSha, (second as ApkDownloadResult.Success).sha256)
+                assertEquals(payload.size.toLong(), second.totalBytes)
+                assertFalse("Part file should be moved to final APK", partFile.exists())
+            } finally {
+                server.stop(0)
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun apkArchiveVerifierRejectsBadPackageDowngradeAndWrongSigner() = runTest {
+        val tmpDir = Files.createTempDirectory("zs_ota_verifier_test").toFile()
+        try {
+            val payload = byteArrayOf(0x50, 0x4B, 0x03, 0x04) + "valid-zip-body".toByteArray()
+            val sha = sha256Of(payload)
+
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            val port = server.address.port
+            server.createContext("/assets/ZombieSurvival3D.apk") { ex ->
+                ex.sendResponseHeaders(200, payload.size.toLong())
+                ex.responseBody.use { it.write(payload) }
+            }
+            server.start()
+
+            try {
+                val manifest = UpdateManifest(
+                    versionCode = 13,
+                    versionName = "3.3.0",
+                    minSupportedVersionCode = 10,
+                    updateType = UpdateType.APK,
+                    mandatory = false,
+                    releaseDate = "2026-12-30",
+                    description = "Signer test",
+                    changelog = emptyList(),
+                    totalSizeBytes = payload.size.toLong(),
+                    apkUrl = "http://127.0.0.1:$port/assets/ZombieSurvival3D.apk",
+                    apkSha256 = sha,
+                    apkAssetName = "ZombieSurvival3D.apk",
+                    source = ReleaseSource.GITHUB_RELEASES
+                )
+
+                var nextResult: ApkArchiveVerificationResult = ApkArchiveVerificationResult.Invalid(
+                    "PACKAGE_NAME_MISMATCH", "خطأ حزمة", "Package mismatch"
+                )
+                val fakeVerifier = object : ApkArchiveVerifier {
+                    override fun verify(
+                        apkFile: File,
+                        expectedPackageName: String,
+                        currentVersionCode: Long,
+                        currentVersionName: String,
+                        remoteVersionName: String
+                    ): ApkArchiveVerificationResult = nextResult
+                }
+                val mgr = OtaUpdateManager(
+                    baseDir = tmpDir,
+                    apkCacheDir = tmpDir.resolve("cache_updates"),
+                    currentVersionCode = 12,
+                    currentVersionName = "3.2.0",
+                    allowInsecureForTests = true,
+                    requireTrustedSha256 = true,
+                    expectedPackageName = "com.aistudio.zombiesurvival3d.kqzmpw",
+                    apkArchiveVerifier = fakeVerifier
+                )
+
+                val badPkg = mgr.downloadApkForInstall(manifest)
+                assertEquals("PACKAGE_NAME_MISMATCH", (badPkg as ApkDownloadResult.Failure).reasonCode)
+
+                nextResult = ApkArchiveVerificationResult.Invalid("VERSION_NOT_NEWER", "إصدار قديم", "Old version")
+                val badVer = mgr.downloadApkForInstall(manifest)
+                assertEquals("VERSION_NOT_NEWER", (badVer as ApkDownloadResult.Failure).reasonCode)
+
+                nextResult = ApkArchiveVerificationResult.Invalid("SIGNATURE_MISMATCH", "توقيع مختلف", "Wrong signer")
+                val badSig = mgr.downloadApkForInstall(manifest)
+                assertEquals("SIGNATURE_MISMATCH", (badSig as ApkDownloadResult.Failure).reasonCode)
+
+                nextResult = ApkArchiveVerificationResult.Valid(
+                    packageName = "com.aistudio.zombiesurvival3d.kqzmpw",
+                    versionCode = 13L,
+                    versionName = "3.3.0",
+                    signerSha256s = setOf("e443e9fee41913120c349571ac623856be2faf71c0bb54ecade91f67c6a6c5a6")
+                )
+                val ok = mgr.downloadApkForInstall(manifest)
+                assertTrue(ok is ApkDownloadResult.Success)
+            } finally {
+                server.stop(0)
+            }
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun offlineErrorForcesRetryOnReconnectAndBodySha256FallbackWorks() = runTest {
+        val tmpDir = Files.createTempDirectory("zs_ota_offline_test").toFile()
+        try {
+            val mgr = OtaUpdateManager(
+                baseDir = tmpDir,
+                githubLatestApiUrl = "http://127.0.0.1:1/unreachable",
+                githubReleasesListApiUrl = "http://127.0.0.1:1/unreachable",
+                currentVersionCode = 12,
+                currentVersionName = "3.2.0",
+                allowInsecureForTests = true
+            )
+            val err = mgr.checkForUpdates(includePrereleases = false)
+            assertTrue(err is UpdateCheckResult.NetworkError)
+            assertTrue(mgr.wasLastCheckOffline())
+            assertTrue(mgr.shouldRunAutoCheck(minIntervalMs = Long.MAX_VALUE))
+
+            val bodySha = "b".repeat(64)
+            val json = """
+            {
+              "tag_name": "3.3.0",
+              "name": "v3.3.0",
+              "html_url": "https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/tag/3.3.0",
+              "draft": false,
+              "prerelease": false,
+              "published_at": "2026-12-30T10:00:00Z",
+              "body": "- Better graphics\nsha256: $bodySha",
+              "assets": [
+                {
+                  "name": "ZombieSurvival3D.apk",
+                  "state": "uploaded",
+                  "size": 1234,
+                  "browser_download_url": "https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/download/3.3.0/ZombieSurvival3D.apk"
+                }
+              ]
+            }
+            """.trimIndent()
+            val parsed = UpdateManifest.parseGitHubReleaseObject(JSONObject(json))!!
+            val manifest = UpdateManifest.fromGitHubRelease(parsed, currentVersionCode = 12)
+            assertEquals(bodySha, manifest.apkSha256)
+            assertFalse(manifest.changelog.any { it.contains("sha256", ignoreCase = true) })
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun packageReplacedReceiverClearsCacheSavesNoticeAndPreservesPlayerData() {
+        val ctx = ApplicationProvider.getApplicationContext<Context>()
+        val updatesDir = File(ctx.cacheDir, "updates").apply { mkdirs() }
+        val cachedApk = File(updatesDir, "ZombieSurvival3D.apk").apply { writeText("apk") }
+        val cachedPart = File(updatesDir, "ZombieSurvival3D.apk.part").apply { writeText("part") }
+        val savePrefs = ctx.getSharedPreferences("zs3d_offline_save", Context.MODE_PRIVATE)
+        savePrefs.edit().putInt("coins_guard_test", 9999).commit()
+
+        OtaPackageReplacedReceiver().onReceive(ctx, Intent(Intent.ACTION_MY_PACKAGE_REPLACED))
+
+        assertFalse(cachedApk.exists())
+        assertFalse(cachedPart.exists())
+        assertEquals(9999, savePrefs.getInt("coins_guard_test", 0))
+        val notice = OtaInstallHelpers.consumeJustUpdatedFlag(ctx)
+        assertNotNull(notice)
+        assertTrue(OtaInstallHelpers.consumeJustUpdatedFlag(ctx) == null)
+        assertEquals("متبقي 12 ث", OtaUpdateManager.formatEta(12L, isAr = true))
+        assertEquals("2:05 left", OtaUpdateManager.formatEta(125L, isAr = false))
     }
 }

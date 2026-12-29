@@ -83,6 +83,7 @@ fun UpdateModalDialog(
     onStartUpdate: () -> Unit,
     onCancelDownload: () -> Unit,
     onInstallReadyApk: () -> Unit,
+    onOpenInstallPermission: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val m = result.manifest
@@ -91,39 +92,53 @@ fun UpdateModalDialog(
     val canDismiss = !isMandatory && !busy
 
     val displayTotalBytes = when {
-        progress.totalBytes > 0L && (busy || phase == UpdateDialogPhase.READY_TO_INSTALL || phase == UpdateDialogPhase.APPLIED) ->
+        progress.totalBytes > 0L && (busy || phase == UpdateDialogPhase.READY_TO_INSTALL ||
+            phase == UpdateDialogPhase.NEEDS_INSTALL_PERMISSION || phase == UpdateDialogPhase.INSTALLING ||
+            phase == UpdateDialogPhase.APPLIED) ->
             progress.totalBytes
         result.pendingBytes > 0L -> result.pendingBytes
         else -> m.totalSizeBytes
     }
     val displayPercent = when (phase) {
         UpdateDialogPhase.IDLE -> 0
-        UpdateDialogPhase.READY_TO_INSTALL, UpdateDialogPhase.APPLIED -> 100
+        UpdateDialogPhase.READY_TO_INSTALL,
+        UpdateDialogPhase.NEEDS_INSTALL_PERMISSION,
+        UpdateDialogPhase.INSTALLING,
+        UpdateDialogPhase.APPLIED -> 100
         UpdateDialogPhase.VERIFYING -> 100
         UpdateDialogPhase.DOWNLOADING -> progress.percent
         UpdateDialogPhase.ERROR -> progress.percent
     }
+    val etaLabel = if (phase == UpdateDialogPhase.DOWNLOADING) {
+        OtaUpdateManager.formatEta(progress.etaSeconds, isAr)
+    } else ""
     val speedLabel = when (phase) {
         UpdateDialogPhase.DOWNLOADING -> if (progress.speedBytesPerSec > 0L) {
             "${OtaUpdateManager.formatBytes(progress.speedBytesPerSec)}/s"
         } else {
             if (isAr) "جارٍ القياس..." else "Measuring..."
         }
-        UpdateDialogPhase.VERIFYING -> if (isAr) "تحقق SHA-256" else "SHA-256 Check"
-        UpdateDialogPhase.READY_TO_INSTALL -> if (isAr) "مكتمل" else "Complete"
+        UpdateDialogPhase.VERIFYING -> if (isAr) "فحص SHA-256" else "SHA-256 Check"
+        UpdateDialogPhase.READY_TO_INSTALL, UpdateDialogPhase.INSTALLING -> if (isAr) "مكتمل" else "Complete"
+        UpdateDialogPhase.NEEDS_INSTALL_PERMISSION -> if (isAr) "بانتظار الإذن" else "Permission"
         UpdateDialogPhase.APPLIED -> if (isAr) "مُطبّق" else "Applied"
         else -> "—"
     }
 
     val statusText = when (phase) {
         UpdateDialogPhase.IDLE -> if (m.updateType == UpdateType.APK) {
-            if (isAr) "يتوفر تحديث رسمي جاهز للتنزيل عبر GitHub Releases" else "Official update ready via GitHub Releases"
+            if (isAr) "يتوفر تحديث رسمي جديد عبر GitHub Releases" else "Official update available via GitHub Releases"
         } else {
             if (isAr) "تحديث موارد داخل اللعبة (${result.pendingFiles.size} ملفات متغيرة)" else "In-game resource patch (${result.pendingFiles.size} changed files)"
         }
-        UpdateDialogPhase.DOWNLOADING -> if (isAr) progress.phaseAr.ifBlank { "جارٍ تنزيل التحديث..." } else progress.phaseEn.ifBlank { "Downloading update..." }
-        UpdateDialogPhase.VERIFYING -> if (isAr) "جارٍ التحقق من سلامة الملف وبصمة SHA-256..." else "Verifying file integrity (SHA-256)..."
-        UpdateDialogPhase.READY_TO_INSTALL -> if (isAr) "اكتمل التحقق — التحديث جاهز للتثبيت!" else "Verified — update is ready to install!"
+        UpdateDialogPhase.DOWNLOADING -> {
+            val base = if (isAr) progress.phaseAr.ifBlank { "جارٍ تنزيل التحديث..." } else progress.phaseEn.ifBlank { "Downloading update..." }
+            if (etaLabel.isNotBlank()) "$base • $etaLabel" else base
+        }
+        UpdateDialogPhase.VERIFYING -> if (isAr) "جارٍ التحقق من SHA-256 والحزمة والتوقيع..." else "Verifying SHA-256, package ID & signature..."
+        UpdateDialogPhase.READY_TO_INSTALL -> if (isAr) "التحديث جاهز للتثبيت — جميع بياناتك محفوظة بالكامل!" else "Update ready to install — all your data is preserved!"
+        UpdateDialogPhase.NEEDS_INSTALL_PERMISSION -> if (isAr) "يلزم السماح بتثبيت التطبيقات من هذا المصدر لإكمال التحديث." else "Allow installing apps from this source to complete the update."
+        UpdateDialogPhase.INSTALLING -> if (isAr) "تم فتح مثبت Android الرسمي — وافق على التثبيت فوق النسخة الحالية." else "Android installer opened — approve to update in place."
         UpdateDialogPhase.APPLIED -> if (isAr) "تم تطبيق موارد التحديث بنجاح وأمان!" else "OTA resources verified and applied!"
         UpdateDialogPhase.ERROR -> errorMessage?.takeIf { it.isNotBlank() }
             ?: if (isAr) "تعذر إكمال التحديث — يمكنك إعادة المحاولة." else "Update failed — tap Retry to try again."
@@ -191,7 +206,8 @@ fun UpdateModalDialog(
                         Icon(
                             imageVector = when (phase) {
                                 UpdateDialogPhase.READY_TO_INSTALL, UpdateDialogPhase.APPLIED -> Icons.Default.CheckCircle
-                                UpdateDialogPhase.VERIFYING -> Icons.Default.VerifiedUser
+                                UpdateDialogPhase.VERIFYING, UpdateDialogPhase.NEEDS_INSTALL_PERMISSION -> Icons.Default.VerifiedUser
+                                UpdateDialogPhase.INSTALLING -> Icons.Default.SystemUpdate
                                 else -> Icons.Default.Download
                             },
                             contentDescription = null,
@@ -203,6 +219,8 @@ fun UpdateModalDialog(
                         Text(
                             text = when (phase) {
                                 UpdateDialogPhase.READY_TO_INSTALL -> if (isAr) "التحديث جاهز للتثبيت!" else "Update Ready to Install!"
+                                UpdateDialogPhase.NEEDS_INSTALL_PERMISSION -> if (isAr) "مطلوب إذن التثبيت" else "Install Permission Required"
+                                UpdateDialogPhase.INSTALLING -> if (isAr) "جارٍ التثبيت عبر Android" else "Installing via Android"
                                 UpdateDialogPhase.APPLIED -> if (isAr) "تم التحديث بنجاح!" else "Update Complete!"
                                 else -> if (isAr) "تحديث جديد متوفر!" else "New Update Available!"
                             },
@@ -212,13 +230,21 @@ fun UpdateModalDialog(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (m.description.isNotBlank()) {
+                        val subtitle = buildString {
+                            if (m.description.isNotBlank()) append(m.description)
+                            if (m.releaseDate.isNotBlank()) {
+                                if (isNotEmpty()) append(" • ")
+                                append(if (isAr) "الإصدار: ${m.releaseDate}" else "Released: ${m.releaseDate}")
+                            }
+                        }
+                        if (subtitle.isNotBlank()) {
                             Text(
-                                text = m.description,
+                                text = subtitle,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFFFE4E6),
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("update_release_date")
                             )
                         }
                     }
@@ -608,22 +634,46 @@ fun UpdateModalDialog(
                             Text(
                                 text = when {
                                     busy -> if (isAr) "يرجى عدم إغلاق اللعبة أثناء التحديث" else "Please do not close the game during update"
-                                    phase == UpdateDialogPhase.DOWNLOADING || phase == UpdateDialogPhase.READY_TO_INSTALL || displayTotalBytes > 0L ->
-                                        if (phase == UpdateDialogPhase.READY_TO_INSTALL || phase == UpdateDialogPhase.APPLIED) {
-                                            if (isAr) "تم تنزيل: ${OtaUpdateManager.formatBytes(displayTotalBytes)} من ${OtaUpdateManager.formatBytes(displayTotalBytes)}"
-                                            else "Downloaded: ${OtaUpdateManager.formatBytes(displayTotalBytes)} / ${OtaUpdateManager.formatBytes(displayTotalBytes)}"
-                                        } else if (progress.downloadedBytes > 0L && displayTotalBytes > 0L) {
-                                            if (isAr) "تم تنزيل: ${OtaUpdateManager.formatBytes(progress.downloadedBytes)} من ${OtaUpdateManager.formatBytes(displayTotalBytes)}"
-                                            else "Downloaded: ${OtaUpdateManager.formatBytes(progress.downloadedBytes)} / ${OtaUpdateManager.formatBytes(displayTotalBytes)}"
-                                        } else {
-                                            if (isAr) "مصدر التحديث الرسمي: GitHub Releases" else "Official source: GitHub Releases"
-                                        }
-                                    else -> if (isAr) "مصدر التحديث الرسمي: GitHub Releases" else "Official source: GitHub Releases"
+                                    phase == UpdateDialogPhase.READY_TO_INSTALL ->
+                                        if (isAr) "سيفتح مثبت Android الرسمي للتثبيت فوق النسخة الحالية (اضغط «فتح» بعد التثبيت إن لم تُعد اللعبة تلقائياً)"
+                                        else "Official Android installer will update in place (tap Open afterward if auto-relaunch is blocked)"
+                                    phase == UpdateDialogPhase.NEEDS_INSTALL_PERMISSION ->
+                                        if (isAr) "افتح إعدادات Android وفعّل «السماح من هذا المصدر» ثم ارجع لإكمال التثبيت"
+                                        else "Enable 'Allow from this source' in Android Settings, then return to install"
+                                    phase == UpdateDialogPhase.INSTALLING ->
+                                        if (isAr) "وافق على التثبيت في نافذة Android — ستُحفظ جميع بياناتك بالكامل"
+                                        else "Approve installation in Android — all player data is preserved"
+                                    phase == UpdateDialogPhase.APPLIED ->
+                                        if (isAr) "تم تنزيل: ${OtaUpdateManager.formatBytes(displayTotalBytes)} من ${OtaUpdateManager.formatBytes(displayTotalBytes)}"
+                                        else "Downloaded: ${OtaUpdateManager.formatBytes(displayTotalBytes)} / ${OtaUpdateManager.formatBytes(displayTotalBytes)}"
+                                    progress.downloadedBytes > 0L && displayTotalBytes > 0L ->
+                                        if (isAr) "تم تنزيل: ${OtaUpdateManager.formatBytes(progress.downloadedBytes)} من ${OtaUpdateManager.formatBytes(displayTotalBytes)}"
+                                        else "Downloaded: ${OtaUpdateManager.formatBytes(progress.downloadedBytes)} / ${OtaUpdateManager.formatBytes(displayTotalBytes)}"
+                                    else ->
+                                        if (isAr) "مصدر التحديث الرسمي: GitHub Releases • حفظ كامل للبيانات"
+                                        else "Official source: GitHub Releases • All data preserved"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = Color(0xFFDDE7EE),
-                                maxLines = 1,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        // Optional "Later" button
+                        if (canDismiss && (phase == UpdateDialogPhase.IDLE ||
+                                phase == UpdateDialogPhase.READY_TO_INSTALL ||
+                                phase == UpdateDialogPhase.NEEDS_INSTALL_PERMISSION ||
+                                phase == UpdateDialogPhase.ERROR)
+                        ) {
+                            GlowingUpdateButton(
+                                text = if (isAr) "لاحقاً" else "Later",
+                                icon = { Icon(Icons.Default.Close, null, modifier = Modifier.size(16.dp)) },
+                                containerColor = Color(0xFF1F2D3A),
+                                borderColor = FrameSteelBlue,
+                                minWidth = 104.dp,
+                                onClick = onDismiss,
+                                testTag = "update_later_button"
                             )
                         }
 
@@ -631,7 +681,7 @@ fun UpdateModalDialog(
                         when (phase) {
                             UpdateDialogPhase.IDLE -> {
                                 GlowingUpdateButton(
-                                    text = if (isAr) "تنزيل التحديث" else "Download Update",
+                                    text = if (isAr) "تحديث الآن" else "Update Now",
                                     icon = { Icon(Icons.Default.Download, null, modifier = Modifier.size(18.dp)) },
                                     containerColor = NeonUpdateGreenDark,
                                     borderColor = NeonUpdateGreen,
@@ -672,6 +722,26 @@ fun UpdateModalDialog(
                                     icon = { Icon(Icons.Default.SystemUpdate, null, modifier = Modifier.size(18.dp)) },
                                     containerColor = NeonUpdateGreenDark,
                                     borderColor = NeonUpdateGreen,
+                                    onClick = onInstallReadyApk,
+                                    testTag = "update_install_button"
+                                )
+                            }
+                            UpdateDialogPhase.NEEDS_INSTALL_PERMISSION -> {
+                                GlowingUpdateButton(
+                                    text = if (isAr) "السماح بالتثبيت" else "Allow Install",
+                                    icon = { Icon(Icons.Default.VerifiedUser, null, modifier = Modifier.size(18.dp)) },
+                                    containerColor = Color(0xFFB45309),
+                                    borderColor = GoldStar,
+                                    onClick = onOpenInstallPermission,
+                                    testTag = "update_permission_button"
+                                )
+                            }
+                            UpdateDialogPhase.INSTALLING -> {
+                                GlowingUpdateButton(
+                                    text = if (isAr) "فتح المثبت مجدداً" else "Open Installer",
+                                    icon = { Icon(Icons.Default.SystemUpdate, null, modifier = Modifier.size(18.dp)) },
+                                    containerColor = Color(0xFF1A4E6E),
+                                    borderColor = InfoCyan,
                                     onClick = onInstallReadyApk,
                                     testTag = "update_install_button"
                                 )
@@ -748,6 +818,7 @@ private fun GlowingUpdateButton(
     containerColor: Color,
     borderColor: Color,
     enabled: Boolean = true,
+    minWidth: androidx.compose.ui.unit.Dp = 152.dp,
     onClick: () -> Unit,
     testTag: String
 ) {
@@ -763,7 +834,7 @@ private fun GlowingUpdateButton(
         ),
         modifier = Modifier
             .height(48.dp)
-            .widthIn(min = 160.dp)
+            .widthIn(min = minWidth)
             .border(1.5.dp, borderColor, RoundedCornerShape(10.dp))
             .testTag(testTag)
     ) {

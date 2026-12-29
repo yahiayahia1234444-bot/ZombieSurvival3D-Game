@@ -24,6 +24,8 @@ enum class UpdateDialogPhase {
     DOWNLOADING,
     VERIFYING,
     READY_TO_INSTALL,
+    NEEDS_INSTALL_PERMISSION,
+    INSTALLING,
     APPLIED,
     ERROR
 }
@@ -269,6 +271,10 @@ data class UpdateManifest(
             val versionCodeLine = Regex("""versionCode\s*:\s*(\d+)""", RegexOption.IGNORE_CASE)
                 .find(release.body)
                 ?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val bodySha256 = Regex("""sha-?256\s*[:=]\s*([0-9a-fA-F]{64})""", RegexOption.IGNORE_CASE)
+                .find(release.body)
+                ?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
+            val resolvedSha256 = release.apkSha256.ifBlank { bodySha256 }
 
             // When no explicit versionCode is declared, semantic version comparison handles upgrades
             val resolvedCode = versionCodeLine ?: currentVersionCode
@@ -276,7 +282,9 @@ data class UpdateManifest(
                 .filterNot {
                     it.contains("[MANDATORY]", ignoreCase = true) ||
                         it.startsWith("minAndroidSdk:", ignoreCase = true) ||
-                        it.startsWith("versionCode:", ignoreCase = true)
+                        it.startsWith("versionCode:", ignoreCase = true) ||
+                        it.startsWith("sha256:", ignoreCase = true) ||
+                        it.startsWith("sha-256:", ignoreCase = true)
                 }
                 .take(8)
 
@@ -291,7 +299,7 @@ data class UpdateManifest(
                 changelog = cleanChangelog,
                 totalSizeBytes = release.apkSizeBytes,
                 apkUrl = release.apkDownloadUrl,
-                apkSha256 = release.apkSha256,
+                apkSha256 = resolvedSha256,
                 apkAssetName = release.apkAssetName,
                 releasePageUrl = release.htmlUrl,
                 manifestAssetUrl = release.manifestAssetUrl,

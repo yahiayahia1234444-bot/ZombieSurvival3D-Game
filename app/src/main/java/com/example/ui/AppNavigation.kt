@@ -101,6 +101,10 @@ import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.data.OtaInstallHelpers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -131,6 +135,27 @@ fun AppNavigation() {
     var verifiedApkFile by remember { mutableStateOf<File?>(null) }
     var downloadJob by remember { mutableStateOf<Job?>(null) }
     var activeUiIsAr by remember { mutableStateOf(true) }
+    var justUpdatedNoticeVersion by remember { mutableStateOf<String?>(null) }
+
+    val triggerInstallerLaunch: (File) -> Unit = { file ->
+        if (!OtaInstallHelpers.canInstallUnknownApps(context)) {
+            updatePhase = UpdateDialogPhase.NEEDS_INSTALL_PERMISSION
+            updateError = null
+        } else {
+            val launched = OtaUpdateManager.launchOfficialApkInstaller(context, file)
+            if (launched) {
+                updatePhase = UpdateDialogPhase.INSTALLING
+                updateError = null
+            } else {
+                updateError = if (activeUiIsAr) {
+                    "تعذر فتح مثبت Android الرسمي — تأكد من السماح بتثبيت التطبيقات ثم اضغط تثبيت التحديث."
+                } else {
+                    "Could not launch Android installer — check install permissions and tap Install Update again."
+                }
+                updatePhase = UpdateDialogPhase.ERROR
+            }
+        }
+    }
 
     val runAutoUpdateCheck: (Long) -> Unit = { minIntervalMs ->
         if (downloadJob == null && otaManager.shouldRunAutoCheck(minIntervalMs = minIntervalMs)) {
@@ -149,7 +174,47 @@ fun AppNavigation() {
         }
     }
 
+    LaunchedEffect(Unit) {
+        val updatedTo = OtaInstallHelpers.consumeJustUpdatedFlag(context)
+        if (!updatedTo.isNullOrBlank()) {
+            justUpdatedNoticeVersion = updatedTo
+            delay(5000L)
+            justUpdatedNoticeVersion = null
+        }
+    }
+
+    // Re-check install permission automatically when the player returns from Android Settings
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, updatePhase, verifiedApkFile) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val file = verifiedApkFile
+                if (updatePhase == UpdateDialogPhase.NEEDS_INSTALL_PERMISSION &&
+                    file != null && file.exists() &&
+                    OtaInstallHelpers.canInstallUnknownApps(context)
+                ) {
+                    triggerInstallerLaunch(file)
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(startupAttempt) {
+        // Non-blocking automatic GitHub Releases check during splash loading (0% -> 100%)
+        val startupUpdateJob = launch {
+            val res = otaManager.checkForUpdates(includePrereleases = false)
+            if (res is UpdateCheckResult.Available && otaManager.shouldPromptForUpdate(res)) {
+                pendingUpdateResult = res
+                updatePhase = UpdateDialogPhase.IDLE
+                updateError = null
+                updateProgress = UpdateProgress()
+                verifiedApkFile = null
+                showUpdateDialog = true
+            }
+        }
+
         val prefs = context.getSharedPreferences("zs3d_startup_cache", android.content.Context.MODE_PRIVATE)
         val cacheKey = "verified_ver_${BuildConfig.VERSION_CODE}"
         val cacheValid = prefs.getBoolean(cacheKey, false)
@@ -170,17 +235,9 @@ fun AppNavigation() {
                 "load_weapons" to { WeaponId.entries.isNotEmpty() && EquipmentId.entries.isNotEmpty() },
                 "load_zombies" to { ZombieVariantCatalog.all.size == ZombieVariantCatalog.TOTAL_VARIANTS },
                 "load_characters" to { CharacterPreset.entries.isNotEmpty() },
+                // Never block or freeze startup waiting for network — check runs asynchronously in parallel
                 "check_updates" to {
-                    val res = otaManager.checkForUpdates(includePrereleases = false)
-                    if (res is UpdateCheckResult.Available && otaManager.shouldPromptForUpdate(res)) {
-                        pendingUpdateResult = res
-                        updatePhase = UpdateDialogPhase.IDLE
-                        updateError = null
-                        updateProgress = UpdateProgress()
-                        verifiedApkFile = null
-                        showUpdateDialog = true
-                    }
-                    true
+                    startupUpdateJob.isActive || startupUpdateJob.isCompleted
                 },
                 "finalize" to {
                     prefs.edit().putBoolean(cacheKey, true).apply()
@@ -203,7 +260,9 @@ fun AppNavigation() {
     // Automatically retry update check when internet connectivity returns after being offline
     DisposableEffect(context) {
         val monitor = NetworkMonitor(context) {
-            runAutoUpdateCheck(UpdateConfig.MIN_AUTO_CHECK_COOLDOWN_MS)
+            runAutoUpdateCheck(
+                if (otaManager.wasLastCheckOffline()) 0L else UpdateConfig.MIN_AUTO_CHECK_COOLDOWN_MS
+            )
         }
         monitor.start()
         onDispose { monitor.stop() }
@@ -359,29 +418,60 @@ fun AppNavigation() {
                 onInstallReadyApk = {
                     val file = verifiedApkFile
                     if (file != null && file.exists()) {
-                        val launched = OtaUpdateManager.launchOfficialApkInstaller(context, file)
-                        if (!launched) {
-                            updateError = if (activeUiIsAr) {
-                                "تعذر فتح مثبت Android الرسمي — تأكد من السماح بتثبيت التطبيقات ثم اضغط تثبيت التحديث."
-                            } else {
-                                "Could not launch Android installer — check install permissions and tap Install Update again."
-                            }
-                            updatePhase = UpdateDialogPhase.ERROR
-                        }
+                        triggerInstallerLaunch(file)
                     } else {
                         updatePhase = UpdateDialogPhase.IDLE
+                    }
+                },
+                onOpenInstallPermission = {
+                    val opened = OtaInstallHelpers.openUnknownAppSourcesSettings(context)
+                    if (!opened) {
+                        updateError = if (activeUiIsAr) {
+                            "تعذر فتح إعدادات السماح بالتثبيت تلقائياً — افتح الإعدادات يدوياً واسمح بتثبيت التطبيقات من Zombie Survival 3D."
+                        } else {
+                            "Could not open Settings automatically — enable unknown app installs for Zombie Survival 3D in Settings."
+                        }
+                        updatePhase = UpdateDialogPhase.ERROR
                     }
                 },
                 onDismiss = {
                     val busy = updatePhase == UpdateDialogPhase.DOWNLOADING || updatePhase == UpdateDialogPhase.VERIFYING
                     if (!activeMandatoryUpdate && !busy) {
-                        if (updatePhase == UpdateDialogPhase.IDLE || updatePhase == UpdateDialogPhase.ERROR) {
+                        if (updatePhase == UpdateDialogPhase.IDLE ||
+                            updatePhase == UpdateDialogPhase.ERROR ||
+                            updatePhase == UpdateDialogPhase.READY_TO_INSTALL ||
+                            updatePhase == UpdateDialogPhase.NEEDS_INSTALL_PERMISSION
+                        ) {
                             otaManager.recordDismissedVersion(avail.manifest.versionName)
                         }
                         showUpdateDialog = false
                     }
                 }
             )
+        }
+    }
+
+    val justUpdated = justUpdatedNoticeVersion
+    if (!justUpdated.isNullOrBlank()) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            androidx.compose.material3.Surface(
+                color = androidx.compose.ui.graphics.Color(0xE60E3819),
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 18.dp)
+            ) {
+                Text(
+                    text = if (activeUiIsAr) {
+                        "تم التحديث بنجاح إلى الإصدار $justUpdated — تم الحفاظ على جميع بياناتك!"
+                    } else {
+                        "Updated to v$justUpdated — all your data was preserved!"
+                    },
+                    color = androidx.compose.ui.graphics.Color(0xFFB9F6CA),
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                )
+            }
         }
     }
 }

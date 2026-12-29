@@ -11,12 +11,13 @@
     "Dynamic day/night sky cycle with twinkling stars, moon, clouds, storm lightning flashes, and wind-swaying foliage",
     "Animated water bodies and wet rain puddles with dual normal-map ripples, Fresnel reflections, sun glint, and splash rings",
     "Upgraded cracked roads, crosswalks, curbs, streetlamps, traffic lights, mountains, sculpted mossy rocks, desert dunes, cacti, and detailed abandoned vehicles",
-    "Preserved all gameplay systems, saves, accounts, inventory, multiplayer, and automatic GitHub Releases OTA updater"
+    "Upgraded automatic GitHub Releases OTA updater: non-blocking startup check, HTTP Range resume, full APK package/version/signature verification, unknown-app-sources permission guidance, and post-update relaunch handling",
+    "Preserved all gameplay systems, saves, accounts, inventory, and multiplayer"
   ],
-  "totalSizeBytes": 28206259,
+  "totalSizeBytes": 28222827,
   "apkAssetName": "ZombieSurvival3D.apk",
   "apkUrl": "https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/download/3.2.0/ZombieSurvival3D.apk",
-  "apkSha256": "5e046e4df9d4798f219f254b16b3aed2f749fa6a9a040166f48d8a4814aa6f36",
+  "apkSha256": "ec1437dd5b04005bb6e01161324788f5f6dc9d22e88938d2639a03c527fb2efc",
   "releasePageUrl": "https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/tag/3.2.0",
   "minAndroidSdk": 24,
   "compatibilityNotes": "Native Android API 24+ (com.aistudio.zombiesurvival3d.kqzmpw). Release build signed with the exact same certificate SHA-256 e443e9fee41913120c349571ac623856be2faf71c0bb54ecade91f67c6a6c5a6.",
