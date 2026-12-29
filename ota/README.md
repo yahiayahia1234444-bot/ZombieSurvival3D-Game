@@ -1,9 +1,9 @@
-# Automatic GitHub Releases OTA System — v3.1.0
+# Automatic GitHub Releases OTA System — v3.2.0
 
 - **Official Repository**: `https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game`
 - **Releases Page**: `https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases`
 - **Previous Release (`3.0.0`, `versionCode = 10`, pre-release)**: `https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/tag/3.0.0`
-- **Target Release (`3.1.0`, `versionCode = 11`)**: `ZombieSurvival3D.apk`
+- **Target Release (`3.2.0`, `versionCode = 12`, Release APK)**: `ZombieSurvival3D.apk` (`28,206,259` bytes, SHA-256 `5e046e4df9d4798f219f254b16b3aed2f749fa6a9a040166f48d8a4814aa6f36`)
 - **Stable Check Endpoint**: `https://api.github.com/repos/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/latest`
 
 ## How Automatic OTA Works

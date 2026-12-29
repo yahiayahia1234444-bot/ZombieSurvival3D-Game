@@ -74,6 +74,10 @@ class ZombieGlRenderer(
     private var uAoStrength = 0
     private var uFogQuality = 0
     private var uBloomBoost = 0
+    private var uTime = 0
+    private var uWindStrength = 0
+    private var uWaterMode = 0
+    private var uLightning = 0
 
     // Fullscreen blit shader for dynamic internal render scale
     private var blitProgram = 0
@@ -111,6 +115,8 @@ class ZombieGlRenderer(
     private val mvpMatrix = FloatArray(16)
 
     private val loadedChunks = mutableMapOf<ZoneId, ZoneChunkMeshes>()
+    private val loadedWaterMeshes = mutableMapOf<ZoneId, SimpleMesh>()
+    private val loadedDetailMeshes = mutableMapOf<ZoneId, WorldDetailMeshes>()
     private val remoteWalkPhases = mutableMapOf<String, Float>()
     private val remoteLastPos = mutableMapOf<String, Pair<Float, Float>>()
 
@@ -166,6 +172,8 @@ class ZombieGlRenderer(
         val vertSrc = """
             uniform mat4 uMvp;
             uniform mat4 uModel;
+            uniform float uTime;
+            uniform float uWindStrength;
             attribute vec3 aPos;
             attribute vec3 aNorm;
             attribute vec2 aUv;
@@ -176,8 +184,15 @@ class ZombieGlRenderer(
             varying vec3 vColor;
             varying float vDist;
             void main() {
-                vec4 worldPos = uModel * vec4(aPos, 1.0);
-                gl_Position = uMvp * vec4(aPos, 1.0);
+                vec3 displaced = aPos;
+                if (uWindStrength > 0.005) {
+                    float hWeight = clamp((aPos.y - 0.12) * 0.25, 0.0, 1.0);
+                    float phase = aPos.x * 0.35 + aPos.z * 0.28 + uTime * 2.1;
+                    displaced.x += sin(phase) * uWindStrength * 0.16 * hWeight;
+                    displaced.z += cos(phase * 0.82) * uWindStrength * 0.11 * hWeight;
+                }
+                vec4 worldPos = uModel * vec4(displaced, 1.0);
+                gl_Position = uMvp * vec4(displaced, 1.0);
                 vWorldPos = worldPos.xyz;
                 vNorm = mat3(uModel) * aNorm;
                 vUv = aUv;
@@ -211,6 +226,9 @@ class ZombieGlRenderer(
             uniform float uAoStrength;
             uniform float uFogQuality;
             uniform float uBloomBoost;
+            uniform float uTime;
+            uniform float uWaterMode;
+            uniform float uLightning;
             varying vec3 vWorldPos;
             varying vec3 vNorm;
             varying vec2 vUv;
@@ -245,8 +263,27 @@ class ZombieGlRenderer(
                     float sunDisc = smoothstep(0.9965, 0.9990, sunDot);
                     float mieHalo = pow(sunDot, 10.0) * 0.34 + pow(sunDot, 64.0) * 0.45;
                     float horizonGlow = pow(1.0 - abs(skyDir.y), 4.0) * 0.16;
-                    vec3 skyOut = skyGrad + uLightColor * (mieHalo + sunDisc * 1.15) + uSkyHorizon * horizonGlow;
+                    vec3 lightningGlow = vec3(0.75, 0.85, 1.0) * (uLightning * 0.55);
+                    vec3 skyOut = skyGrad + uLightColor * (mieHalo + sunDisc * 1.15) + uSkyHorizon * horizonGlow + lightningGlow;
                     gl_FragColor = vec4(clamp(skyOut, 0.0, 1.0), 1.0);
+                    return;
+                }
+                if (uWaterMode > 0.5) {
+                    vec2 uv1 = vUv + vec2(uTime * 0.032, uTime * 0.022);
+                    vec2 uv2 = vUv * 1.45 - vec2(uTime * 0.024, -uTime * 0.018);
+                    vec3 n1 = texture2D(uNormalTex, uv1).xyz * 2.0 - 1.0;
+                    vec3 n2 = texture2D(uNormalTex, uv2).xyz * 2.0 - 1.0;
+                    vec3 wn = normalize(vec3((n1.x + n2.x) * 0.32, 1.0, (n1.y + n2.y) * 0.32));
+                    vec3 vVecW = normalize(uCamPos - vWorldPos);
+                    vec3 lDirW = normalize(uLightDir);
+                    float fresnelW = pow(1.0 - max(dot(wn, vVecW), 0.0), 3.0);
+                    vec3 reflSky = mix(uSkyHorizon, uSkyZenith, clamp(wn.y * 0.65, 0.0, 1.0)) + vec3(uLightning * 0.45);
+                    vec3 hW = normalize(lDirW + vVecW);
+                    float glint = pow(max(dot(wn, hW), 0.0), 72.0) * 1.45;
+                    float rippleRing = 0.5 + 0.5 * sin(length(vWorldPos.xz) * 2.6 - uTime * 3.4);
+                    vec3 waterBase = mix(vColor * 0.58, reflSky, clamp(fresnelW * 0.85 + 0.14, 0.14, 0.90)) + uLightColor * glint + vec3(0.06, 0.09, 0.11) * rippleRing * 0.35;
+                    float fogW = clamp(exp(-pow(vDist * uFogDensity, 1.65)), 0.0, 1.0);
+                    gl_FragColor = vec4(mix(uFogColor, acesFilm(waterBase * 1.12), fogW), clamp(0.62 + fresnelW * 0.32, 0.58, 0.94));
                     return;
                 }
                 if (uEmissiveMode > 0.5) {
@@ -290,7 +327,7 @@ class ZombieGlRenderer(
                 float fresnel = pow(1.0 - max(dot(n, v), 0.0), 2.3) * uReflectStrength;
 
                 vec3 giColor = mix(uSkyHorizon, uLightColor, 0.38) * giBounce;
-                vec3 lit = base * (hemi * aoFactor + wrap * 0.92 * uLightColor) + base * giColor + uLightColor * spec + mix(uSkyHorizon, vec3(0.86, 0.94, 1.0), 0.50) * rim;
+                vec3 lit = base * (hemi * aoFactor + wrap * 0.92 * uLightColor + vec3(uLightning * 0.48)) + base * giColor + uLightColor * spec + mix(uSkyHorizon, vec3(0.86, 0.94, 1.0), 0.50) * rim;
                 lit = mix(lit, skyRefl, clamp(fresnel, 0.0, 0.42));
                 // Filmic tone mapping + subtle contrast boost keeps midtones rich and shadows readable
                 lit = mix(lit, acesFilm(lit * 1.20), 0.58);
@@ -351,6 +388,10 @@ class ZombieGlRenderer(
         uAoStrength = GLES20.glGetUniformLocation(sceneProgram, "uAoStrength")
         uFogQuality = GLES20.glGetUniformLocation(sceneProgram, "uFogQuality")
         uBloomBoost = GLES20.glGetUniformLocation(sceneProgram, "uBloomBoost")
+        uTime = GLES20.glGetUniformLocation(sceneProgram, "uTime")
+        uWindStrength = GLES20.glGetUniformLocation(sceneProgram, "uWindStrength")
+        uWaterMode = GLES20.glGetUniformLocation(sceneProgram, "uWaterMode")
+        uLightning = GLES20.glGetUniformLocation(sceneProgram, "uLightning")
 
         val blitVert = """
             attribute vec2 aPos;
@@ -402,6 +443,10 @@ class ZombieGlRenderer(
         if (uAoStrength >= 0) GLES20.glUniform1f(uAoStrength, 1f)
         if (uFogQuality >= 0) GLES20.glUniform1f(uFogQuality, 1f)
         if (uBloomBoost >= 0) GLES20.glUniform1f(uBloomBoost, 0.6f)
+        if (uTime >= 0) GLES20.glUniform1f(uTime, 0f)
+        if (uWindStrength >= 0) GLES20.glUniform1f(uWindStrength, 0f)
+        if (uWaterMode >= 0) GLES20.glUniform1f(uWaterMode, 0f)
+        if (uLightning >= 0) GLES20.glUniform1f(uLightning, 0f)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
         if (uTex >= 0) GLES20.glUniform1i(uTex, 0)
         val initErr = GLES20.glGetError()
@@ -508,6 +553,8 @@ class ZombieGlRenderer(
             activeRenderScaleApplied = targetScale
             textures.ensureBuilt(targetTexSize, tier.useMipmaps, appContext)
             loadedChunks.clear()
+            loadedWaterMeshes.clear()
+            loadedDetailMeshes.clear()
             recreateFboIfNeeded(targetScale)
             Matrix.perspectiveM(projMatrix, 0, currentFov, surfaceAspect, 0.35f, maxOf(targetDrawDist, 340f))
         }
@@ -542,22 +589,22 @@ class ZombieGlRenderer(
 
         val zone = sim.activeZone
         val env = sim.activeEnvironment
-        // Gentle day/night cycle modulation blended with each stage's unique environment spec (400 environments)
-        val dayWave = (0.5f + 0.5f * sin(((sim.dayTimeHours - 6f) / 24f) * Math.PI.toFloat() * 2f)).coerceIn(0f, 1f)
-        val dayShade = 0.64f + 0.40f * dayWave
+        // Full dynamic day/night sky cycle + storm lightning & wind simulation
+        val dayState = EnvironmentWeatherSystem.evaluateDayNight(sim.dayTimeHours, env)
+        val weatherState = EnvironmentWeatherSystem.stepWeather(dt, env.weather)
         val blendRate = (dt * 2.4f).coerceIn(0f, 1f)
-        currentFogR = Math3D.lerp(currentFogR, env.fogColor[0] * dayShade, blendRate)
-        currentFogG = Math3D.lerp(currentFogG, env.fogColor[1] * dayShade, blendRate)
-        currentFogB = Math3D.lerp(currentFogB, env.fogColor[2] * (0.74f + 0.26f * dayWave), blendRate)
-        currentSkyHR = Math3D.lerp(currentSkyHR, env.skyHorizon[0] * dayShade, blendRate)
-        currentSkyHG = Math3D.lerp(currentSkyHG, env.skyHorizon[1] * dayShade, blendRate)
-        currentSkyHB = Math3D.lerp(currentSkyHB, env.skyHorizon[2] * (0.76f + 0.24f * dayWave), blendRate)
-        currentSkyZR = Math3D.lerp(currentSkyZR, env.skyZenith[0] * dayShade, blendRate)
-        currentSkyZG = Math3D.lerp(currentSkyZG, env.skyZenith[1] * dayShade, blendRate)
-        currentSkyZB = Math3D.lerp(currentSkyZB, env.skyZenith[2] * (0.78f + 0.22f * dayWave), blendRate)
-        currentLightR = Math3D.lerp(currentLightR, env.lightColor[0] * (0.74f + 0.26f * dayWave), blendRate)
-        currentLightG = Math3D.lerp(currentLightG, env.lightColor[1] * (0.74f + 0.26f * dayWave), blendRate)
-        currentLightB = Math3D.lerp(currentLightB, env.lightColor[2] * (0.80f + 0.20f * dayWave), blendRate)
+        currentFogR = Math3D.lerp(currentFogR, dayState.fogR, blendRate)
+        currentFogG = Math3D.lerp(currentFogG, dayState.fogG, blendRate)
+        currentFogB = Math3D.lerp(currentFogB, dayState.fogB, blendRate)
+        currentSkyHR = Math3D.lerp(currentSkyHR, dayState.skyHorizonR, blendRate)
+        currentSkyHG = Math3D.lerp(currentSkyHG, dayState.skyHorizonG, blendRate)
+        currentSkyHB = Math3D.lerp(currentSkyHB, dayState.skyHorizonB, blendRate)
+        currentSkyZR = Math3D.lerp(currentSkyZR, dayState.skyZenithR, blendRate)
+        currentSkyZG = Math3D.lerp(currentSkyZG, dayState.skyZenithG, blendRate)
+        currentSkyZB = Math3D.lerp(currentSkyZB, dayState.skyZenithB, blendRate)
+        currentLightR = Math3D.lerp(currentLightR, dayState.lightR, blendRate)
+        currentLightG = Math3D.lerp(currentLightG, dayState.lightG, blendRate)
+        currentLightB = Math3D.lerp(currentLightB, dayState.lightB, blendRate)
 
         val dmgFlash = sim.damageFlashTimer * 1.3f
         GLES20.glClearColor(
@@ -640,17 +687,21 @@ class ZombieGlRenderer(
         Matrix.multiplyMM(vpMatrix, 0, projMatrix, 0, viewMatrix, 0)
 
         GLES20.glUniform3f(uFogColor, currentFogR, currentFogG, currentFogB)
-        GLES20.glUniform1f(uFogDensity, sim.effectiveFogDensity(env.fogDensity))
+        GLES20.glUniform1f(uFogDensity, sim.effectiveFogDensity(env.fogDensity) * weatherState.fogMultiplier)
         if (uAoStrength >= 0) GLES20.glUniform1f(uAoStrength, if (sim.effectiveAoEnabled()) 1.0f else 0.0f)
         if (uFogQuality >= 0) GLES20.glUniform1f(uFogQuality, sim.effectiveFogQuality().toFloat())
         if (uBloomBoost >= 0) GLES20.glUniform1f(uBloomBoost, (sim.effectiveFxQuality() * 0.75f).coerceIn(0.2f, 1.4f))
-        GLES20.glUniform3f(uLightDir, env.sunDirX, env.sunDirY, env.sunDirZ)
+        if (uTime >= 0) GLES20.glUniform1f(uTime, animTime)
+        if (uWindStrength >= 0) GLES20.glUniform1f(uWindStrength, 0f)
+        if (uWaterMode >= 0) GLES20.glUniform1f(uWaterMode, 0f)
+        if (uLightning >= 0) GLES20.glUniform1f(uLightning, weatherState.lightningFlash)
+        GLES20.glUniform3f(uLightDir, dayState.sunDirX, dayState.sunDirY, dayState.sunDirZ)
         GLES20.glUniform3f(uLightColor, currentLightR, currentLightG, currentLightB)
         GLES20.glUniform3f(uSkyHorizon, currentSkyHR, currentSkyHG, currentSkyHB)
         GLES20.glUniform3f(uSkyZenith, currentSkyZR, currentSkyZG, currentSkyZB)
         GLES20.glUniform3f(uCamPos, smoothCamX, smoothCamY, smoothCamZ)
 
-        // Render atmospheric per-biome sky dome & optional full moon (no fog fade, no depth write)
+        // Render atmospheric per-biome sky dome, twinkling stars & full moon (no fog fade, no depth write)
         GLES20.glDepthMask(false)
         GLES20.glDisable(GLES20.GL_CULL_FACE)
         bindTexture(textures.whiteTex)
@@ -658,10 +709,22 @@ class ZombieGlRenderer(
         Matrix.setIdentityM(modelMatrix, 0)
         Matrix.translateM(modelMatrix, 0, sim.playerX, -20f, sim.playerZ)
         drawMesh(PrimitiveMeshes.skyDome, 1f, 1f, 1f)
-        if (zone.hasMoon) {
+        if (dayState.starVisibility > 0.05f) {
+            GLES20.glUniform1f(uIgnoreFog, 2f)
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            val twinkle = 0.80f + 0.20f * sin(animTime * 2.4f)
+            GLES20.glUniform1f(uAlpha, dayState.starVisibility * twinkle)
+            Matrix.setIdentityM(modelMatrix, 0)
+            Matrix.translateM(modelMatrix, 0, sim.playerX, 0f, sim.playerZ)
+            drawMesh(EnvironmentWeatherSystem.starFieldMesh, 1f, 1f, 1f)
+            GLES20.glUniform1f(uAlpha, 1f)
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
+        if (zone.hasMoon || dayState.moonElevation > 0.05f) {
             GLES20.glUniform1f(uIgnoreFog, 2f)
             Matrix.setIdentityM(modelMatrix, 0)
-            Matrix.translateM(modelMatrix, 0, sim.playerX + 18f, 76f, sim.playerZ - 165f)
+            Matrix.translateM(modelMatrix, 0, sim.playerX + 18f, 52f + dayState.moonElevation.coerceAtLeast(0f) * 40f, sim.playerZ - 165f)
             drawMesh(ZoneBiomeBuilders.moonDisc, if (zone == ZoneId.RESTRICTED_AREA) 1.0f else 0.94f, if (zone == ZoneId.RESTRICTED_AREA) 0.80f else 0.97f, 1.0f)
         }
         if (tier != GraphicsTier.SMOOTH && !sim.performanceMode) {
@@ -687,7 +750,18 @@ class ZombieGlRenderer(
         activeZones.forEach { z ->
             ensureChunkLoaded(z, tier)
             loadedChunks[z]?.let { chunk -> drawZoneChunk(chunk, tier, z) }
+            drawWorldDetailsAndNature(z, tier, weatherState)
+            drawEnterableBuildings(z, tier, dayState.lampIntensity)
+            drawZoneWater(z, tier)
             drawZoneAnimatedLandmarks(z)
+        }
+        // Water splash ripple ring when player moves through shallow water / puddles
+        if (sim.inWaterNow && sim.isMovingNow) {
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            bindTexture(textures.whiteTex)
+            val splashScale = 0.65f + ((animTime * 2.8f) % 1.0f) * 1.15f
+            drawBeaconRing(sim.playerX, sim.playerGroundY + 0.06f, sim.playerZ, splashScale, 0.78f, 0.92f, 1.0f)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
         }
         // Per-stage deterministic 3D sector props & accent beacons (driven by env.propSeed & env.accentColor)
         drawStageSectorProps(env, tier)
@@ -1277,8 +1351,13 @@ class ZombieGlRenderer(
             bindTexture(textures.whiteTex)
             drawBox(x + fx * 0.125f - rx * 0.045f, y + headCenterY + 0.02f, z + fz * 0.125f - rz * 0.045f, 0.036f, 0.026f, 0.02f, yaw, 0.96f, 0.96f, 0.96f)
             drawBox(x + fx * 0.125f + rx * 0.045f, y + headCenterY + 0.02f, z + fz * 0.125f + rz * 0.045f, 0.036f, 0.026f, 0.02f, yaw, 0.96f, 0.96f, 0.96f)
-            drawBox(x + fx * 0.134f - rx * 0.045f, y + headCenterY + 0.02f, z + fz * 0.134f - rz * 0.045f, 0.018f, 0.018f, 0.012f, yaw, 0.18f, 0.22f, 0.28f)
-            drawBox(x + fx * 0.134f + rx * 0.045f, y + headCenterY + 0.02f, z + fz * 0.134f + rz * 0.045f, 0.018f, 0.018f, 0.012f, yaw, 0.18f, 0.22f, 0.28f)
+            drawBox(x + fx * 0.134f - rx * 0.045f, y + headCenterY + 0.02f, z + fz * 0.134f - rz * 0.045f, 0.019f, 0.019f, 0.012f, yaw, 0.16f, 0.24f, 0.30f)
+            drawBox(x + fx * 0.134f + rx * 0.045f, y + headCenterY + 0.02f, z + fz * 0.134f + rz * 0.045f, 0.019f, 0.019f, 0.012f, yaw, 0.16f, 0.24f, 0.30f)
+            // Specular eye catchlight glints + defined brow ridge for lifelike face readability
+            drawBox(x + fx * 0.140f - rx * 0.040f, y + headCenterY + 0.027f, z + fz * 0.140f - rz * 0.040f, 0.008f, 0.008f, 0.006f, yaw, 1f, 1f, 1f)
+            drawBox(x + fx * 0.140f + rx * 0.050f, y + headCenterY + 0.027f, z + fz * 0.140f + rz * 0.050f, 0.008f, 0.008f, 0.006f, yaw, 1f, 1f, 1f)
+            drawBox(x + fx * 0.132f - rx * 0.045f, y + headCenterY + 0.044f, z + fz * 0.132f - rz * 0.045f, 0.046f, 0.010f, 0.014f, yaw, spec.hairR, spec.hairG, spec.hairB)
+            drawBox(x + fx * 0.132f + rx * 0.045f, y + headCenterY + 0.044f, z + fz * 0.132f + rz * 0.045f, 0.046f, 0.010f, 0.014f, yaw, spec.hairR, spec.hairG, spec.hairB)
         }
 
         // Distinct 3D headgear silhouettes
@@ -2068,6 +2147,177 @@ class ZombieGlRenderer(
             loadedChunks[zone] = meshes
             sim.setZoneObstacles(zone, obs)
         }
+        val details = loadedDetailMeshes[zone]
+        if (details == null || details.tier != tier) {
+            val built = WorldDetailsAndNatureBuilder.getOrCreate(zone, tier)
+            loadedDetailMeshes[zone] = built
+            sim.setWorldDetailObstacles(zone, built.extraObstacles)
+        }
+        if (loadedWaterMeshes[zone] == null) {
+            loadedWaterMeshes[zone] = EnvironmentWeatherSystem.buildWaterMesh(zone)
+        }
+    }
+
+    private fun drawWorldDetailsAndNature(zone: ZoneId, tier: GraphicsTier, weatherState: WeatherState) {
+        val details = loadedDetailMeshes[zone] ?: return
+        val useNorm = tier != GraphicsTier.SMOOTH && !sim.performanceMode
+        val spec = if (sim.effectiveSpecularAndRim()) 0.42f else 0f
+        val refl = if (sim.effectiveReflections()) 0.26f else 0f
+        Matrix.setIdentityM(modelMatrix, 0)
+        GLES20.glUniform1f(uEmissiveMode, 0f)
+        GLES20.glUniform1f(uRimStrength, 0f)
+
+        if (details.mountainRing.vertexCount > 0) {
+            bindPbrPair(textures.pair("concrete"), false)
+            GLES20.glUniform1f(uSpecStrength, 0f)
+            GLES20.glUniform1f(uReflectStrength, 0f)
+            drawMesh(details.mountainRing, 1f, 1f, 1f)
+        }
+        if (details.roadDetails.vertexCount > 0) {
+            bindPbrPair(textures.pair("cracked_asphalt"), useNorm)
+            GLES20.glUniform1f(uSpecStrength, (0.52f + weatherState.wetness * 0.45f) * spec)
+            GLES20.glUniform1f(uReflectStrength, refl * (0.35f + weatherState.wetness * 0.48f))
+            drawMesh(details.roadDetails, 1f, 1f, 1f)
+        }
+        if (details.concreteProps.vertexCount > 0) {
+            bindPbrPair(textures.pair("concrete"), useNorm)
+            GLES20.glUniform1f(uSpecStrength, 0.14f * spec)
+            GLES20.glUniform1f(uReflectStrength, 0f)
+            drawMesh(details.concreteProps, 1f, 1f, 1f)
+        }
+        if (details.metalProps.vertexCount > 0) {
+            bindPbrPair(textures.pair("metal_rusted"), useNorm)
+            GLES20.glUniform1f(uSpecStrength, 1.05f * spec)
+            GLES20.glUniform1f(uReflectStrength, refl * 0.85f)
+            drawMesh(details.metalProps, 1f, 1f, 1f)
+        }
+        if (details.desertProps.vertexCount > 0) {
+            bindPbrPair(textures.pair("desert_ripple"), useNorm)
+            GLES20.glUniform1f(uSpecStrength, 0.10f * spec)
+            GLES20.glUniform1f(uReflectStrength, 0f)
+            drawMesh(details.desertProps, 1f, 1f, 1f)
+        }
+        if (details.barkProps.vertexCount > 0) {
+            bindPbrPair(textures.pair("bark"), useNorm)
+            GLES20.glUniform1f(uSpecStrength, 0f)
+            GLES20.glUniform1f(uReflectStrength, 0f)
+            drawMesh(details.barkProps, 1f, 1f, 1f)
+        }
+        if (details.foliageSway.vertexCount > 0) {
+            bindPbrPair(textures.pair("foliage"), useNorm)
+            if (uWindStrength >= 0) GLES20.glUniform1f(uWindStrength, weatherState.windStrength)
+            GLES20.glUniform1f(uSpecStrength, 0.12f * spec)
+            drawMesh(details.foliageSway, 1f, 1f, 1f)
+            if (uWindStrength >= 0) GLES20.glUniform1f(uWindStrength, 0f)
+        }
+        if (details.emissiveLamps.vertexCount > 0) {
+            bindTexture(textures.whiteTex)
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            drawMesh(details.emissiveLamps, 1f, 1f, 1f)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+        }
+    }
+
+    private fun drawEnterableBuildings(zone: ZoneId, tier: GraphicsTier, lampIntensity: Float) {
+        val data = EnterableBuildingSystem.getOrCreate(zone, tier)
+        val useNorm = tier != GraphicsTier.SMOOTH && !sim.performanceMode
+        val spec = if (sim.effectiveSpecularAndRim()) 0.36f else 0f
+        val playerInside = EnterableBuildingSystem.isInsideBuilding(zone, sim.playerX, sim.playerZ, sim.playerY)
+        val m = data.meshes
+
+        Matrix.setIdentityM(modelMatrix, 0)
+        GLES20.glUniform1f(uEmissiveMode, 0f)
+        GLES20.glUniform1f(uRimStrength, 0f)
+
+        if (m.concrete.vertexCount > 0) {
+            bindPbrPair(textures.pair("concrete"), useNorm)
+            GLES20.glUniform1f(uSpecStrength, 0.16f * spec)
+            drawMesh(m.concrete, 1f, 1f, 1f)
+        }
+        if (m.brick.vertexCount > 0) {
+            bindPbrPair(textures.pair("brick_wall"), useNorm)
+            GLES20.glUniform1f(uSpecStrength, 0.10f * spec)
+            drawMesh(m.brick, 1f, 1f, 1f)
+        }
+        if (m.plaster.vertexCount > 0) {
+            bindPbrPair(textures.pair("plaster_wall"), useNorm)
+            GLES20.glUniform1f(uSpecStrength, 0.08f * spec)
+            drawMesh(m.plaster, 1f, 1f, 1f)
+        }
+        if (m.wood.vertexCount > 0) {
+            bindPbrPair(textures.pair("wood_floor"), useNorm)
+            GLES20.glUniform1f(uSpecStrength, 0.24f * spec)
+            drawMesh(m.wood, 1f, 1f, 1f)
+        }
+        if (m.metal.vertexCount > 0) {
+            bindPbrPair(textures.pair("metal_rusted"), useNorm)
+            GLES20.glUniform1f(uSpecStrength, 0.92f * spec)
+            drawMesh(m.metal, 1f, 1f, 1f)
+        }
+        // Hide exterior roof when player steps inside so interior rooms/furniture are clearly visible
+        if (playerInside == null && m.roof.vertexCount > 0) {
+            bindPbrPair(textures.pair("concrete"), useNorm)
+            GLES20.glUniform1f(uSpecStrength, 0.14f * spec)
+            drawMesh(m.roof, 1f, 1f, 1f)
+        }
+        if (m.glass.vertexCount > 0) {
+            GLES20.glEnable(GLES20.GL_BLEND)
+            GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+            bindTexture(textures.whiteTex)
+            GLES20.glUniform1f(uAlpha, 0.42f)
+            GLES20.glUniform1f(uSpecStrength, 1.1f * spec)
+            drawMesh(m.glass, 1f, 1f, 1f)
+            GLES20.glUniform1f(uAlpha, 1f)
+            GLES20.glDisable(GLES20.GL_BLEND)
+        }
+        if (m.emissive.vertexCount > 0) {
+            bindTexture(textures.whiteTex)
+            GLES20.glUniform1f(uEmissiveMode, 1f)
+            val glow = (0.70f + lampIntensity * 0.42f).coerceIn(0.65f, 1.25f)
+            drawMesh(m.emissive, glow, glow, glow)
+            GLES20.glUniform1f(uEmissiveMode, 0f)
+        }
+
+        // Animated hinged doors + subtle glow indicator on unlooted indoor containers
+        for (b in data.buildings) {
+            for (d in b.doors) {
+                Matrix.setIdentityM(modelMatrix, 0)
+                Matrix.translateM(modelMatrix, 0, d.hingeX, d.hingeY, d.hingeZ)
+                Matrix.rotateM(modelMatrix, 0, d.currentYawDeg, 0f, 1f, 0f)
+                Matrix.scaleM(modelMatrix, 0, d.width, d.height, 1f)
+                bindPbrPair(textures.pair(if (d.isMetal) "metal_rusted" else "wood_floor"), useNorm)
+                drawMesh(if (d.isMetal) m.doorMetalMesh else m.doorWoodMesh, 1f, 1f, 1f)
+            }
+            for (c in b.containers) {
+                if (!c.looted) {
+                    val bob = sin(animTime * 3.8f + c.x) * 0.08f
+                    GLES20.glUniform1f(uEmissiveMode, 1f)
+                    bindTexture(textures.whiteTex)
+                    drawBox(c.x, c.y + 1.55f + bob, c.z, 0.22f, 0.22f, 0.22f, animTime * 75f, 1.0f, 0.84f, 0.22f)
+                    GLES20.glUniform1f(uEmissiveMode, 0f)
+                }
+            }
+        }
+    }
+
+    private fun drawZoneWater(zone: ZoneId, tier: GraphicsTier) {
+        val waterMesh = loadedWaterMeshes[zone] ?: return
+        if (waterMesh.vertexCount <= 0) return
+        val wPair = textures.pair("water_ripple")
+        GLES20.glEnable(GLES20.GL_BLEND)
+        GLES20.glBlendFunc(GLES20.GL_SRC_ALPHA, GLES20.GL_ONE_MINUS_SRC_ALPHA)
+        GLES20.glDepthMask(false)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, if (wPair.normal != 0) wPair.normal else textures.flatNormalTex)
+        if (uNormalTex >= 0) GLES20.glUniform1i(uNormalTex, 1)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
+        bindTexture(if (wPair.albedo != 0) wPair.albedo else textures.whiteTex)
+        if (uWaterMode >= 0) GLES20.glUniform1f(uWaterMode, 1f)
+        Matrix.setIdentityM(modelMatrix, 0)
+        drawMesh(waterMesh, 1f, 1f, 1f)
+        if (uWaterMode >= 0) GLES20.glUniform1f(uWaterMode, 0f)
+        GLES20.glDepthMask(true)
+        GLES20.glDisable(GLES20.GL_BLEND)
     }
 
     private fun bindTexture(texId: Int) {

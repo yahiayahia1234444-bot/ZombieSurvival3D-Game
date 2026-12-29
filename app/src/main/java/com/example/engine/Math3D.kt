@@ -237,4 +237,15 @@ data class AabbObstacle(
         val dz = cz - closestZ
         return dx * dx + dz * dz < r * r
     }
+
+    companion object {
+        fun fromCenter(cx: Float, cz: Float, widthX: Float, depthZ: Float, height: Float = 2.6f): AabbObstacle =
+            AabbObstacle(
+                minX = cx - widthX * 0.5f,
+                maxX = cx + widthX * 0.5f,
+                minZ = cz - depthZ * 0.5f,
+                maxZ = cz + depthZ * 0.5f,
+                height = height
+            )
+    }
 }

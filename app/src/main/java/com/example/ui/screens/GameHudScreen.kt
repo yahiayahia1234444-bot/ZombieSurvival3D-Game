@@ -648,7 +648,10 @@ fun GameHudScreen(
                             ) {
                                 Icon(Icons.Default.TouchApp, null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text(if (isAr) "تفاعل / كنز" else "Interact / Loot", style = MaterialTheme.typography.labelMedium)
+                                Text(
+                                    if (isAr) hud.interactPromptAr else hud.interactPromptEn,
+                                    style = MaterialTheme.typography.labelMedium
+                                )
                             }
                         }
                     }
@@ -853,29 +856,6 @@ fun GameHudScreen(
                             iconScale = ctrlIconScale(HudControlId.CROUCH),
                             testTag = "hud_crouch_button"
                         ) { if (!editLayoutMode) simulation.toggleCrouch() }
-                    }
-
-                    // Quick 180° Tactical Turn (bottom-right left of Crouch)
-                    Surface(
-                        onClick = { if (!editLayoutMode) simulation.quickTurn180() },
-                        color = Color(0xCC1E2B30),
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 58.dp, bottom = 2.dp)
-                            .size(48.dp)
-                            .border(1.dp, SignalCyan.copy(alpha = 0.65f), CircleShape)
-                            .testTag("hud_turn_180_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = "180°",
-                                color = SignalCyan,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Black,
-                                maxLines = 1
-                            )
-                        }
                     }
 
                     // Large Red Fire Trigger (press-and-hold WITH drag-to-aim tracking)

@@ -74,17 +74,6 @@ class V300UltimateOverhaulTest {
     }
 
     @Test
-    fun quickTurn180RotatesCameraAndBodyYawTogether() {
-        val sim = GameSimulation(soundEngine = com.example.engine.SoundEngine(), onSummaryReady = {})
-        sim.startSession(PlayerProfile(userId = "u1"), stage = 1, replay = false)
-        val initialYaw = sim.playerYaw
-        sim.quickTurn180()
-        val expected = ((initialYaw + 180f) % 360f + 360f) % 360f
-        assertEquals(expected, sim.playerYaw, 0.01f)
-        assertEquals(expected, sim.characterBodyYaw, 0.01f)
-    }
-
-    @Test
     fun textInputSanitizerSupportsArabicEnglishCursorAndBackspace() {
         val arabic = TextFieldValue("مرحبا بالناجين", TextRange(5))
         val after = TextInputSanitizer.apply(arabic, maxLength = 24)

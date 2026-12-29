@@ -31,7 +31,10 @@ data class ZoneChunkMeshes(
     val bark: SimpleMesh,
     val foliage: SimpleMesh,
     val emissive: SimpleMesh,
-    val detailTier: GraphicsTier
+    val detailTier: GraphicsTier,
+    val water: SimpleMesh = PrimitiveMeshes.emptyMesh,
+    val interiorWood: SimpleMesh = PrimitiveMeshes.emptyMesh,
+    val interiorWall: SimpleMesh = PrimitiveMeshes.emptyMesh
 )
 
 class MeshBuilder(initialFloats: Int = 8192) {
@@ -393,6 +396,7 @@ class MeshBuilder(initialFloats: Int = 8192) {
 }
 
 object PrimitiveMeshes {
+    val emptyMesh: SimpleMesh by lazy { MeshBuilder(16).build() }
     val unitBox: SimpleMesh by lazy {
         MeshBuilder(128).apply { addBox(0f, 0f, 0f, 1f, 1f, 1f, 1f, 1f, 1f, uvScale = 1f) }.build()
     }

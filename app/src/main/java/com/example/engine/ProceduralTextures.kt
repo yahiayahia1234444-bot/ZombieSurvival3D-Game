@@ -83,6 +83,39 @@ class ProceduralTextures {
                     }
                 }
 
+                // Build high-detail procedural PBR pairs (albedo + Sobel normal maps) for water, interiors, roads & desert
+                val procSize = candidate.coerceAtMost(512)
+                registerProceduralPair("water_ripple", createWaterHeightMap(procSize), procSize, mip, normalStrength = 2.4f) { h ->
+                    val c = (h * 0.35f + 0.52f).coerceIn(0f, 1f)
+                    Color.rgb((c * 145f).toInt(), (c * 212f).toInt(), (c * 255f).toInt())
+                }
+                registerProceduralPair("wood_floor", createWoodFloorHeight(procSize), procSize, mip, normalStrength = 2.0f) { h ->
+                    val r = (132f + h * 76f).toInt().coerceIn(50, 235)
+                    val g = (92f + h * 58f).toInt().coerceIn(35, 195)
+                    val b = (56f + h * 40f).toInt().coerceIn(22, 145)
+                    Color.rgb(r, g, b)
+                }
+                registerProceduralPair("brick_wall", createBrickHeight(procSize), procSize, mip, normalStrength = 3.2f) { h ->
+                    val r = (108f + h * 88f).toInt().coerceIn(60, 215)
+                    val g = (76f + h * 64f).toInt().coerceIn(50, 185)
+                    val b = (66f + h * 52f).toInt().coerceIn(45, 165)
+                    Color.rgb(r, g, b)
+                }
+                registerProceduralPair("plaster_wall", createPlasterHeight(procSize), procSize, mip, normalStrength = 1.6f) { h ->
+                    val lum = (165f + h * 65f).toInt().coerceIn(115, 240)
+                    Color.rgb(lum, (lum * 0.96f).toInt(), (lum * 0.90f).toInt())
+                }
+                registerProceduralPair("cracked_asphalt", createCrackedAsphaltHeight(procSize), procSize, mip, normalStrength = 2.2f) { h ->
+                    val lum = (84f + h * 110f).toInt().coerceIn(42, 205)
+                    Color.rgb(lum, (lum * 1.01f).toInt().coerceAtMost(255), (lum * 1.04f).toInt().coerceAtMost(255))
+                }
+                registerProceduralPair("desert_ripple", createDesertRippleHeight(procSize), procSize, mip, normalStrength = 2.1f) { h ->
+                    val r = (176f + h * 66f).toInt().coerceIn(120, 248)
+                    val g = (140f + h * 58f).toInt().coerceIn(96, 218)
+                    val b = (92f + h * 46f).toInt().coerceIn(62, 165)
+                    Color.rgb(r, g, b)
+                }
+
                 groundTex = pbrPairs["asphalt"]?.albedo ?: uploadBitmap(createGroundBitmap(candidate), mip)
                 roadTex = pbrPairs["airport_tarmac"]?.albedo ?: uploadBitmap(createAsphaltBitmap(candidate), mip)
                 concreteTex = pbrPairs["concrete"]?.albedo ?: uploadBitmap(createConcreteBitmap(candidate), mip)
@@ -414,6 +447,163 @@ class ProceduralTextures {
         return bmp
     }
 
+    private fun registerProceduralPair(
+        name: String,
+        heights: FloatArray,
+        size: Int,
+        mipmap: Boolean,
+        normalStrength: Float,
+        colorizer: (Float) -> Int
+    ) {
+        val albedoBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val normalBmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val aPx = IntArray(size * size)
+        val nPx = IntArray(size * size)
+        var lumSum = 0.0
+        var lumCount = 0
+        for (y in 0 until size) {
+            val ym = (y - 1 + size) % size
+            val yp = (y + 1) % size
+            for (x in 0 until size) {
+                val xm = (x - 1 + size) % size
+                val xp = (x + 1) % size
+                val h = heights[y * size + x].coerceIn(0f, 1f)
+                val col = colorizer(h)
+                aPx[y * size + x] = col
+                if ((x and 7) == 0 && (y and 7) == 0) {
+                    lumSum += PbrShadingMath.luminance(Color.red(col) / 255f, Color.green(col) / 255f, Color.blue(col) / 255f)
+                    lumCount++
+                }
+                val dx = (heights[y * size + xp] - heights[y * size + xm]) * normalStrength
+                val dy = (heights[yp * size + x] - heights[ym * size + x]) * normalStrength
+                val dz = 1f
+                val invLen = 1f / sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(0.0001f)
+                val nx = ((-dx * invLen) * 0.5f + 0.5f).coerceIn(0f, 1f)
+                val ny = ((-dy * invLen) * 0.5f + 0.5f).coerceIn(0f, 1f)
+                val nz = ((dz * invLen) * 0.5f + 0.5f).coerceIn(0.5f, 1f)
+                nPx[y * size + x] = Color.rgb((nx * 255f).toInt(), (ny * 255f).toInt(), (nz * 255f).toInt())
+            }
+        }
+        albedoBmp.setPixels(aPx, 0, size, 0, 0, size, size)
+        normalBmp.setPixels(nPx, 0, size, 0, 0, size, size)
+        val avgLum = if (lumCount > 0) (lumSum / lumCount).toFloat().coerceIn(0.20f, 0.98f) else 0.55f
+        val aId = uploadBitmap(albedoBmp, mipmap)
+        val nId = uploadBitmap(normalBmp, mipmap)
+        if (aId != 0) {
+            pbrPairs[name] = PbrTexPair(aId, if (nId != 0) nId else flatNormalTex, avgLum)
+        }
+    }
+
+    private fun createWaterHeightMap(size: Int): FloatArray {
+        val out = FloatArray(size * size)
+        val tau = (Math.PI * 2.0).toFloat()
+        for (y in 0 until size) {
+            val v = y.toFloat() / size
+            for (x in 0 until size) {
+                val u = x.toFloat() / size
+                val w1 = sin((u * 3f + v * 2f) * tau) * 0.30f
+                val w2 = cos((u * 5f - v * 4f) * tau) * 0.22f
+                val w3 = sin((u * 9f + v * 7f) * tau) * 0.12f
+                val n = fbm(u, v, 211) * 0.36f
+                out[y * size + x] = (0.5f + (w1 + w2 + w3) * 0.48f + (n - 0.5f) * 0.55f).coerceIn(0f, 1f)
+            }
+        }
+        return out
+    }
+
+    private fun createWoodFloorHeight(size: Int): FloatArray {
+        val out = FloatArray(size * size)
+        val planks = 8
+        for (y in 0 until size) {
+            val v = y.toFloat() / size
+            val row = (v * planks).toInt()
+            val rowF = (v * planks) - row
+            val seamY = if (rowF < 0.045f || rowF > 0.955f) -0.45f else 0f
+            for (x in 0 until size) {
+                val u = x.toFloat() / size
+                val stagger = (row % 2) * 0.5f
+                val colF = ((u * 2f + stagger) % 1f)
+                val seamX = if (colF < 0.018f || colF > 0.982f) -0.42f else 0f
+                val grain = sin((v * 82f + fbm(u, v, 307 + row * 11) * 5.2f).toDouble()).toFloat() * 0.14f
+                val plankTone = hash2(row, ((u * 2f + stagger).toInt() % 4), 401) * 0.24f - 0.12f
+                out[y * size + x] = (0.58f + grain + plankTone + seamY + seamX).coerceIn(0f, 1f)
+            }
+        }
+        return out
+    }
+
+    private fun createBrickHeight(size: Int): FloatArray {
+        val out = FloatArray(size * size)
+        val rows = 10
+        val cols = 5
+        for (y in 0 until size) {
+            val v = y.toFloat() / size
+            val row = (v * rows).toInt()
+            val rf = (v * rows) - row
+            val mortarY = rf < 0.09f || rf > 0.92f
+            for (x in 0 until size) {
+                val u = x.toFloat() / size
+                val off = if (row % 2 == 0) 0f else 0.5f
+                val cf = ((u * cols + off) % 1f)
+                val mortarX = cf < 0.055f || cf > 0.945f
+                val grit = fbm(u, v, 509) * 0.24f
+                val varBrick = hash2(((u * cols + off).toInt() % cols), row, 521) * 0.22f
+                out[y * size + x] = if (mortarX || mortarY) {
+                    (0.18f + grit * 0.35f).coerceIn(0f, 1f)
+                } else {
+                    (0.62f + varBrick + grit * 0.65f).coerceIn(0f, 1f)
+                }
+            }
+        }
+        return out
+    }
+
+    private fun createPlasterHeight(size: Int): FloatArray {
+        val out = FloatArray(size * size)
+        for (y in 0 until size) {
+            val v = y.toFloat() / size
+            for (x in 0 until size) {
+                val u = x.toFloat() / size
+                val n = fbm(u, v, 607)
+                val stain = valueNoise(u, v, 6, 619) * 0.18f
+                out[y * size + x] = (0.52f + (n - 0.5f) * 0.55f - stain * 0.4f).coerceIn(0f, 1f)
+            }
+        }
+        return out
+    }
+
+    private fun createCrackedAsphaltHeight(size: Int): FloatArray {
+        val out = FloatArray(size * size)
+        for (y in 0 until size) {
+            val v = y.toFloat() / size
+            for (x in 0 until size) {
+                val u = x.toFloat() / size
+                val grit = hash2(x, y, 709) * 0.16f
+                val patch = valueNoise(u, v, 5, 727) * 0.24f
+                val crackField = kotlin.math.abs(fbm(u, v, 739) - 0.5f)
+                val crack = if (crackField < 0.018f) -0.38f else 0f
+                out[y * size + x] = (0.48f + grit + patch * 0.65f + crack).coerceIn(0f, 1f)
+            }
+        }
+        return out
+    }
+
+    private fun createDesertRippleHeight(size: Int): FloatArray {
+        val out = FloatArray(size * size)
+        val tau = (Math.PI * 2.0).toFloat()
+        for (y in 0 until size) {
+            val v = y.toFloat() / size
+            for (x in 0 until size) {
+                val u = x.toFloat() / size
+                val warp = fbm(u, v, 811) * 0.85f
+                val wave = sin((v * 10f + u * 2f + warp) * tau) * 0.5f + 0.5f
+                val grit = hash2(x, y, 829) * 0.09f
+                out[y * size + x] = (0.28f + wave * 0.62f + grit).coerceIn(0f, 1f)
+            }
+        }
+        return out
+    }
+
     companion object {
         val PBR_MATERIAL_NAMES: List<String> = listOf(
             "airport_tarmac",
@@ -429,6 +619,15 @@ class ProceduralTextures {
             "snow",
             "tactical_fabric",
             "wood_crate"
+        )
+
+        val PROCEDURAL_MATERIAL_NAMES: List<String> = listOf(
+            "water_ripple",
+            "wood_floor",
+            "brick_wall",
+            "plaster_wall",
+            "cracked_asphalt",
+            "desert_ripple"
         )
 
         val ALL_PBR_ASSET_PATHS: List<String> = PBR_MATERIAL_NAMES.flatMap { name ->

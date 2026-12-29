@@ -207,6 +207,9 @@ data class HudSnapshot(
     val bossHp: Float = 0f,
     val bossMaxHp: Float = 1f,
     val interactPromptVisible: Boolean = false,
+    val interactPromptAr: String = "تفاعل / كنز",
+    val interactPromptEn: String = "Interact / Loot",
+    val inWater: Boolean = false,
     val playerX: Float = 0f,
     val playerZ: Float = 0f,
     val playerYaw: Float = 0f,
@@ -363,6 +366,8 @@ class GameSimulation(
     var aimBlend: Float = 0f
     var cameraShake: Float = 0f
     @Volatile var dayTimeHours: Float = 14.5f
+    @Volatile var playerGroundY: Float = 0f
+    @Volatile var inWaterNow: Boolean = false
     private var zombieGroanTimer: Float = 3.5f
     var isOnlineRoom: Boolean = false
         private set
@@ -425,6 +430,7 @@ class GameSimulation(
     var remotePlayers: List<RoomPlayerState> = emptyList()
 
     private var obstaclesByZone = mutableMapOf<ZoneId, List<AabbObstacle>>()
+    private var worldDetailObstaclesByZone = mutableMapOf<ZoneId, List<AabbObstacle>>()
     var onZoneMeshRequested: ((ZoneId) -> Unit)? = null
     var onHapticFeedback: ((Int) -> Unit)? = null
     var onPvpHit: ((targetUid: String, damage: Int) -> Unit)? = null
@@ -464,9 +470,17 @@ class GameSimulation(
         }
     }
 
+    fun setWorldDetailObstacles(zone: ZoneId, obs: List<AabbObstacle>) {
+        synchronized(lock) {
+            worldDetailObstaclesByZone[zone] = obs
+        }
+    }
+
     fun getActiveObstacles(): List<AabbObstacle> {
         synchronized(lock) {
-            return obstaclesByZone[activeZone] ?: emptyList()
+            val base = obstaclesByZone[activeZone] ?: emptyList()
+            val extra = worldDetailObstaclesByZone[activeZone] ?: emptyList()
+            return if (extra.isEmpty()) base else base + extra
         }
     }
 
@@ -587,6 +601,8 @@ class GameSimulation(
             soundEngine.enabled = p.soundEnabled
 
             activeZone = stageDef.zone
+            EnterableBuildingSystem.getOrCreate(activeZone, graphicsTier)
+            EnterableBuildingSystem.resetInteractiveState(activeZone)
             activeEnvironment = StageEnvironmentCatalog.forStage(stageNumber)
             dayTimeHours = activeEnvironment.timeOfDayStart
             playerCharacter = p.characterPreset()
@@ -595,6 +611,8 @@ class GameSimulation(
             playerX = activeZone.centerX
             playerZ = activeZone.centerZ + 4f
             playerY = 0f
+            playerGroundY = 0f
+            inWaterNow = false
             playerVy = 0f
             playerYaw = 180f
             characterBodyYaw = 180f
@@ -730,20 +748,9 @@ class GameSimulation(
         }
     }
 
-    /** Instant tactical 180-degree horizontal turn synchronized with player body yaw. */
-    fun quickTurn180() {
-        synchronized(lock) {
-            if (!paused && !finished) {
-                playerYaw = ((playerYaw + 180f) % 360f + 360f) % 360f
-                characterBodyYaw = playerYaw
-                tutCameraTurnedDeg += 180f
-            }
-        }
-    }
-
     fun jump() {
         synchronized(lock) {
-            if (!paused && !finished && playerY <= 0.01f) {
+            if (!paused && !finished && playerY <= playerGroundY + 0.08f) {
                 isCrouching = false
                 playerVy = 8.6f
                 tutJumped = true
@@ -845,6 +852,62 @@ class GameSimulation(
         try {
             synchronized(lock) {
                 if (paused || finished) return
+                // 1) Interactive enterable building door or lootable interior container
+                val bInt = EnterableBuildingSystem.findNearestInteraction(activeZone, playerX, playerZ, playerY)
+                if (bInt != null) {
+                    when (bInt) {
+                        is BuildingInteraction.ToggleDoor -> {
+                            val opened = EnterableBuildingSystem.toggleDoor(bInt.door)
+                            soundEngine.playWeaponSwap()
+                            showBanner(
+                                if (opened) "تم فتح الباب" else "تم إغلاق الباب",
+                                if (opened) "Door opened" else "Door closed",
+                                1.6f
+                            )
+                            return
+                        }
+                        is BuildingInteraction.LootContainer -> {
+                            val c = bInt.container
+                            if (!c.looted) {
+                                c.looted = true
+                                val w = equippedWeapon
+                                when (c.kind) {
+                                    InteriorContainerKind.FRIDGE -> {
+                                        vitals = vitals.copy(
+                                            foodRations = vitals.foodRations + 1,
+                                            waterBottles = vitals.waterBottles + 1
+                                        )
+                                        showBanner("وجدت طعاماً وماءً في الثلاجة!", "Found Food & Water in Fridge!", 2.2f)
+                                    }
+                                    InteriorContainerKind.LOCKER -> {
+                                        reserveAmmo[w] = (reserveAmmo[w] ?: 0) + 24
+                                        grenades += 1
+                                        showBanner("وجدت ذخيرة وقنبلة في الخزانة!", "Found Ammo & Grenade in Locker!", 2.2f)
+                                    }
+                                    InteriorContainerKind.DESK -> {
+                                        cashEarned += 85
+                                        electronicsEarned += 2
+                                        showBanner("وجدت نقوداً (+85$) وإلكترونيات!", "Found +\$85 & Electronics in Desk!", 2.2f)
+                                    }
+                                    InteriorContainerKind.CRATE -> {
+                                        scrapEarned += 3
+                                        gunpowderEarned += 2
+                                        reserveAmmo[w] = (reserveAmmo[w] ?: 0) + 18
+                                        showBanner("وجدت موارد وذخيرة في الصندوق!", "Found Supplies & Ammo in Crate!", 2.2f)
+                                    }
+                                    InteriorContainerKind.CABINET -> {
+                                        medkits += 1
+                                        herbsEarned += 2
+                                        showBanner("وجدت حقيبة علاج وأعشاباً في الخزانة!", "Found Medkit & Herbs in Cabinet!", 2.2f)
+                                    }
+                                }
+                                soundEngine.playPickup()
+                                return
+                            }
+                        }
+                    }
+                }
+                // 2) Nearby world treasure chest
                 val chest = lootItems.firstOrNull {
                     it.kind == LootKind.TREASURE_CHEST &&
                         !openedChestIds.contains(it.id) &&
@@ -1192,8 +1255,8 @@ class GameSimulation(
                 val nextZ = Math3D.clamp(playerZ + mz * moveSpeed * dt, -310f, 310f)
                 val prevX = playerX
                 val prevZ = playerZ
-                if (!hitsObstacle(nextX, playerZ, 0.65f)) playerX = nextX
-                if (!hitsObstacle(playerX, nextZ, 0.65f)) playerZ = nextZ
+                if (!hitsObstacle(nextX, playerZ, 0.65f, playerY)) playerX = nextX
+                if (!hitsObstacle(playerX, nextZ, 0.65f, playerY)) playerZ = nextZ
                 val stepDist = Math3D.dist2D(prevX, prevZ, playerX, playerZ)
                 if (stepDist > 0.001f) tutMovedDistance += stepDist
                 if (sprintingNow && stepDist > 0.01f) tutSprinted = true
@@ -1211,15 +1274,23 @@ class GameSimulation(
                 characterBodyYaw = Math3D.lerpAngleDeg(characterBodyYaw, playerYaw, dt * 18f)
             }
 
-            // Gravity & jump
-            if (playerY > 0f || playerVy != 0f) {
+            // Smooth hinged door animations inside enterable buildings
+            EnterableBuildingSystem.updateDoors(activeZone, dt)
+
+            // Floor height including multi-floor stairs and interior slabs
+            playerGroundY = EnterableBuildingSystem.groundHeightAt(activeZone, playerX, playerZ, playerY)
+            if (playerY > playerGroundY || playerVy != 0f) {
                 playerY += playerVy * dt
                 playerVy -= 22f * dt
-                if (playerY <= 0f) {
-                    playerY = 0f
+                if (playerY <= playerGroundY) {
+                    playerY = playerGroundY
                     playerVy = 0f
                 }
+            } else if (playerY < playerGroundY) {
+                playerY = playerGroundY
             }
+            inWaterNow = playerY <= playerGroundY + 0.15f &&
+                EnvironmentWeatherSystem.isInWater(activeZone, playerX, playerZ) != null
 
             // Survival vitals tick (Hunger / Thirst / Energy / Stamina)
             vitals = vitals.tick(dt, inputSprinting && !inputAiming, isMovingNow)
@@ -2267,12 +2338,20 @@ class GameSimulation(
         )
     }
 
-    private fun hitsObstacle(cx: Float, cz: Float, r: Float): Boolean {
-        val list = obstaclesByZone[activeZone] ?: return false
-        for (i in list.indices) {
-            if (list[i].overlapsCircle(cx, cz, r)) return true
+    private fun hitsObstacle(cx: Float, cz: Float, r: Float, entityY: Float = 0f): Boolean {
+        val list = obstaclesByZone[activeZone]
+        if (list != null) {
+            for (i in list.indices) {
+                if (list[i].overlapsCircle(cx, cz, r)) return true
+            }
         }
-        return false
+        val extra = worldDetailObstaclesByZone[activeZone]
+        if (extra != null) {
+            for (i in extra.indices) {
+                if (extra[i].overlapsCircle(cx, cz, r)) return true
+            }
+        }
+        return EnterableBuildingSystem.blocksCircle(activeZone, cx, cz, entityY, r)
     }
 
     private fun showBanner(ar: String, en: String, duration: Float) {
@@ -2328,6 +2407,9 @@ class GameSimulation(
             val nearChest = lootItems.any {
                 it.kind == LootKind.TREASURE_CHEST && Math3D.dist2D(playerX, playerZ, it.x, it.z) <= 5.2f
             }
+            val nearBuildingInt = EnterableBuildingSystem.findNearestInteraction(activeZone, playerX, playerZ, playerY)
+            val promptAr = if (nearBuildingInt != null) EnterableBuildingSystem.promptLabel(nearBuildingInt, true) else "تفاعل / كنز"
+            val promptEn = if (nearBuildingInt != null) EnterableBuildingSystem.promptLabel(nearBuildingInt, false) else "Interact / Loot"
             return HudSnapshot(
                 hp = playerHp.toInt(),
                 maxHp = playerMaxHp.toInt(),
@@ -2354,7 +2436,10 @@ class GameSimulation(
                 bossNameEn = boss?.bossArchetype?.nameEn ?: "",
                 bossHp = boss?.hp ?: 0f,
                 bossMaxHp = boss?.maxHp ?: 1f,
-                interactPromptVisible = nearChest,
+                interactPromptVisible = nearChest || nearBuildingInt != null,
+                interactPromptAr = promptAr,
+                interactPromptEn = promptEn,
+                inWater = inWaterNow,
                 playerX = playerX,
                 playerZ = playerZ,
                 playerYaw = playerYaw,

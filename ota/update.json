@@ -1,24 +1,24 @@
 {
-  "versionCode": 11,
-  "versionName": "3.1.0",
+  "versionCode": 12,
+  "versionName": "3.2.0",
   "minSupportedVersionCode": 10,
   "updateType": "APK",
   "mandatory": false,
   "releaseDate": "2026-12-29",
-  "description": "Zombie Survival 3D – Official Version 3.1.0 (Automatic GitHub Releases OTA)",
+  "description": "Zombie Survival 3D – Official Release v3.2.0 (Graphics & Open World Environment Overhaul)",
   "changelog": [
-    "Fully automatic OTA checking on startup, periodically (30 min), and on reconnect",
-    "Removed all manual update check buttons from Home and Settings",
-    "New survival-themed metallic landscape update dialog with real progress, speed, cancel, and install controls",
-    "Strict stable-release selection with duplicate-prompt suppression and trusted SHA-256 verification",
-    "Preserved incremental OTA resource updates (update.json) with atomic swap and rollback"
+    "Enterable multi-room, multi-floor buildings with furniture, stairs, animated hinged doors, and lootable indoor containers",
+    "Dynamic day/night sky cycle with twinkling stars, moon, clouds, storm lightning flashes, and wind-swaying foliage",
+    "Animated water bodies and wet rain puddles with dual normal-map ripples, Fresnel reflections, sun glint, and splash rings",
+    "Upgraded cracked roads, crosswalks, curbs, streetlamps, traffic lights, mountains, sculpted mossy rocks, desert dunes, cacti, and detailed abandoned vehicles",
+    "Preserved all gameplay systems, saves, accounts, inventory, multiplayer, and automatic GitHub Releases OTA updater"
   ],
-  "totalSizeBytes": 36560983,
+  "totalSizeBytes": 28206259,
   "apkAssetName": "ZombieSurvival3D.apk",
-  "apkUrl": "https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/download/3.1.0/ZombieSurvival3D.apk",
-  "apkSha256": "bd8ee21b6951c64a83eaad5542a42a0a322edb61337717f2aafe6501c63bfd95",
-  "releasePageUrl": "https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/tag/3.1.0",
+  "apkUrl": "https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/download/3.2.0/ZombieSurvival3D.apk",
+  "apkSha256": "5e046e4df9d4798f219f254b16b3aed2f749fa6a9a040166f48d8a4814aa6f36",
+  "releasePageUrl": "https://github.com/yahiayahia1234444-bot/ZombieSurvival3D-Game/releases/tag/3.2.0",
   "minAndroidSdk": 24,
-  "compatibilityNotes": "Native Android API 24+ (com.aistudio.zombiesurvival3d.kqzmpw). Signed with the exact same certificate SHA-256 e443e9fee41913120c349571ac623856be2faf71c0bb54ecade91f67c6a6c5a6.",
+  "compatibilityNotes": "Native Android API 24+ (com.aistudio.zombiesurvival3d.kqzmpw). Release build signed with the exact same certificate SHA-256 e443e9fee41913120c349571ac623856be2faf71c0bb54ecade91f67c6a6c5a6.",
   "files": []
 }
