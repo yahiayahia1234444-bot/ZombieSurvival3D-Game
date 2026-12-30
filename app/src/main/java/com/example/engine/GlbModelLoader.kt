@@ -28,7 +28,9 @@ data class ParsedGlbPart(
     val maxY: Float,
     val minZ: Float,
     val maxZ: Float,
-    val isEmissive: Boolean
+    val isEmissive: Boolean,
+    val metallicFactor: Float = 0.0f,
+    val roughnessFactor: Float = 0.72f
 ) {
     val centerX: Float get() = (minX + maxX) * 0.5f
     val centerY: Float get() = (minY + maxY) * 0.5f
@@ -180,6 +182,7 @@ object GlbModelLoader {
 
             val partBuilder = MeshBuilder(2048)
             var partR = 1f; var partG = 1f; var partB = 1f
+            var partMetallic = 0.0f; var partRoughness = 0.72f
             var pMinX = Float.POSITIVE_INFINITY; var pMaxX = Float.NEGATIVE_INFINITY
             var pMinY = Float.POSITIVE_INFINITY; var pMaxY = Float.NEGATIVE_INFINITY
             var pMinZ = Float.POSITIVE_INFINITY; var pMaxZ = Float.NEGATIVE_INFINITY
@@ -206,6 +209,7 @@ object GlbModelLoader {
                 }
 
                 var baseR = 1f; var baseG = 1f; var baseB = 1f
+                var matMetallic = 0.0f; var matRoughness = 0.72f
                 val matIdx = prim.optInt("material", -1)
                 if (matIdx >= 0 && materials != null && matIdx < materials.length()) {
                     val matObj = materials.getJSONObject(matIdx)
@@ -216,6 +220,10 @@ object GlbModelLoader {
                             baseG = f.getDouble(1).toFloat()
                             baseB = f.getDouble(2).toFloat()
                         }
+                    }
+                    pbr?.let {
+                        if (it.has("metallicFactor")) matMetallic = it.optDouble("metallicFactor", 0.0).toFloat().coerceIn(0f, 1f)
+                        if (it.has("roughnessFactor")) matRoughness = it.optDouble("roughnessFactor", 0.72).toFloat().coerceIn(0.08f, 1f)
                     }
                     matObj.optJSONArray("emissiveFactor")?.let { ef ->
                         if (ef.length() >= 3) {
@@ -244,6 +252,7 @@ object GlbModelLoader {
                 }
                 if (pIdx == 0) {
                     partR = baseR; partG = baseG; partB = baseB
+                    partMetallic = matMetallic; partRoughness = matRoughness
                 }
 
                 val indices = prim.optInt("indices", -1).let {
@@ -337,7 +346,9 @@ object GlbModelLoader {
                         maxY = pMaxY,
                         minZ = pMinZ,
                         maxZ = pMaxZ,
-                        isEmissive = partEmissive
+                        isEmissive = partEmissive,
+                        metallicFactor = partMetallic,
+                        roughnessFactor = partRoughness
                     )
                 )
             }

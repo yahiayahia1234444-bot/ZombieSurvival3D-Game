@@ -11,8 +11,54 @@ import kotlin.math.sqrt
 
 /**
  * Interleaved 3D mesh: pos(3), normal(3), uv(2), color(3) = 11 floats per vertex.
+ * Lazily uploads vertex data to a static GPU VBO keyed by GL context epoch for high
+ * FPS rendering on OpenGL ES 2.0, with safe fallback to client-side vertexBuffer.
  */
 class SimpleMesh(val vertexBuffer: FloatBuffer, val vertexCount: Int) {
+    @Volatile var vboId: Int = 0
+    @Volatile var vboContextEpoch: Int = -1
+    @Volatile var vboFailed: Boolean = false
+
+    fun ensureUploaded(contextEpoch: Int): Int {
+        if (vertexCount <= 0 || vboFailed) return 0
+        if (vboId != 0 && vboContextEpoch == contextEpoch) return vboId
+        return try {
+            val ids = IntArray(1)
+            android.opengl.GLES20.glGenBuffers(1, ids, 0)
+            val id = ids[0]
+            if (id == 0) {
+                vboFailed = true
+                0
+            } else {
+                android.opengl.GLES20.glBindBuffer(android.opengl.GLES20.GL_ARRAY_BUFFER, id)
+                vertexBuffer.position(0)
+                android.opengl.GLES20.glBufferData(
+                    android.opengl.GLES20.GL_ARRAY_BUFFER,
+                    vertexCount * STRIDE_BYTES,
+                    vertexBuffer,
+                    android.opengl.GLES20.GL_STATIC_DRAW
+                )
+                android.opengl.GLES20.glBindBuffer(android.opengl.GLES20.GL_ARRAY_BUFFER, 0)
+                vboId = id
+                vboContextEpoch = contextEpoch
+                id
+            }
+        } catch (_: Throwable) {
+            vboFailed = true
+            0
+        }
+    }
+
+    fun releaseVbo() {
+        val id = vboId
+        if (id != 0) {
+            runCatching { android.opengl.GLES20.glDeleteBuffers(1, intArrayOf(id), 0) }
+        }
+        vboId = 0
+        vboContextEpoch = -1
+        vboFailed = false
+    }
+
     companion object {
         const val FLOATS_PER_VERTEX = 11
         const val STRIDE_BYTES = FLOATS_PER_VERTEX * 4
@@ -493,6 +539,32 @@ object PrimitiveMeshes {
         MeshBuilder(256).apply {
             addBox(0f, 0f, 0f, 11.4f, 0.08f, 0.36f, 0.12f, 0.13f, 0.15f)
             addBox(0f, 0f, 0f, 0.36f, 0.08f, 11.4f, 0.12f, 0.13f, 0.15f)
+        }.build()
+    }
+
+    /** Soft multi-lobed rounded volumetric cloud cluster (replaces boxy clouds). */
+    val cloudPuff: SimpleMesh by lazy {
+        MeshBuilder(2048).apply {
+            addEllipsoid(0f, 0.0f, 0f, 0.56f, 0.22f, 0.38f, 5, 8, 0.98f, 0.98f, 1.0f)
+            addEllipsoid(-0.34f, -0.05f, 0.08f, 0.36f, 0.17f, 0.28f, 4, 7, 0.90f, 0.92f, 0.96f)
+            addEllipsoid(0.32f, -0.04f, -0.06f, 0.38f, 0.18f, 0.30f, 4, 7, 0.92f, 0.93f, 0.97f)
+            addEllipsoid(0.08f, 0.11f, -0.04f, 0.34f, 0.16f, 0.26f, 4, 7, 1.0f, 1.0f, 1.0f)
+        }.build()
+    }
+
+    /** Crossed tapered translucent rain streak ribbon (replaces boxy rain particles). */
+    val rainStreak: SimpleMesh by lazy {
+        MeshBuilder(256).apply {
+            addQuad(-0.5f, -0.5f, 0f, 0f, 1f, 0.5f, -0.5f, 0f, 1f, 1f, 0.2f, 0.5f, 0f, 1f, 0f, -0.2f, 0.5f, 0f, 0f, 0f, 0f, 0f, 1f, 0.85f, 0.92f, 1.0f)
+            addQuad(0.5f, -0.5f, 0f, 0f, 1f, -0.5f, -0.5f, 0f, 1f, 1f, -0.2f, 0.5f, 0f, 1f, 0f, 0.2f, 0.5f, 0f, 0f, 0f, 0f, 0f, -1f, 0.85f, 0.92f, 1.0f)
+            addQuad(0f, -0.5f, -0.5f, 0f, 1f, 0f, -0.5f, 0.5f, 1f, 1f, 0f, 0.5f, 0.2f, 1f, 0f, 0f, 0.5f, -0.2f, 0f, 0f, 1f, 0f, 0f, 0.85f, 0.92f, 1.0f)
+        }.build()
+    }
+
+    /** Smooth low-poly diamond/octahedral mote for snow, ash, spores, dust & sandstorm particles. */
+    val softParticle: SimpleMesh by lazy {
+        MeshBuilder(512).apply {
+            addEllipsoid(0f, 0f, 0f, 0.5f, 0.5f, 0.5f, 3, 5, 1f, 1f, 1f)
         }.build()
     }
 

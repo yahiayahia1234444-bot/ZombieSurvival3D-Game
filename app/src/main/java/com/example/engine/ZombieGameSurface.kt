@@ -156,3 +156,65 @@ fun ZombieGameSurface(
         modifier = modifier
     )
 }
+
+/**
+ * Selects the best available OpenGL ES 2.0 EGLConfig:
+ * 1) RGBA8888 + 24-bit depth + 4x/2x MSAA (when anti-aliasing enabled)
+ * 2) RGBA8888 + 24-bit depth (no MSAA)
+ * 3) RGBA8888 + 16-bit depth (legacy GPU fallback)
+ */
+private class SmartEglConfigChooser(
+    private val preferMsaa: Boolean
+) : GLSurfaceView.EGLConfigChooser {
+    override fun chooseConfig(
+        egl: javax.microedition.khronos.egl.EGL10,
+        display: javax.microedition.khronos.egl.EGLDisplay
+    ): javax.microedition.khronos.egl.EGLConfig {
+        val attempts = buildList {
+            if (preferMsaa) {
+                add(attribs(depth = 24, samples = 4))
+                add(attribs(depth = 24, samples = 2))
+            }
+            add(attribs(depth = 24, samples = 0))
+            add(attribs(depth = 16, samples = 0))
+        }
+        val numConfigs = IntArray(1)
+        val configs = arrayOfNulls<javax.microedition.khronos.egl.EGLConfig>(1)
+        for (spec in attempts) {
+            if (egl.eglChooseConfig(display, spec, configs, 1, numConfigs) && numConfigs[0] > 0) {
+                configs[0]?.let { return it }
+            }
+        }
+        // Final guaranteed RGB565/16-bit fallback
+        val fallback = intArrayOf(
+            javax.microedition.khronos.egl.EGL10.EGL_RENDERABLE_TYPE, 4,
+            javax.microedition.khronos.egl.EGL10.EGL_DEPTH_SIZE, 16,
+            javax.microedition.khronos.egl.EGL10.EGL_NONE
+        )
+        require(egl.eglChooseConfig(display, fallback, configs, 1, numConfigs) && numConfigs[0] > 0) {
+            "No compatible OpenGL ES 2.0 EGLConfig found"
+        }
+        return requireNotNull(configs[0])
+    }
+
+    private fun attribs(depth: Int, samples: Int): IntArray {
+        val base = mutableListOf(
+            javax.microedition.khronos.egl.EGL10.EGL_RENDERABLE_TYPE, 4,
+            javax.microedition.khronos.egl.EGL10.EGL_RED_SIZE, 8,
+            javax.microedition.khronos.egl.EGL10.EGL_GREEN_SIZE, 8,
+            javax.microedition.khronos.egl.EGL10.EGL_BLUE_SIZE, 8,
+            javax.microedition.khronos.egl.EGL10.EGL_ALPHA_SIZE, 0,
+            javax.microedition.khronos.egl.EGL10.EGL_DEPTH_SIZE, depth,
+            javax.microedition.khronos.egl.EGL10.EGL_STENCIL_SIZE, 0
+        )
+        if (samples > 0) {
+            base.add(javax.microedition.khronos.egl.EGL10.EGL_SAMPLE_BUFFERS)
+            base.add(1)
+            base.add(javax.microedition.khronos.egl.EGL10.EGL_SAMPLES)
+            base.add(samples)
+        }
+        base.add(javax.microedition.khronos.egl.EGL10.EGL_NONE)
+        return base.toIntArray()
+    }
+}
+

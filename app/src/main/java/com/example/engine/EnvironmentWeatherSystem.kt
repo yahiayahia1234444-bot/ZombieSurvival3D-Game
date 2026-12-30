@@ -261,9 +261,10 @@ object EnvironmentWeatherSystem {
             val sx = cos(az) * cos(el) * dist
             val sy = sin(el) * dist
             val sz = sin(az) * cos(el) * dist
-            val szStar = 0.42f + (i % 4) * 0.18f
+            val szStar = 0.34f + (i % 4) * 0.16f
             val warm = if (i % 5 == 0) 0.94f else 1.0f
-            mb.addBox(sx, sy, sz, szStar, szStar, szStar, warm, 0.96f, 1.0f, 1.0f)
+            val cool = if (i % 7 == 0) 0.88f else 1.0f
+            mb.addEllipsoid(sx, sy, sz, szStar, szStar, szStar, 2, 4, warm, 0.96f, cool)
         }
         mb.build()
     }

@@ -233,15 +233,15 @@ class V230ComprehensiveTest {
         }
 
         val texs = ctx.assets.list("textures").orEmpty().filter { it.endsWith(".png") }
-        assertEquals(26, texs.size)
-        texs.filter { !it.contains("_normal") }.forEach { file ->
+        assertEquals(57, texs.size)
+        texs.filter { !it.contains("_normal") && !it.contains("_orm") }.forEach { file ->
             ctx.assets.open("textures/$file").use { input ->
                 val bmp = BitmapFactory.decodeStream(input)
                 assertNotNull("PNG decode failed: $file", bmp)
                 var lumSum = 0.0
                 var samples = 0
-                val stepX = (bmp!!.width / 8).coerceAtLeast(1)
-                val stepY = (bmp.height / 8).coerceAtLeast(1)
+                val stepX = (bmp!!.width / 17).coerceAtLeast(1)
+                val stepY = (bmp.height / 17).coerceAtLeast(1)
                 for (y in 0 until bmp.height step stepY) {
                     for (x in 0 until bmp.width step stepX) {
                         val c = bmp.getPixel(x, y)

@@ -14,19 +14,22 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Loads all 26 bundled PBR PNG textures (13 Albedo + 13 Normal maps) from
- * `app/src/main/assets/textures/pbr/` scaled to the active GraphicsTier resolution,
- * with automatic mipmaps and safe procedural fallback if any texture fails to decode.
+ * Loads all 57 bundled PBR PNG textures (19 Albedo + 19 Normal + 19 ORM maps:
+ * 13 core materials at 1024x1024 albedo/normal + 512x512 ORM, and 6 extra materials
+ * at 512x512) from `app/src/main/assets/textures/pbr/` using `inSampleSize` decoding
+ * so ONLY the active GraphicsTier resolution is allocated in RAM and GPU memory.
  */
 data class PbrTexPair(
     val albedo: Int,
     val normal: Int,
-    val avgLum: Float = 0.5f
+    val avgLum: Float = 0.5f,
+    val orm: Int = 0
 )
 
 class ProceduralTextures {
     var whiteTex: Int = 0
     var flatNormalTex: Int = 0
+    var defaultOrmTex: Int = 0
     var shadowTex: Int = 0
     var neutralFallbackTex: Int = 0
 
@@ -43,11 +46,33 @@ class ProceduralTextures {
     private val allLoadedIds = mutableListOf<Int>()
     private var builtSize: Int = -1
     private var builtMip: Boolean = false
+    private var glAnisoMax: Float = 0f
+    private var glMaxTexSize: Int = 2048
 
     val loadedPbrTextureCount: Int get() = pbrPairs.size * 2
 
+    private fun queryGlCapabilities() {
+        val maxArr = IntArray(1)
+        runCatching {
+            GLES20.glGetIntegerv(GLES20.GL_MAX_TEXTURE_SIZE, maxArr, 0)
+            if (maxArr[0] >= 256) glMaxTexSize = maxArr[0]
+        }
+        val exts = runCatching { GLES20.glGetString(GLES20.GL_EXTENSIONS) ?: "" }.getOrDefault("")
+        if (exts.contains("GL_EXT_texture_filter_anisotropic")) {
+            val fArr = FloatArray(1)
+            runCatching {
+                GLES20.glGetFloatv(GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT, fArr, 0)
+                glAnisoMax = fArr[0].coerceAtLeast(0f)
+            }
+        } else {
+            glAnisoMax = 0f
+        }
+    }
+
     fun ensureBuilt(size: Int, useMipmaps: Boolean, context: Context? = null) {
-        val requested = size.coerceIn(128, 1024)
+        queryGlCapabilities()
+        val safeMax = glMaxTexSize.coerceIn(256, 1024)
+        val requested = size.coerceIn(128, safeMax)
         if (builtSize == requested && builtMip == useMipmaps && groundTex != 0) return
         val candidates = listOf(requested, 512, 256, 128).filter { it <= requested }.distinct()
         for (candidate in candidates) {
@@ -56,15 +81,23 @@ class ProceduralTextures {
                 val mip = useMipmaps && candidate >= 256
                 whiteTex = uploadBitmap(createSolidColor(Color.WHITE), false)
                 flatNormalTex = uploadBitmap(createSolidColor(Color.rgb(128, 128, 255)), false)
+                defaultOrmTex = uploadBitmap(createSolidColor(Color.rgb(255, 184, 0)), false) // AO=1.0, Rough=0.72, Metal=0.0
                 neutralFallbackTex = uploadBitmap(createSolidColor(Color.rgb(184, 189, 194)), false)
                 shadowTex = uploadBitmap(createSoftShadowBitmap(candidate.coerceAtMost(256)), false, clampEdge = true)
 
                 if (context != null) {
+                    val ormTarget = candidate.coerceAtMost(512)
                     for (name in PBR_MATERIAL_NAMES) {
                         val (albedoId, avgLum) = loadAssetPngWithLum(context, "textures/pbr/${name}_albedo.png", candidate, mip)
                         val (normalId, _) = loadAssetPngWithLum(context, "textures/pbr/${name}_normal.png", candidate, mip, computeLum = false)
+                        val (ormId, _) = loadAssetPngWithLum(context, "textures/pbr/${name}_orm.png", ormTarget, mip, computeLum = false)
                         if (albedoId != 0 && normalId != 0) {
-                            pbrPairs[name] = PbrTexPair(albedoId, normalId, avgLum.coerceIn(0.18f, 1.0f))
+                            pbrPairs[name] = PbrTexPair(
+                                albedo = albedoId,
+                                normal = normalId,
+                                avgLum = avgLum.coerceIn(0.18f, 1.0f),
+                                orm = if (ormId != 0) ormId else defaultOrmTex
+                            )
                         } else {
                             val fbBmp = if (albedoId == 0) createProceduralFallback(name, candidate) else null
                             val fbLum = if (fbBmp != null) computeBitmapMeanLuminance(fbBmp) else avgLum
@@ -75,54 +108,83 @@ class ProceduralTextures {
                                 IllegalStateException("Fallback used for $name (albedo=$albedoId, normal=$normalId)")
                             )
                             pbrPairs[name] = PbrTexPair(
-                                if (fbA != 0) fbA else neutralFallbackTex,
-                                fbN,
-                                fbLum.coerceIn(0.25f, 1.0f)
+                                albedo = if (fbA != 0) fbA else neutralFallbackTex,
+                                normal = fbN,
+                                avgLum = fbLum.coerceIn(0.25f, 1.0f),
+                                orm = if (ormId != 0) ormId else defaultOrmTex
+                            )
+                        }
+                    }
+
+                    // Load the 6 extra pre-baked PBR sets from assets (instant startup, no CPU noise stall!)
+                    val extraTarget = candidate.coerceAtMost(512)
+                    for (name in PROCEDURAL_MATERIAL_NAMES) {
+                        val (aId, lum) = loadAssetPngWithLum(context, "textures/pbr/${name}_albedo.png", extraTarget, mip)
+                        val (nId, _) = loadAssetPngWithLum(context, "textures/pbr/${name}_normal.png", extraTarget, mip, computeLum = false)
+                        val (oId, _) = loadAssetPngWithLum(context, "textures/pbr/${name}_orm.png", extraTarget.coerceAtMost(256), mip, computeLum = false)
+                        if (aId != 0 && nId != 0) {
+                            pbrPairs[name] = PbrTexPair(
+                                albedo = aId,
+                                normal = nId,
+                                avgLum = lum.coerceIn(0.18f, 1.0f),
+                                orm = if (oId != 0) oId else defaultOrmTex
                             )
                         }
                     }
                 }
 
-                // Build high-detail procedural PBR pairs (albedo + Sobel normal maps) for water, interiors, roads & desert
-                val procSize = candidate.coerceAtMost(512)
-                registerProceduralPair("water_ripple", createWaterHeightMap(procSize), procSize, mip, normalStrength = 2.4f) { h ->
-                    val c = (h * 0.35f + 0.52f).coerceIn(0f, 1f)
-                    Color.rgb((c * 145f).toInt(), (c * 212f).toInt(), (c * 255f).toInt())
+                // Procedural fallback only for any extra material not already loaded from assets
+                val procSize = candidate.coerceAtMost(256)
+                if (!pbrPairs.containsKey("water_ripple")) {
+                    registerProceduralPair("water_ripple", createWaterHeightMap(procSize), procSize, mip, normalStrength = 2.4f) { h ->
+                        val c = (h * 0.35f + 0.52f).coerceIn(0f, 1f)
+                        Color.rgb((c * 145f).toInt(), (c * 212f).toInt(), (c * 255f).toInt())
+                    }
                 }
-                registerProceduralPair("wood_floor", createWoodFloorHeight(procSize), procSize, mip, normalStrength = 2.0f) { h ->
-                    val r = (132f + h * 76f).toInt().coerceIn(50, 235)
-                    val g = (92f + h * 58f).toInt().coerceIn(35, 195)
-                    val b = (56f + h * 40f).toInt().coerceIn(22, 145)
-                    Color.rgb(r, g, b)
+                if (!pbrPairs.containsKey("wood_floor")) {
+                    registerProceduralPair("wood_floor", createWoodFloorHeight(procSize), procSize, mip, normalStrength = 2.0f) { h ->
+                        val r = (132f + h * 76f).toInt().coerceIn(50, 235)
+                        val g = (92f + h * 58f).toInt().coerceIn(35, 195)
+                        val b = (56f + h * 40f).toInt().coerceIn(22, 145)
+                        Color.rgb(r, g, b)
+                    }
                 }
-                registerProceduralPair("brick_wall", createBrickHeight(procSize), procSize, mip, normalStrength = 3.2f) { h ->
-                    val r = (108f + h * 88f).toInt().coerceIn(60, 215)
-                    val g = (76f + h * 64f).toInt().coerceIn(50, 185)
-                    val b = (66f + h * 52f).toInt().coerceIn(45, 165)
-                    Color.rgb(r, g, b)
+                if (!pbrPairs.containsKey("brick_wall")) {
+                    registerProceduralPair("brick_wall", createBrickHeight(procSize), procSize, mip, normalStrength = 3.2f) { h ->
+                        val r = (108f + h * 88f).toInt().coerceIn(60, 215)
+                        val g = (76f + h * 64f).toInt().coerceIn(50, 185)
+                        val b = (66f + h * 52f).toInt().coerceIn(45, 165)
+                        Color.rgb(r, g, b)
+                    }
                 }
-                registerProceduralPair("plaster_wall", createPlasterHeight(procSize), procSize, mip, normalStrength = 1.6f) { h ->
-                    val lum = (165f + h * 65f).toInt().coerceIn(115, 240)
-                    Color.rgb(lum, (lum * 0.96f).toInt(), (lum * 0.90f).toInt())
+                if (!pbrPairs.containsKey("plaster_wall")) {
+                    registerProceduralPair("plaster_wall", createPlasterHeight(procSize), procSize, mip, normalStrength = 1.6f) { h ->
+                        val lum = (165f + h * 65f).toInt().coerceIn(115, 240)
+                        Color.rgb(lum, (lum * 0.96f).toInt(), (lum * 0.90f).toInt())
+                    }
                 }
-                registerProceduralPair("cracked_asphalt", createCrackedAsphaltHeight(procSize), procSize, mip, normalStrength = 2.2f) { h ->
-                    val lum = (84f + h * 110f).toInt().coerceIn(42, 205)
-                    Color.rgb(lum, (lum * 1.01f).toInt().coerceAtMost(255), (lum * 1.04f).toInt().coerceAtMost(255))
+                if (!pbrPairs.containsKey("cracked_asphalt")) {
+                    registerProceduralPair("cracked_asphalt", createCrackedAsphaltHeight(procSize), procSize, mip, normalStrength = 2.2f) { h ->
+                        val lum = (84f + h * 110f).toInt().coerceIn(42, 205)
+                        Color.rgb(lum, (lum * 1.01f).toInt().coerceAtMost(255), (lum * 1.04f).toInt().coerceAtMost(255))
+                    }
                 }
-                registerProceduralPair("desert_ripple", createDesertRippleHeight(procSize), procSize, mip, normalStrength = 2.1f) { h ->
-                    val r = (176f + h * 66f).toInt().coerceIn(120, 248)
-                    val g = (140f + h * 58f).toInt().coerceIn(96, 218)
-                    val b = (92f + h * 46f).toInt().coerceIn(62, 165)
-                    Color.rgb(r, g, b)
+                if (!pbrPairs.containsKey("desert_ripple")) {
+                    registerProceduralPair("desert_ripple", createDesertRippleHeight(procSize), procSize, mip, normalStrength = 2.1f) { h ->
+                        val r = (176f + h * 66f).toInt().coerceIn(120, 248)
+                        val g = (140f + h * 58f).toInt().coerceIn(96, 218)
+                        val b = (92f + h * 46f).toInt().coerceIn(62, 165)
+                        Color.rgb(r, g, b)
+                    }
                 }
 
-                groundTex = pbrPairs["asphalt"]?.albedo ?: uploadBitmap(createGroundBitmap(candidate), mip)
-                roadTex = pbrPairs["airport_tarmac"]?.albedo ?: uploadBitmap(createAsphaltBitmap(candidate), mip)
-                concreteTex = pbrPairs["concrete"]?.albedo ?: uploadBitmap(createConcreteBitmap(candidate), mip)
-                metalTex = pbrPairs["metal_rusted"]?.albedo ?: uploadBitmap(createMetalBitmap(candidate), mip)
-                barkTex = pbrPairs["bark"]?.albedo ?: uploadBitmap(createBarkBitmap(candidate), mip)
-                foliageTex = pbrPairs["foliage"]?.albedo ?: uploadBitmap(createFoliageBitmap(candidate), mip)
-                fabricTex = pbrPairs["tactical_fabric"]?.albedo ?: uploadBitmap(createFabricBitmap(candidate.coerceAtMost(512)), mip)
+                groundTex = pbrPairs["asphalt"]?.albedo ?: uploadBitmap(createGroundBitmap(candidate.coerceAtMost(256)), mip)
+                roadTex = pbrPairs["airport_tarmac"]?.albedo ?: uploadBitmap(createAsphaltBitmap(candidate.coerceAtMost(256)), mip)
+                concreteTex = pbrPairs["concrete"]?.albedo ?: uploadBitmap(createConcreteBitmap(candidate.coerceAtMost(256)), mip)
+                metalTex = pbrPairs["metal_rusted"]?.albedo ?: uploadBitmap(createMetalBitmap(candidate.coerceAtMost(256)), mip)
+                barkTex = pbrPairs["bark"]?.albedo ?: uploadBitmap(createBarkBitmap(candidate.coerceAtMost(256)), mip)
+                foliageTex = pbrPairs["foliage"]?.albedo ?: uploadBitmap(createFoliageBitmap(candidate.coerceAtMost(256)), mip)
+                fabricTex = pbrPairs["tactical_fabric"]?.albedo ?: uploadBitmap(createFabricBitmap(candidate.coerceAtMost(256)), mip)
 
                 builtSize = requested
                 builtMip = useMipmaps
@@ -154,7 +216,7 @@ class ProceduralTextures {
             neutralFallbackTex != 0 -> neutralFallbackTex
             else -> whiteTex
         }
-        return PbrTexPair(safeTex, flatNormalTex, avgLum = 0.72f)
+        return PbrTexPair(safeTex, flatNormalTex, avgLum = 0.72f, orm = defaultOrmTex)
     }
 
     fun groundPairForZone(zone: ZoneId): PbrTexPair = when (zone.biomeFamily) {
@@ -189,7 +251,7 @@ class ProceduralTextures {
         }
         allLoadedIds.clear()
         pbrPairs.clear()
-        whiteTex = 0; flatNormalTex = 0; shadowTex = 0; neutralFallbackTex = 0
+        whiteTex = 0; flatNormalTex = 0; defaultOrmTex = 0; shadowTex = 0; neutralFallbackTex = 0
         groundTex = 0; roadTex = 0; concreteTex = 0
         metalTex = 0; barkTex = 0; foliageTex = 0; fabricTex = 0
         builtSize = -1
@@ -232,8 +294,22 @@ class ProceduralTextures {
         computeLum: Boolean = true
     ): Pair<Int, Float> {
         return try {
-            val raw = context.assets.open(assetPath).use { it.readBytes() }
-            val decoded = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return 0 to 0.5f
+            val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.assets.open(assetPath).use { BitmapFactory.decodeStream(it, null, boundsOpts) }
+            val srcMax = maxOf(boundsOpts.outWidth, boundsOpts.outHeight)
+            var sample = 1
+            if (srcMax > targetSize) {
+                while (srcMax / (sample * 2) >= targetSize) {
+                    sample *= 2
+                }
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = context.assets.open(assetPath).use {
+                BitmapFactory.decodeStream(it, null, decodeOpts)
+            } ?: return 0 to 0.5f
             val bmp = if (decoded.width > targetSize || decoded.height > targetSize) {
                 Bitmap.createScaledBitmap(decoded, targetSize, targetSize, true).also {
                     if (it !== decoded) decoded.recycle()
@@ -264,6 +340,16 @@ class ProceduralTextures {
             GLES20.GL_TEXTURE_MIN_FILTER,
             if (mipmap) GLES20.GL_LINEAR_MIPMAP_LINEAR else GLES20.GL_LINEAR
         )
+        if (mipmap && glAnisoMax >= 2f && !clampEdge) {
+            val targetAniso = if (bmp.width >= 1024) 8f else if (bmp.width >= 512) 4f else 2f
+            runCatching {
+                GLES20.glTexParameterf(
+                    GLES20.GL_TEXTURE_2D,
+                    GL_TEXTURE_MAX_ANISOTROPY_EXT,
+                    targetAniso.coerceAtMost(glAnisoMax)
+                )
+            }
+        }
         if (bmp.isRecycled) return 0
         GLUtils.texImage2D(GLES20.GL_TEXTURE_2D, 0, bmp, 0)
         if (mipmap) {
@@ -605,6 +691,9 @@ class ProceduralTextures {
     }
 
     companion object {
+        private const val GL_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FE
+        private const val GL_MAX_TEXTURE_MAX_ANISOTROPY_EXT = 0x84FF
+
         val PBR_MATERIAL_NAMES: List<String> = listOf(
             "airport_tarmac",
             "asphalt",
@@ -632,6 +721,10 @@ class ProceduralTextures {
 
         val ALL_PBR_ASSET_PATHS: List<String> = PBR_MATERIAL_NAMES.flatMap { name ->
             listOf("textures/pbr/${name}_albedo.png", "textures/pbr/${name}_normal.png")
+        }
+
+        val ALL_ORM_ASSET_PATHS: List<String> = (PBR_MATERIAL_NAMES + PROCEDURAL_MATERIAL_NAMES).map { name ->
+            "textures/pbr/${name}_orm.png"
         }
     }
 }

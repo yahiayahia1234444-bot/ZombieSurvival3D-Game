@@ -1698,12 +1698,23 @@ class GameSimulation(
         dx: Float, dy: Float, dz: Float,
         maxDist: Float
     ): Float {
-        val obs = obstaclesByZone[activeZone] ?: return maxDist
         var best = maxDist
-        for (i in obs.indices) {
-            val d = Math3D.rayAabbIntersectDistance3D(ox, oy, oz, dx, dy, dz, obs[i], best)
-            if (d != null && d < best) best = d
+        val obs = obstaclesByZone[activeZone]
+        if (obs != null) {
+            for (i in obs.indices) {
+                val d = Math3D.rayAabbIntersectDistance3D(ox, oy, oz, dx, dy, dz, obs[i], best)
+                if (d != null && d < best) best = d
+            }
         }
+        val extra = worldDetailObstaclesByZone[activeZone]
+        if (extra != null) {
+            for (i in extra.indices) {
+                val d = Math3D.rayAabbIntersectDistance3D(ox, oy, oz, dx, dy, dz, extra[i], best)
+                if (d != null && d < best) best = d
+            }
+        }
+        val buildingDist = EnterableBuildingSystem.nearestHitDistance(activeZone, ox, oy, oz, dx, dy, dz, best)
+        if (buildingDist < best) best = buildingDist
         return best
     }
 

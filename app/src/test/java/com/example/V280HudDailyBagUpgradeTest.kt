@@ -220,7 +220,9 @@ class V280HudDailyBagUpgradeTest {
         assertTrue(GraphicsTier.STANDARD.renderScale < GraphicsTier.HIGH.renderScale)
         assertTrue(GraphicsTier.HIGH.renderScale <= GraphicsTier.ULTRA.renderScale)
         assertTrue(GraphicsTier.SMOOTH.drawDistance < GraphicsTier.ULTRA.drawDistance)
-        assertTrue(GraphicsTier.ULTRA.renderScale <= 0.95f) // Avoids full-res stall on mid-range GPUs
+        assertTrue(GraphicsTier.ULTRA.renderScale <= 1.0f) // Full native resolution on Ultra
+        assertEquals(1.0f, GraphicsTier.ULTRA.renderScale, 0.001f)
+        assertEquals(1.0f, GraphicsTier.HIGH.renderScale, 0.001f)
         assertTrue(GraphicsTier.SMOOTH.renderScale <= 0.68f) // Lightweight 30 FPS target
     }
 }

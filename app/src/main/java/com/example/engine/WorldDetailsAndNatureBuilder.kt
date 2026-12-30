@@ -69,7 +69,7 @@ object WorldDetailsAndNatureBuilder {
 
         // 2. Upgraded streets: curbs, crosswalks, lane markings, manholes, storm drains, streetlamps & traffic lights
         if (isUrban) {
-            buildStreetDetails(road, concrete, metal, emissive, lamps, cx, cz, tier)
+            buildStreetDetails(road, concrete, metal, emissive, lamps, obstacles, cx, cz, tier)
         } else {
             // Rural / desert dirt edge markers & lanterns along trail
             for (s in listOf(-24f, -12f, 12f, 24f)) {
@@ -78,6 +78,7 @@ object WorldDetailsAndNatureBuilder {
                 bark.addBox(lx, 1.8f, lz, 0.22f, 3.6f, 0.22f, 0.36f, 0.26f, 0.16f, 0.5f)
                 emissive.addBox(lx, 3.68f, lz, 0.32f, 0.32f, 0.32f, 1.0f, 0.80f, 0.42f)
                 lamps.add(floatArrayOf(lx, 3.6f, lz, 1.0f, 0.78f, 0.40f))
+                obstacles.add(AabbObstacle.fromCenter(lx, lz, 0.42f, 0.42f, 3.8f))
             }
         }
 
@@ -92,7 +93,7 @@ object WorldDetailsAndNatureBuilder {
         } else if (isDesert) {
             buildDetailedPickup(metal, concrete, cx - 12f, cz + 19f, 0.62f, 0.44f, 0.28f)
             obstacles.add(AabbObstacle.fromCenter(cx - 12f, cz + 19f, 2.3f, 4.8f))
-            buildDesertDunesAndCacti(desert, bark, foliage, cx, cz, tier)
+            buildDesertDunesAndCacti(desert, bark, foliage, obstacles, cx, cz, tier)
         } else {
             buildDetailedPickup(metal, concrete, cx + 13f, cz + 21f, 0.28f, 0.38f, 0.30f)
             obstacles.add(AabbObstacle.fromCenter(cx + 13f, cz + 21f, 2.3f, 4.8f))
@@ -112,6 +113,7 @@ object WorldDetailsAndNatureBuilder {
                 else -> Triple(0.42f, 0.44f, 0.41f)
             }
             addSculptedRockCluster(concrete, foliage, rx, rz, scale, rr, rg, rb, hasMoss = !isDesert && !isSnow)
+            obstacles.add(AabbObstacle.fromCenter(rx + 0.2f * scale, rz, 2.1f * scale, 1.8f * scale, 1.65f * scale))
         }
 
         // 5. Swaying trees, bushes & tall grass clusters (placed in safe perimeter ring)
@@ -126,10 +128,14 @@ object WorldDetailsAndNatureBuilder {
             val dist = 31f + (i % 3) * 12f
             val tx = cx + cos(angle) * dist
             val tz = cz + sin(angle) * dist
+            val treeScale = 0.9f + (i % 3) * 0.30f
             if (isDesert) {
-                addDeadDesertTree(bark, tx, tz, 0.9f + (i % 3) * 0.28f)
+                val ds = 0.9f + (i % 3) * 0.28f
+                addDeadDesertTree(bark, tx, tz, ds)
+                obstacles.add(AabbObstacle.fromCenter(tx, tz, 0.75f * ds, 0.75f * ds, 3.8f * ds))
             } else {
-                addDetailedTree(bark, foliage, tx, tz, 0.9f + (i % 3) * 0.30f, isPine = isSnow || i % 2 == 0, isSnow = isSnow)
+                addDetailedTree(bark, foliage, tx, tz, treeScale, isPine = isSnow || i % 2 == 0, isSnow = isSnow)
+                obstacles.add(AabbObstacle.fromCenter(tx, tz, 1.1f * treeScale, 1.1f * treeScale, 5.4f * treeScale))
             }
         }
 
@@ -156,7 +162,9 @@ object WorldDetailsAndNatureBuilder {
             addShippingContainer(metal, cx + 36f, cz + 30f, 0.64f, 0.26f, 0.22f)
             obstacles.add(AabbObstacle.fromCenter(cx + 36f, cz + 30f, 2.7f, 6.2f))
             addBarrelCluster(metal, cx - 14.5f, cz + 10.5f)
+            obstacles.add(AabbObstacle.fromCenter(cx - 14.15f, cz + 10.9f, 1.6f, 1.6f, 1.1f))
             addBarrelCluster(metal, cx + 14.0f, cz - 8.5f)
+            obstacles.add(AabbObstacle.fromCenter(cx + 14.35f, cz - 8.1f, 1.6f, 1.6f, 1.1f))
         }
 
         return WorldDetailMeshes(
@@ -205,6 +213,7 @@ object WorldDetailsAndNatureBuilder {
         metal: MeshBuilder,
         emissive: MeshBuilder,
         lamps: MutableList<FloatArray>,
+        obstacles: MutableList<AabbObstacle>,
         cx: Float,
         cz: Float,
         tier: GraphicsTier
@@ -246,6 +255,7 @@ object WorldDetailsAndNatureBuilder {
                 metal.addBox(px - side * 0.95f, 6.32f, pz, 1.9f, 0.14f, 0.18f, 0.28f, 0.30f, 0.32f, 0.5f)
                 emissive.addBox(px - side * 1.65f, 6.18f, pz, 0.52f, 0.14f, 0.34f, 1.0f, 0.88f, 0.56f)
                 lamps.add(floatArrayOf(px - side * 1.65f, 6.0f, pz, 1.0f, 0.86f, 0.52f))
+                obstacles.add(AabbObstacle.fromCenter(px, pz, 0.42f, 0.42f, 6.4f))
             }
             lz += step
         }
@@ -254,6 +264,7 @@ object WorldDetailsAndNatureBuilder {
         val tx = cx + 6.9f
         val tz = cz + 12.2f
         metal.addBox(tx, 2.7f, tz, 0.22f, 5.4f, 0.22f, 0.24f, 0.26f, 0.28f, 0.5f)
+        obstacles.add(AabbObstacle.fromCenter(tx, tz, 0.45f, 0.45f, 5.4f))
         metal.addBox(tx - 1.5f, 5.2f, tz, 3.2f, 0.16f, 0.16f, 0.24f, 0.26f, 0.28f, 0.5f)
         metal.addBox(tx - 2.6f, 4.75f, tz, 0.36f, 1.05f, 0.34f, 0.14f, 0.14f, 0.16f, 0.5f)
         emissive.addBox(tx - 2.6f, 5.05f, tz + 0.18f, 0.18f, 0.18f, 0.05f, 1.0f, 0.16f, 0.12f)
@@ -314,6 +325,7 @@ object WorldDetailsAndNatureBuilder {
         desert: MeshBuilder,
         bark: MeshBuilder,
         foliage: MeshBuilder,
+        obstacles: MutableList<AabbObstacle>,
         cx: Float,
         cz: Float,
         tier: GraphicsTier
@@ -340,9 +352,11 @@ object WorldDetailsAndNatureBuilder {
                 foliage.addBox(kx - 0.50f, h * 0.42f, kz, 0.60f, 0.22f, 0.22f, 0.20f, 0.42f, 0.18f, 0.8f)
                 foliage.addTaperedCylinderY(kx - 0.76f, h * 0.42f, kz, 0.15f, 0.13f, 0.92f, 6, 0.20f, 0.42f, 0.18f)
             }
+            obstacles.add(AabbObstacle.fromCenter(kx, kz, 0.72f, 0.72f, h))
         }
         // Abandoned desert camp frame
         bark.addOrientedSegment(cx - 28f, 0f, cz + 26f, cx - 26f, 2.2f, cz + 28f, 0.10f, 0.10f, 5, 0.46f, 0.34f, 0.20f)
+        obstacles.add(AabbObstacle.fromCenter(cx - 27f, cz + 27f, 1.4f, 1.4f, 2.2f))
     }
 
     private fun addSculptedRockCluster(
@@ -383,8 +397,11 @@ object WorldDetailsAndNatureBuilder {
                 foliage.addTaperedCylinderY(x, ty, z, tw, 0.14f * scale, 2.3f * scale, 7, fr, fg + tier * 0.04f, fb)
             }
         } else {
+            bark.addOrientedSegment(x, h * 0.58f, z, x - 0.85f * scale, h * 0.82f, z + 0.45f * scale, 0.14f * scale, 0.06f * scale, 5, 0.34f, 0.24f, 0.16f)
+            bark.addOrientedSegment(x, h * 0.55f, z, x + 0.88f * scale, h * 0.80f, z - 0.48f * scale, 0.14f * scale, 0.06f * scale, 5, 0.34f, 0.24f, 0.16f)
             foliage.addEllipsoid(x, h * 0.95f, z, 2.3f * scale, 1.8f * scale, 2.1f * scale, 5, 7, fr, fg + 0.06f, fb)
             foliage.addEllipsoid(x + 1.0f * scale, h * 0.80f, z - 0.6f * scale, 1.5f * scale, 1.2f * scale, 1.4f * scale, 4, 6, fr * 0.92f, fg + 0.02f, fb)
+            foliage.addEllipsoid(x - 0.95f * scale, h * 0.82f, z + 0.55f * scale, 1.45f * scale, 1.15f * scale, 1.35f * scale, 4, 6, fr * 0.88f, fg + 0.04f, fb)
         }
     }
 

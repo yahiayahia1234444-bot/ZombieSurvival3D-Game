@@ -37,6 +37,33 @@ data class SolidWallBox(
         val dz = cz - clampedZ
         return dx * dx + dz * dz < radius * radius
     }
+
+    fun rayIntersectDistance3D(
+        ox: Float, oy: Float, oz: Float,
+        dx: Float, dy: Float, dz: Float,
+        maxDist: Float
+    ): Float? {
+        var tMin = 0f
+        var tMax = maxDist
+
+        fun slab(o: Float, d: Float, lo: Float, hi: Float): Boolean {
+            if (abs(d) < 1e-6f) return o in lo..hi
+            val inv = 1f / d
+            var t1 = (lo - o) * inv
+            var t2 = (hi - o) * inv
+            if (t1 > t2) {
+                val tmp = t1; t1 = t2; t2 = tmp
+            }
+            tMin = maxOf(tMin, t1)
+            tMax = minOf(tMax, t2)
+            return tMin <= tMax
+        }
+
+        if (!slab(ox, dx, minX, maxX)) return null
+        if (!slab(oy, dy, minY, maxY)) return null
+        if (!slab(oz, dz, minZ, maxZ)) return null
+        return if (tMin in 0f..maxDist) tMin else null
+    }
 }
 
 /**
@@ -124,6 +151,34 @@ data class InteractiveDoor(
         val dz = cz - pz
         val minDist = radius + thickness * 0.5f
         return dx * dx + dz * dz < minDist * minDist
+    }
+
+    /**
+     * Tests a 3D ray against the closed/mostly-closed door panel segment.
+     * Returns null when the door is open enough for bullets to pass through.
+     */
+    fun rayIntersectDistance3D(
+        ox: Float, oy: Float, oz: Float,
+        dx: Float, dy: Float, dz: Float,
+        maxDist: Float
+    ): Float? {
+        if (openProgress >= 0.70f) return null
+        val rad = Math.toRadians(currentYawDeg.toDouble())
+        val ux = cos(rad).toFloat()
+        val uz = -sin(rad).toFloat()
+        // Normal to door face in XZ
+        val nx = -uz
+        val nz = ux
+        val denom = dx * nx + dz * nz
+        if (abs(denom) < 1e-5f) return null
+        val t = ((hingeX - ox) * nx + (hingeZ - oz) * nz) / denom
+        if (t < 0f || t > maxDist) return null
+        val hy = oy + dy * t
+        if (hy < hingeY || hy > hingeY + height) return null
+        val hx = ox + dx * t - hingeX
+        val hz = oz + dz * t - hingeZ
+        val along = hx * ux + hz * uz
+        return if (along in -thickness..width + thickness) t else null
     }
 }
 
@@ -259,6 +314,31 @@ object EnterableBuildingSystem {
             }
         }
         return false
+    }
+
+    /**
+     * Computes nearest ray intersection distance against all solid building walls and
+     * closed/mostly-closed doors in the specified zone so bullets cannot shoot through interiors.
+     */
+    fun nearestHitDistance(
+        zone: ZoneId,
+        ox: Float, oy: Float, oz: Float,
+        dx: Float, dy: Float, dz: Float,
+        maxDist: Float
+    ): Float {
+        val data = zoneCache[zone] ?: return maxDist
+        var best = maxDist
+        for (b in data.buildings) {
+            for (w in b.walls) {
+                val d = w.rayIntersectDistance3D(ox, oy, oz, dx, dy, dz, best)
+                if (d != null && d < best) best = d
+            }
+            for (door in b.doors) {
+                val d = door.rayIntersectDistance3D(ox, oy, oz, dx, dy, dz, best)
+                if (d != null && d < best) best = d
+            }
+        }
+        return best
     }
 
     /**

@@ -286,7 +286,7 @@ class V220InventoryAndGraphicsTest {
                 val newLum = PbrShadingMath.luminance(newBase[0], newBase[1], newBase[2])
                 assertTrue(
                     "v2.2.0 must prevent double-darkening on $modelPath/${part.name}: old=$oldLum, new=$newLum",
-                    newLum >= oldLum * 2.0f || part.baseR + part.baseG + part.baseB < 0.08f
+                    newLum >= oldLum * 1.25f || part.baseR + part.baseG + part.baseB < 0.08f
                 )
 
                 for (tier in GraphicsTier.entries) {

@@ -467,6 +467,7 @@ object ZoneBiomeBuilders {
                 metal.addTaperedCylinderY(cx + lx, 0f, cz + lz, 0.24f, 0.14f, 6.8f, 6, 0.26f, 0.30f, 0.32f)
                 metal.addOrientedSegment(cx + lx, 6.6f, cz + lz, cx + lx, 6.95f, cz + lz + armDir * 2.1f, 0.10f, 0.08f, 5, 0.28f, 0.31f, 0.34f)
                 emissive.addBox(cx + lx, 6.8f, cz + lz + armDir * 2.2f, 0.95f, 0.26f, 1.35f, ac[0] * 0.9f + 0.1f, ac[1] * 0.9f + 0.1f, ac[2] * 0.9f + 0.1f)
+                obstacles.add(AabbObstacle.fromCenter(cx + lx, cz + lz, 0.52f, 0.52f, 6.8f))
             }
         }
 
@@ -562,10 +563,13 @@ object ZoneBiomeBuilders {
         }
         listOf(-12.5f to 15f, 15.5f to -11f, -15f to -24f).forEach { (fx, fz) ->
             addFireCluster(metal, emissive, cx + fx, cz + fz, 1.0f, withBarrel = true)
+            obstacles.add(AabbObstacle.fromCenter(cx + fx, cz + fz, 1.05f, 1.05f, 1.3f))
         }
         if (veg > 0.3f) {
             addTree(bark, foliage, cx - 16f, cz + 22f, 1.0f, false, 1)
+            obstacles.add(AabbObstacle.fromCenter(cx - 16f, cz + 22f, 1.15f, 1.15f, 5.2f))
             addTree(bark, foliage, cx + 16f, cz + 22f, 0.95f, false, 2)
+            obstacles.add(AabbObstacle.fromCenter(cx + 16f, cz + 22f, 1.10f, 1.10f, 5.0f))
         }
     }
 
@@ -856,7 +860,9 @@ object ZoneBiomeBuilders {
         addCrateStack(bark, metal, cx + 24f, cz + 16f, 2)
         if (veg > 0.3f) {
             addTree(bark, foliage, cx - 23f, cz - 14f, 1.05f, false, 3)
+            obstacles.add(AabbObstacle.fromCenter(cx - 23f, cz - 14f, 1.2f, 1.2f, 5.5f))
             addTree(bark, foliage, cx + 24f, cz - 14f, 1.1f, false, 5)
+            obstacles.add(AabbObstacle.fromCenter(cx + 24f, cz - 14f, 1.25f, 1.25f, 5.7f))
         }
     }
 
@@ -922,8 +928,10 @@ object ZoneBiomeBuilders {
         // Clusters of orange/yellow industrial oil drums
         listOf(12f to 10f, 13.3f to 10.2f, 12.6f to 11.4f, -13f to 10f, -11.7f to 10.3f).forEachIndexed { idx, (ox, oz) ->
             metal.addTaperedCylinderY(cx + ox, 0f, cz + oz, 0.46f, 0.46f, 1.15f, 8, if (idx % 2 == 0) 0.82f else 0.78f, if (idx % 2 == 0) 0.34f else 0.62f, 0.14f)
+            obstacles.add(AabbObstacle.fromCenter(cx + ox, cz + oz, 0.92f, 0.92f, 1.15f))
         }
         addFireCluster(metal, emissive, cx + 12f, cz + 14f, 1.0f, withBarrel = true)
+        obstacles.add(AabbObstacle.fromCenter(cx + 12f, cz + 14f, 1.05f, 1.05f, 1.3f))
     }
 
     /** 7. القرية المصابة: Golden sunset cobblestone square, church steeple, rotating windmill, terracotta cottages & market stalls. */
@@ -997,7 +1005,9 @@ object ZoneBiomeBuilders {
         obstacles.add(AabbObstacle(cx - 11.8f, cx - 9.2f, cz + 11.6f, cz + 16.4f, 1.9f))
         if (veg > 0.25f) {
             listOf(-18f to 22f, 18f to 22f, -32f to -28f, 32f to -28f, 0f to -34f).forEachIndexed { i, (tx, tz) ->
-                addTree(bark, foliage, cx + tx, cz + tz, 1.05f + (i % 2) * 0.2f, false, i)
+                val sc = 1.05f + (i % 2) * 0.2f
+                addTree(bark, foliage, cx + tx, cz + tz, sc, false, i)
+                obstacles.add(AabbObstacle.fromCenter(cx + tx, cz + tz, 1.15f * sc, 1.15f * sc, 5.2f * sc))
             }
         }
     }
@@ -1047,8 +1057,10 @@ object ZoneBiomeBuilders {
         listOf(-10.5f to -14f, -9.2f to -13.6f, 11.2f to -14.5f, -12.5f to 12f).forEach { (ox, oz) ->
             metal.addTaperedCylinderY(cx + ox, 0f, cz + oz, 0.48f, 0.48f, 1.2f, 8, 0.92f, 0.72f, 0.12f)
             emissive.addTaperedCylinderY(cx + ox, 1.18f, cz + oz, 0.42f, 0.42f, 0.12f, 8, 0.72f, 1.0f, 0.18f)
+            obstacles.add(AabbObstacle.fromCenter(cx + ox, cz + oz, 0.96f, 0.96f, 1.25f))
         }
         addFireCluster(metal, emissive, cx - 12f, cz - 17f, 1.1f, withBarrel = true)
+        obstacles.add(AabbObstacle.fromCenter(cx - 12f, cz - 17f, 1.1f, 1.1f, 1.4f))
     }
 
     /** 9. المنطقة الثلجية: Snow-capped pine forest, frozen watchtower, glowing hearth cabin, ice lake & rocky peaks. */
@@ -1108,6 +1120,7 @@ object ZoneBiomeBuilders {
         concrete.addBox(bkx - 10f, 2.8f, bkz + 10.5f, 22f, 5.6f, 1.6f, 0.58f, 0.58f, 0.60f, 0.32f)
         metal.addTaperedCylinderY(bkx + 5.5f, 13.3f, bkz - 3f, 0.14f, 0.05f, 7.2f, 5, 0.24f, 0.26f, 0.28f) // roof antenna
         addShippingContainer(metal, bkx - 14f, bkz + 5f, 0f, false, 0.68f, 0.18f, 0.16f)
+        obstacles.add(AabbObstacle.fromCenter(bkx - 14f, bkz + 5f, 2.9f, 8.5f, 2.9f))
         obstacles.add(AabbObstacle(bkx - 9.1f, bkx + 9.1f, bkz - 7.1f, bkz + 7.1f, 13f))
         obstacles.add(AabbObstacle(bkx - 21f, bkx + 1f, bkz + 9.7f, bkz + 11.3f, 5.6f))
 
@@ -1184,6 +1197,7 @@ object ZoneBiomeBuilders {
             listOf(-12f to 16f, -32f to 12f, 16f to 24f, 28f to -14f, -14f to -18f).forEachIndexed { idx, (pxOff, pzOff) ->
                 val px = cx + pxOff; val pz = cz + pzOff
                 bark.addTaperedCylinderY(px, 0f, pz, 0.42f, 0.26f, 7.6f, 7, 0.48f, 0.36f, 0.22f)
+                obstacles.add(AabbObstacle.fromCenter(px, pz, 0.88f, 0.88f, 7.6f))
                 for (k in 0 until 5) {
                     val a = k * 1.25f + idx * 0.4f
                     foliage.addOrientedSegment(px, 7.5f, pz, px + cos(a) * 3.4f, 6.4f, pz + sin(a) * 3.4f, 0.45f, 0.14f, 5, 0.28f, 0.46f, 0.20f)
@@ -1237,9 +1251,11 @@ object ZoneBiomeBuilders {
         addShippingContainer(metal, cx + 16f, cz + 16f, 0f, true, 0.16f, 0.48f, 0.72f)
         addShippingContainer(metal, cx + 16f, cz + 21f, 0f, true, ac[0], ac[1] * 0.6f, 0.20f)
         obstacles.add(AabbObstacle(cx + 12.2f, cx + 19.8f, cz + 14.5f, cz + 17.5f, 2.8f))
+        obstacles.add(AabbObstacle(cx + 11.7f, cx + 20.3f, cz + 19.5f, cz + 22.5f, 2.9f))
         if (veg > 0.2f) {
             listOf(-14f to -12f, -30f to -12f, 32f to 10f).forEachIndexed { idx, (px, pz) ->
                 bark.addTaperedCylinderY(cx + px, 0f, cz + pz, 0.38f, 0.24f, 7.2f, 6, 0.46f, 0.34f, 0.22f)
+                obstacles.add(AabbObstacle.fromCenter(cx + px, cz + pz, 0.80f, 0.80f, 7.2f))
                 for (k in 0 until 5) {
                     val a = k * 1.25f + idx
                     foliage.addOrientedSegment(cx + px, 7.1f, cz + pz, cx + px + cos(a) * 3.1f, 6.2f, cz + pz + sin(a) * 3.1f, 0.42f, 0.12f, 5, 0.22f, 0.48f, 0.22f)
@@ -1277,6 +1293,7 @@ object ZoneBiomeBuilders {
             listOf(-12f to -14f, 14f to 20f).forEach { (px, pz) ->
                 bark.addTaperedCylinderY(cx + px, 0f, cz + pz, 0.35f, 0.22f, 3.8f, 6, 0.32f, 0.22f, 0.14f)
                 foliage.addTaperedCylinderY(cx + px, 3.2f, cz + pz, 2.2f, 0.2f, 4.6f, 6, 0.18f, 0.34f, 0.18f)
+                obstacles.add(AabbObstacle.fromCenter(cx + px, cz + pz, 0.78f, 0.78f, 4.2f))
             }
         }
     }
@@ -1300,6 +1317,7 @@ object ZoneBiomeBuilders {
         addVehicle(metal, emissive, cx + 18f, cz - 10f, 0.72f, 0.24f, 0.22f, isTruck = true)
         obstacles.add(AabbObstacle(cx - 15.4f, cx - 12.6f, cz + 9.0f, cz + 15.0f, 2.2f))
         obstacles.add(AabbObstacle(cx + 12.6f, cx + 15.4f, cz + 9.5f, cz + 14.5f, 2.1f))
+        obstacles.add(AabbObstacle(cx + 16.6f, cx + 19.4f, cz - 13.0f, cz - 7.0f, 2.2f))
         addCrateStack(bark, metal, cx - 18f, cz - 10f, 3)
         // Walk-in roadside toll station
         val tx = cx - 22f; val tz = cz + 16f

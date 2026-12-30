@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.zombiesurvival3d.kqzmpw"
     minSdk = 24
     targetSdk = 37
-    versionCode = 12
-    versionName = "3.2.0"
+    versionCode = 13
+    versionName = "3.3.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
